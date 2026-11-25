@@ -14,7 +14,7 @@ export async function openVeo() {
   // The worker only needs Veo's JSON: don't load video, images or fonts (huge CPU saving on small servers).
   await context.route("**/*", (route) => {
     const type = route.request().resourceType();
-    if (type === "media" || type === "image" || type === "font") return route.abort();
+    if (type === "media") return route.abort();
     const url = route.request().url();
     if (/\.(mp4|m3u8|ts|m4s|webm)(\?|$)/.test(url)) return route.abort();
     return route.continue();
@@ -100,14 +100,42 @@ export async function ensureMatchData(veo, slug, captured) {
   return captured;
 }
 
-export async function ensureLoggedIn({ page, context }) {
+/** Logged in = Veo's own user endpoint answers 200. */
+async function loginState(veo) {
+  const res = await veoGet(veo, "https://app.veo.co/api/app/user/", 1);
+  return { ok: !!res?.body && res.status === 200, status: res?.status };
+}
+
+/**
+ * Makes sure the browser is logged in to Veo (checked against Veo's API, not the page URL).
+ * Handles one-step and two-step login forms. Fails with a clear message instead of silently continuing.
+ */
+export async function ensureLoggedIn(veo) {
+  const { page, context } = veo;
   await open(page, config.clubUrl);
-  if (!/login|signin|auth/i.test(page.url())) return;
-  // DRAFT: selectors to verify on the real login page (run with VEO_SYNC_HEADLESS=false once).
-  await page.fill('input[type="email"], input[name="email"]', config.veoEmail());
-  await page.fill('input[type="password"], input[name="password"]', config.veoPassword());
-  await Promise.all([page.waitForURL((u) => !/login|signin|auth/i.test(u.toString()), { timeout: 60000 }).catch(() => {}), page.click('button[type="submit"]')]);
-  if (/login|signin|auth/i.test(page.url())) throw new Error("Veo login failed (check credentials / 2FA)");
+  let state = await loginState(veo);
+  if (state.ok) { console.log("Veo-Login ok (gespeicherte Sitzung)"); return; }
+
+  console.log(`Veo-Login nötig (HTTP ${state.status ?? "?"}) – melde an…`);
+  const emailField = 'input[type="email"], input[name="email"], input[name="username"], input[autocomplete="username"]';
+  const passwordField = 'input[type="password"], input[name="password"]';
+  if (!(await page.locator(emailField).count())) await open(page, "https://app.veo.co/login/", 10000);
+  if (!(await page.locator(emailField).count())) {
+    throw new Error(`Veo-Anmeldeseite nicht gefunden (Seite: ${page.url()})`);
+  }
+  await page.locator(emailField).first().fill(config.veoEmail());
+  // Two-step forms show the password field only after "Continue".
+  if (!(await page.locator(passwordField).count())) {
+    await page.locator('button[type="submit"], button:has-text("Continue"), button:has-text("Weiter"), button:has-text("Next")').first().click().catch(() => {});
+    await page.locator(passwordField).first().waitFor({ timeout: 20000 }).catch(() => {});
+  }
+  await page.locator(passwordField).first().fill(config.veoPassword());
+  await page.locator('button[type="submit"], button:has-text("Log in"), button:has-text("Sign in"), button:has-text("Anmelden")').first().click();
+  for (let i = 0; i < 20 && !(state = await loginState(veo)).ok; i++) await page.waitForTimeout(1500);
+  if (!state.ok) {
+    throw new Error(`Veo-Login fehlgeschlagen (HTTP ${state.status ?? "?"}) – Zugangsdaten prüfen; 2FA oder Captcha auf dem Veo-Konto? Seite: ${page.url()}`);
+  }
+  console.log("Veo-Login ok");
   await fs.mkdir(path.dirname(config.paths.auth), { recursive: true });
   await context.storageState({ path: config.paths.auth });
   await open(page, config.clubUrl);
