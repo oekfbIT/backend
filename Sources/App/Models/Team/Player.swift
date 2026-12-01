@@ -175,6 +175,11 @@ extension Player {
 
 extension Player {
     struct PendingEligibilityPublic: Content {
+        struct TeamSummary: Content {
+            let name: String
+            let logo: String
+        }
+
         let id: UUID?
         let image: String?
         let name: String
@@ -182,9 +187,10 @@ extension Player {
         let nationality: String
         let identification: String?
         let email: String?
+        let team: TeamSummary?
     }
 
-    func asPendingEligibilityPublic() -> PendingEligibilityPublic {
+    func asPendingEligibilityPublic(team: PendingEligibilityPublic.TeamSummary?) -> PendingEligibilityPublic {
         PendingEligibilityPublic(
             id: id,
             image: image,
@@ -192,7 +198,8 @@ extension Player {
             birthday: birthday,
             nationality: nationality,
             identification: identification,
-            email: email
+            email: email,
+            team: team
         )
     }
 

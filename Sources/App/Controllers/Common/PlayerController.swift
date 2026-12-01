@@ -325,13 +325,27 @@ final class PlayerController: RouteCollection {
             }
     }
     
-    func getPendingPlayers(req: Request) throws -> EventLoopFuture<[Player.PendingEligibilityPublic]> {
-        return Player.query(on: req.db)
+    func getPendingPlayers(req: Request) async throws -> [Player.PendingEligibilityPublic] {
+        let players = try await Player.query(on: req.db)
             .filter(\.$eligibility == .Warten)
             .all()
-            .map { players in
-                players.map { $0.asPendingEligibilityPublic() }
-            }
+        let teamIDs = Set(players.compactMap { $0.$team.id })
+        guard !teamIDs.isEmpty else {
+            return players.map { $0.asPendingEligibilityPublic(team: nil) }
+        }
+
+        let teams = try await Team.query(on: req.db)
+            .filter(\.$id ~~ Array(teamIDs))
+            .field(\.$id)
+            .field(\.$teamName)
+            .field(\.$logo)
+            .all()
+        let summaries = try Dictionary(uniqueKeysWithValues: teams.map { team in
+            (try team.requireID(), Player.PendingEligibilityPublic.TeamSummary(name: team.teamName, logo: team.logo))
+        })
+        return players.map { player in
+            player.asPendingEligibilityPublic(team: player.$team.id.flatMap { summaries[$0] })
+        }
     }
 
 }
