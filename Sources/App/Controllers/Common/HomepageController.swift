@@ -226,14 +226,16 @@ final class HomepageController: RouteCollection {
                 // Team stats pair (all + primary season)
                 let statsPairFuture = self.getTeamStatsPair(teamID: teamID, db: req.db)
 
-                return playersFuture.and(statsPairFuture).map { (publicPlayers, statsPair) in
-                    PublicTeamFull(
+                return playersFuture.and(statsPairFuture).and(team.resolvedCoverImage(on: req.db)).map { result in
+                    let ((publicPlayers, statsPair), coverImage) = result
+
+                    return PublicTeamFull(
                         id: team.id,
                         sid: team.sid,
                         leagueCode: team.leagueCode,
                         points: statsPair.season.totalPoints,
                         logo: team.logo,
-                        coverimg: team.coverimg,
+                        coverimg: coverImage,
                         teamName: team.teamName,
                         foundationYear: team.foundationYear,
                         membershipSince: team.membershipSince,

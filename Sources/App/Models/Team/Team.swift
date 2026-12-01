@@ -321,6 +321,27 @@ extension Team {
 
 // MARK: - Team Extensions
 extension Team {
+    /// Resolves the display photo without changing the team's uploaded photo.
+    func resolvedCoverImage(on db: Database) -> EventLoopFuture<String?> {
+        if let image = coverimg, !image.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return db.eventLoop.makeSucceededFuture(image)
+        }
+        guard let ownerID = $user.id else {
+            return db.eventLoop.makeSucceededFuture(nil)
+        }
+
+        return Team.query(on: db)
+            .filter(\.$user.$id == ownerID)
+            .sort(\.$id)
+            .field(\.$coverimg)
+            .all()
+            .map { teams in
+                teams.lazy.compactMap(\.coverimg).first {
+                    !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                }
+            }
+    }
+
     /// Converts Team to full AppTeam with cached stats
     func toAppTeam(
         league: AppModels.AppLeagueOverview,
@@ -337,7 +358,7 @@ extension Team {
         )
         let statsF = statistics.map { req.eventLoop.makeSucceededFuture([teamID: $0]) }
             ?? TeamStatisticsService.calculate(teamIDs: [teamID], on: req.db)
-        return statsF.map { pairs in
+        return statsF.and(resolvedCoverImage(on: req.db)).map { pairs, coverImage in
                 let pair = pairs[teamID] ?? TeamStatsPair(all: TeamStatisticsService.emptyStats(), season: TeamStatisticsService.emptyStats())
                 return AppModels.AppTeam(
                     id: teamID,
@@ -345,7 +366,7 @@ extension Team {
                     league: league,
                     points: pair.season.totalPoints,
                     logo: self.logo,
-                    teamImage: self.coverimg ?? "",
+                    teamImage: coverImage ?? "",
                     name: self.teamName,
                     shortName: self.shortName,
                     foundation: self.foundationYear ?? "",

@@ -98,7 +98,8 @@ extension AppController {
     func getTeamFoto(req: Request) async throws -> TeamFotoResponse {
         let teamID = try req.parameters.require("teamID", as: UUID.self)
         let team = try await ApplicationAccess.requireTeam(teamID, req: req)
-        return TeamFotoResponse(coverimg: team.coverimg)
+        let coverImage = try await team.resolvedCoverImage(on: req.db).get()
+        return TeamFotoResponse(coverimg: coverImage)
     }
 
     // PUT /app/team/:teamID/teamfoto (multipart/form-data, coverimg file)

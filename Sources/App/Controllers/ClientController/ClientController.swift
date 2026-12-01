@@ -512,6 +512,7 @@ extension ClientController {
         }
 
         let teamFuture = fetchTeam(byID: teamID, db: req.db)
+        let coverImageFuture = teamFuture.flatMap { $0.resolvedCoverImage(on: req.db) }
         let leagueFuture = teamFuture.flatMap { self.fetchLeagueForTeam($0, db: req.db) }
 
         let playersFuture = teamFuture
@@ -564,8 +565,9 @@ extension ClientController {
             .and(teamStatsFuture)    // <-- pair now
             .and(seasonsFuture)
             .and(newsFuture)
+            .and(coverImageFuture)
             .map { result in
-                let (((((team, _league), players), teamStatsPair), seasons), news) = result
+                let ((((((team, _league), players), teamStatsPair), seasons), news), coverImage) = result
 
                 let club = PublicTeamFull(
                     id: team.id,
@@ -573,7 +575,7 @@ extension ClientController {
                     leagueCode: team.leagueCode,
                     points: teamStatsPair.season.totalPoints,
                     logo: team.logo,
-                    coverimg: team.coverimg,
+                    coverimg: coverImage,
                     teamName: team.teamName,
                     foundationYear: team.foundationYear,
                     membershipSince: team.membershipSince,
@@ -602,6 +604,7 @@ extension ClientController {
         }
 
         let teamFuture = fetchTeam(byID: teamID, db: req.db)
+        let coverImageFuture = teamFuture.flatMap { $0.resolvedCoverImage(on: req.db) }
 
         let playersFuture = teamFuture
             .flatMap { self.fetchPlayers(for: $0, db: req.db) }
@@ -628,8 +631,9 @@ extension ClientController {
         return teamFuture
             .and(playersFuture)
             .and(teamStatsFuture)
+            .and(coverImageFuture)
             .map { result in
-                let ((team, players), teamStatsPair) = result
+                let (((team, players), teamStatsPair), coverImage) = result
 
                 return PublicTeamFull(
                     id: team.id,
@@ -637,7 +641,7 @@ extension ClientController {
                     leagueCode: team.leagueCode,
                     points: teamStatsPair.season.totalPoints,
                     logo: team.logo,
-                    coverimg: team.coverimg,
+                    coverimg: coverImage,
                     teamName: team.teamName,
                     foundationYear: team.foundationYear,
                     membershipSince: team.membershipSince,
