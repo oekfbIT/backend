@@ -152,6 +152,31 @@ final class SeasonRulesTests: XCTestCase {
         try await origin.update(on: app.db)
         let next = try await SeasonTransfers.create(playerID: playerID, targetID: originID, req: req)
         XCTAssertEqual(next.seasonID, second.id)
+
+        let crossLeaguePlayer = Player(sid: "CROSS", image: nil, team_oeid: nil, email: nil,
+                                       name: "Cross-League Player", number: "2", birthday: "", teamID: originID,
+                                       nationality: "", position: "", eligibility: .Gesperrt, registerDate: "",
+                                       identification: nil, status: true)
+        try await crossLeaguePlayer.create(on: app.db)
+        let crossLeaguePlayerID = try crossLeaguePlayer.requireID()
+        closedTeam.$user.id = requester.id
+        try await closedTeam.update(on: app.db)
+        let crossLeagueTargetID = try closedTeam.requireID()
+
+        let crossLeagueOptions = try await SeasonTransfers.options(for: closedTeam, on: app.db)
+        XCTAssertTrue(crossLeagueOptions.contains { $0.id == crossLeaguePlayerID })
+        let crossLeagueTransfer = try await SeasonTransfers.create(
+            playerID: crossLeaguePlayerID, targetID: crossLeagueTargetID, req: req
+        )
+        XCTAssertEqual(crossLeagueTransfer.seasonID, closedSeason.id)
+        let pendingOptions = try await SeasonTransfers.options(for: target, on: app.db)
+        XCTAssertFalse(pendingOptions.contains { $0.id == crossLeaguePlayerID })
+
+        _ = try await SeasonTransfers.respond(id: crossLeagueTransfer.requireID(), accept: true, req: req)
+        let transferredPlayer = try await Player.find(crossLeaguePlayerID, on: app.db)
+        XCTAssertEqual(transferredPlayer?.$team.id, crossLeagueTargetID)
+        let afterTransfer = try await SeasonTransfers.options(for: origin, on: app.db)
+        XCTAssertFalse(afterTransfer.contains { $0.id == crossLeaguePlayerID })
     }
 
     private func makeTeam(leagueID: UUID, name: String) -> Team {

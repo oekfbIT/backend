@@ -268,8 +268,6 @@ final class PlayerController: RouteCollection {
                 group.filter(\.$name ~~ search)
                 group.filter(\.$sid ~~ search)
             }
-            .filter(\.$email != nil)
-            .filter(\.$email != "")
             .all()
         return try await SeasonTransfers.search(players, on: req.db).map { $0.asPublic() }
     }
