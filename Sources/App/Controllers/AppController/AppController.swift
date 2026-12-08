@@ -42,6 +42,7 @@ final class AppController: RouteCollection {
         )
 
         setupAccountRoutes(on: authenticated)
+        DisciplineRoutes.app(on: authenticated)
 
         // MARK: - SEARCH ROUTES
         try setupSearchRoutes(on: authenticated)

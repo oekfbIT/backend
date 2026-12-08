@@ -345,46 +345,40 @@ final class ClientController: RouteCollection {
     }
     
 // MARK: BLOCKED PLAYERS
-    func blockedPlayers(req: Request) throws -> EventLoopFuture<[SperrItem]> {
-        // Extract league code from the request parameters
-        guard let leagueCode = req.parameters.get("code") else {
-            throw Abort(.badRequest, reason: "League code is required")
-        }
-
-        // Query to fetch players with blockdate in the future and eligibility "Gesperrt"
-        return League.query(on: req.db)
-            .filter(\.$code == leagueCode) // Filter leagues by code
-            .with(\.$teams) { team in
-                team.with(\.$players) // Fetch all players associated with the teams in the league
+    func blockedPlayers(req: Request) async throws -> [SperrItem] {
+        let leagueCode = try req.parameters.require("code")
+        guard let league = try await League.query(on: req.db).filter(\.$code == leagueCode)
+            .with(\.$teams) { $0.with(\.$players) }.first() else { return [] }
+        let store = DisciplinarySuspensions(db: req.db)
+        let now = Date()
+        let legacyNow = Date.viennaNow
+        let records = try await store.active(for: league.teams.flatMap { $0.players.compactMap(\.id) }, at: now)
+        let byPlayer = Dictionary(grouping: records, by: \.playerId)
+        var results: [SperrItem] = []
+        for team in league.teams {
+            guard let teamID = team.id else { continue }
+            let hasSelected = team.players.contains { player in
+                player.id.flatMap { byPlayer[$0] }?.contains { $0.matchIds != nil } ?? false
             }
-            .first()
-            .flatMapThrowing { league in
-                guard let teams = league?.teams else { return [] }
-                
-                let currentDate = Date.viennaNow
-
-                // Collect all players that meet the conditions
-                let blockedPlayers = teams.flatMap { team in
-                    team.players.compactMap { player -> SperrItem? in
-                        guard let blockdate = player.blockdate, blockdate > currentDate else { return nil }
-                        guard player.eligibility == .Gesperrt else { return nil }
-                        
-                        return SperrItem(
-                            playerName: player.name,
-                            playerImage: player.image,
-                            playerSid: player.sid,
-                            playerid: player.id,
-                            playerEligibility: player.eligibility.rawValue,
-                            teamName: team.teamName,
-                            teamImage: team.logo,
-                            teamSid: team.sid,
-                            teamid: team.id,
-                            blockdate: blockdate
-                        )
-                    }
+            let next = hasSelected ? try await store.nextFixture(for: teamID, at: now) : nil
+            for player in team.players {
+                guard let id = player.id else { continue }
+                let active = byPlayer[id] ?? []
+                let relevant = active.filter { record in
+                    guard let ids = record.matchIds else { return true }
+                    return next?.id.map(ids.contains) ?? false
                 }
-                return blockedPlayers
+                let count = relevant.compactMap(\.remainingMatches).max()
+                let end = (relevant.compactMap(\.endsAt) + [player.blockdate].compactMap { $0 }.filter { $0 > legacyNow }).max()
+                guard count != nil || end != nil else { continue }
+                let gameday = relevant.contains { $0.matchIds != nil } ? next?.details.gameday : nil
+                results.append(.init(playerName: player.name, playerImage: player.image, playerSid: player.sid,
+                                     playerid: id, playerEligibility: PlayerEligibility.Gesperrt.rawValue,
+                                     teamName: team.teamName, teamImage: team.logo, teamSid: team.sid,
+                                     teamid: teamID, blockdate: end, gameday: gameday, remainingMatches: count))
             }
+        }
+        return results
     }
 
     // MARK: Get Team Coach
@@ -518,7 +512,11 @@ extension ClientController {
         let playersFuture = teamFuture
             .flatMap { self.fetchPlayers(for: $0, db: req.db) }
             .flatMap { players in
-                StatsCacheManager.getPlayerStats(for: players.compactMap(\.id), on: req.db).map { stats in
+                let blocked = req.eventLoop.makeFutureWithTask {
+                    try await DisciplinarySuspensions(db: req.db)
+                        .playersBlockedForNextFixture(players.compactMap(\.id), team: teamID)
+                }
+                return StatsCacheManager.getPlayerStats(for: players.compactMap(\.id), on: req.db).and(blocked).map { stats, blocked in
                     players.captainFirst.map { player in
                         MiniPlayer(
                             id: player.id,
@@ -528,7 +526,7 @@ extension ClientController {
                             number: player.number,
                             nationality: player.nationality,
                             position: player.position,
-                            eligibility: player.eligibility,
+                            eligibility: player.id.map(blocked.contains) == true ? .Gesperrt : player.eligibility,
                             status: player.status,
                             isCaptain: player.isCaptain,
                             stats: player.id.flatMap { stats[$0] }
@@ -608,8 +606,11 @@ extension ClientController {
 
         let playersFuture = teamFuture
             .flatMap { self.fetchPlayers(for: $0, db: req.db) }
-            .map { players in
-                players.captainFirst.map { player in
+            .flatMap { players in
+                req.eventLoop.makeFutureWithTask {
+                    let blocked = try await DisciplinarySuspensions(db: req.db)
+                        .playersBlockedForNextFixture(players.compactMap(\.id), team: teamID)
+                    return players.captainFirst.map { player in
                     MiniPlayer(
                         id: player.id,
                         sid: player.sid,
@@ -618,10 +619,11 @@ extension ClientController {
                         number: player.number,
                         nationality: player.nationality,
                         position: player.position,
-                        eligibility: player.eligibility,
+                        eligibility: player.id.map(blocked.contains) == true ? .Gesperrt : player.eligibility,
                         status: player.status,
                         isCaptain: player.isCaptain
                     )
+                    }
                 }
             }
 
@@ -785,8 +787,15 @@ extension ClientController {
             }
         }
 
-        return playerF.and(seasonsF).and(statsF).and(eventsF).map { combined, events in
-            let (playerAndSeasons, stats) = combined
+        let blockedF = playerF.flatMap { player in
+            req.eventLoop.makeFutureWithTask {
+                guard let teamID = player.$team.id else { return false }
+                return try await DisciplinarySuspensions(db: req.db)
+                    .playersBlockedForNextFixture([playerID], team: teamID).contains(playerID)
+            }
+        }
+        return playerF.and(seasonsF).and(statsF).and(eventsF).and(blockedF).map { combined, blocked in
+            let ((playerAndSeasons, stats), events) = combined
             let (player, seasons) = playerAndSeasons
 
             let publicPlayer = PublicPlayer(
@@ -798,7 +807,7 @@ extension ClientController {
                 team: player.team?.asPublicTeam(),
                 nationality: player.nationality,
                 position: player.position,
-                eligibility: player.eligibility,
+                eligibility: blocked ? .Gesperrt : player.eligibility,
                 status: player.status,
                 isCaptain: player.isCaptain,
                 allstats: stats.all,

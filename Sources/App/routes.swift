@@ -46,7 +46,6 @@ func routes(_ app: Application) throws {
         ScraperDetailController(),
         TransferController(path: "transfers"),
         TransferSettingsController(path: "transferSettings"),
-        StrafsenatController(path: "strafsenat"),
         SponsorController(path: "sponsor"),
         PeopleEventController(path: "people-events")
     ]
@@ -67,6 +66,8 @@ func routes(_ app: Application) throws {
         ProtectedResponseMiddleware()
     )
     let adminOnly = protected.grouped(AdminOnlyMiddleware())
+
+    try StrafsenatController(path: "strafsenat").boot(routes: adminOnly.grouped(PermissionMiddleware(.disciplineManage)))
 
     let emailController = EmailController()
     adminOnly.get("sendTestEmail", use: emailController.sendTestEmail)

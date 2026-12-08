@@ -312,6 +312,9 @@ struct AppModels {
         let secondHalfEndDate: Date?
         let homeForm: [FormItem]?
         let awayForm: [FormItem]?
+        let bericht: String?
+        let reportSubmitted: Bool
+        var fixtureSuspendedPlayerIds: [UUID]? = nil
     }
     
     struct AppMatchOverview: Content, Codable {
@@ -326,9 +329,10 @@ struct AppModels {
         let status: GameStatus
         let firstHalfStartDate: Date?
         let secondHalfStartDate: Date?
+        let reportSubmitted: Bool?
         
         
-        init(id: UUID, details: MatchDetails, score: Score, season: AppSeason, away: AppTeamOverview, home: AppTeamOverview, homeBlanket: MiniBlankett, awayBlanket: MiniBlankett, status: GameStatus, firstHalfStartDate: Date? = nil, secondHalfStartDate: Date? = nil) {
+        init(id: UUID, details: MatchDetails, score: Score, season: AppSeason, away: AppTeamOverview, home: AppTeamOverview, homeBlanket: MiniBlankett, awayBlanket: MiniBlankett, status: GameStatus, firstHalfStartDate: Date? = nil, secondHalfStartDate: Date? = nil, reportSubmitted: Bool? = nil) {
             self.id = id
             self.details = details
             self.score = score
@@ -340,6 +344,7 @@ struct AppModels {
             self.status = status
             self.firstHalfStartDate = firstHalfStartDate
             self.secondHalfStartDate = secondHalfStartDate
+            self.reportSubmitted = reportSubmitted
         }
         
         

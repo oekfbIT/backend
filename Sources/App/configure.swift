@@ -86,6 +86,7 @@ public func configure(_ app: Application) throws {
         "http://localhost:1234",
         "http://localhost:3000",
         "http://localhost:3001",
+        "http://localhost:3002",
         "http://localhost:4000",
         "http://localhost:4001",
         "http://localhost:4500",
@@ -210,6 +211,8 @@ public func configure(_ app: Application) throws {
         .hourly()
         .at(0)
     
+    app.queues.schedule(CloseDisciplinaryReplyWindowsJob()).hourly().at(10)
+
     app.queues.schedule(DressLockJob())
         .weekly()
         .on(.thursday)

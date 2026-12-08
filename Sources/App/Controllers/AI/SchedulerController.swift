@@ -17,8 +17,18 @@ struct UnlockPlayerJob: AsyncScheduledJob {
             .filter(\.$eligibility == .Gesperrt)
             .filter(\.$blockdate != nil)
             .filter(\.$blockdate <= Date.viennaNow)
+            .filter(\.$staffBlockdate == nil)
+            .filter(\.$staffMatchSuspended != true)
             .set(\.$eligibility, to: .Spielberechtigt)
             .update()
+        try await DisciplineService(db: context.application.db).recoverSuspensions()
+        try await DisciplinarySuspensions(db: context.application.db).synchronizeAll()
+    }
+}
+
+struct CloseDisciplinaryReplyWindowsJob: AsyncScheduledJob {
+    func run(context: QueueContext) async throws {
+        try await DisciplineService(db: context.application.db).closeExpiredReplies(logger: context.logger)
     }
 }
 

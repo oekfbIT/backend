@@ -48,9 +48,18 @@ final class AdminController: RouteCollection {
         setupOfferRoutes(on: content)
         setupAchievementRoutes(on: content)
         setupSearchRoutes(on: admin)
+        admin.get("notifications", use: AdminActivity.index)
+        admin.grouped(PermissionMiddleware(.disciplineManage))
+            .post("notifications", "expiry", ":caseId", ":playerId", "read", use: AdminActivity.acknowledgeExpiry)
         setupAnalyticsRoutes(on: admin.grouped(PermissionMiddleware(.analyticsRead)))
         setupPushDeviceRoutes(on: admin.grouped(PermissionMiddleware(.communicationsManage)))
         setupFeeRoutes(on: admin)
+        admin.grouped(PermissionMiddleware(anyOf: [.playersRead, .disciplineManage]))
+            .get("players", ":id", "suspensions") { req async throws -> [SuspensionRecord] in
+                let player = try req.parameters.require("id", as: UUID.self)
+                return try await DisciplinarySuspensions(db: req.db).history(for: player)
+            }
+        DisciplineRoutes.admin(on: admin.grouped(PermissionMiddleware(.disciplineManage)))
         setupUploadRoutes(on: content)
 
     }

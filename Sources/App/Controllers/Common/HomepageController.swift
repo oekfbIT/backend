@@ -216,7 +216,7 @@ final class HomepageController: RouteCollection {
                                 nationality: p.nationality,
                                 position: p.position,
                                 eligibility: p.eligibility,
-                                blockdate: p.blockdate,
+                                blockdate: p.effectiveBlockdate,
                                 status: p.status,
                                 isCaptain: p.isCaptain
                             )

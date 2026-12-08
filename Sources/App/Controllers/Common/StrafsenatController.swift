@@ -24,10 +24,21 @@ final class StrafsenatController: RouteCollection {
 
         route.get(use: index)
         route.get(":id", use: repository.getbyID)
-        route.delete(":id", use: repository.deleteID)
+        route.delete(":id") { req async throws -> HTTPStatus in
+            try await self.requireLegacy(req)
+            return try await self.repository.deleteID(req: req).get()
+        }
 
-        route.patch(":id", use: repository.updateID)
-        route.patch("batch", use: repository.updateBatch)
+        route.patch(":id") { req async throws -> Strafsenat in
+            try await self.requireLegacy(req)
+            return try await self.repository.updateID(req: req).get()
+        }
+        route.patch("batch") { req async throws -> [Strafsenat] in
+            for item in try req.content.decode([Strafsenat].self) {
+                try await self.requireLegacy(req, id: item.requireID())
+            }
+            return try await self.repository.updateBatch(req: req).get()
+        }
         
         // Add the close and open routes???
         route.patch(":id","close", use: close)
@@ -47,71 +58,59 @@ final class StrafsenatController: RouteCollection {
         let refID: UUID
         let offen: Bool
         let created: Date?
+        let matchDate: Date?
+        let gameday: Int
+        let leagueName: String?
         let hometeam: TeamInfo
         let awayteam: TeamInfo
     }
 
-    func index(req: Request) throws -> EventLoopFuture<[StrafsenatResponse]> {
-        // Keep the newest cases at the top for every consumer of this endpoint.
-        let strafsenatsFuture = Strafsenat.query(on: req.db)
-            .sort(\.$created, .descending)
+    func index(req: Request) async throws -> [StrafsenatResponse] {
+        let cases = try await Strafsenat.query(on: req.db).sort(\.$created, .descending).all()
+        guard !cases.isEmpty else { return [] }
+        let matches = try await Match.query(on: req.db)
+            .filter(\.$id ~~ Array(Set(cases.map { $0.$match.id })))
+            .with(\.$homeTeam).with(\.$awayTeam)
+            .with(\.$season) { $0.with(\.$league) }
             .all()
-        let matchesFuture = Match.query(on: req.db).all()
-        let teamsFuture = Team.query(on: req.db).all()
-
-        return strafsenatsFuture.and(matchesFuture).and(teamsFuture).map { result in
-            let ((strafsenats, matches), teams) = result
-
-            let matchMap = Dictionary(uniqueKeysWithValues: matches.compactMap { match in
-                match.id.map { ($0, match) }
-            })
-
-            let teamMap = Dictionary(uniqueKeysWithValues: teams.compactMap { team in
-                team.id.map { ($0, team) }
-            })
-
-            return strafsenats.compactMap { straf in
-                guard
-//                    let matchID = straf.$match.id,
-                    let match = matchMap[straf.$match.id],
-                    let homeTeam = teamMap[match.$homeTeam.id],
-                    let awayTeam = teamMap[match.$awayTeam.id]
-                else {
-                    return nil
-                }
-
-                return StrafsenatResponse(
-                    id: straf.id,
-                    text: straf.text,
-                    matchID: straf.$match.id,
-                    refID: straf.refID,
-                    offen: straf.offen,
-                    created: straf.created,
-                    hometeam: TeamInfo(id: homeTeam.id!, teamName: homeTeam.teamName, image: homeTeam.logo),
-                    awayteam: TeamInfo(id: awayTeam.id!, teamName: awayTeam.teamName, image: awayTeam.logo)
-                )
-            }
+        let byID = Dictionary(uniqueKeysWithValues: matches.compactMap { match in
+            match.id.map { ($0, match) }
+        })
+        return cases.compactMap { item in
+            guard let match = byID[item.$match.id],
+                  let home = match.$homeTeam.value, let away = match.$awayTeam.value else { return nil }
+            return StrafsenatResponse(
+                id: item.id, text: item.text, matchID: item.$match.id, refID: item.refID,
+                offen: item.offen, created: item.created, matchDate: match.details.date,
+                gameday: match.details.gameday, leagueName: match.season?.league?.name,
+                hometeam: TeamInfo(id: match.$homeTeam.id, teamName: home.teamName, image: home.logo),
+                awayteam: TeamInfo(id: match.$awayTeam.id, teamName: away.teamName, image: away.logo)
+            )
         }
     }
 
-    // Function to close the status (set offen to false)
-    func close(req: Request) throws -> EventLoopFuture<HTTPStatus> {
-        return Strafsenat.find(req.parameters.get("id"), on: req.db)
-            .unwrap(or: Abort(.notFound))
-            .flatMap { strafsenat in
-                strafsenat.offen = false
-                return strafsenat.save(on: req.db).transform(to: .ok)
-            }
+    private func requireLegacy(_ req: Request, id: UUID? = nil) async throws {
+        let id = try id ?? req.parameters.require("id", as: UUID.self)
+        guard try await DisciplineService(db: req.db).review(id) == nil else {
+            throw Abort(.conflict, reason: "Dieser Fall wird über Einzelentscheidungen verwaltet.")
+        }
     }
 
-    // Function to open the status (set offen to true)
-    func open(req: Request) throws -> EventLoopFuture<HTTPStatus> {
-        return Strafsenat.find(req.parameters.get("id"), on: req.db)
-            .unwrap(or: Abort(.notFound))
-            .flatMap { strafsenat in
-                strafsenat.offen = true
-                return strafsenat.save(on: req.db).transform(to: .ok)
-            }
+    func close(req: Request) async throws -> HTTPStatus {
+        try await setLegacyStatus(req, open: false)
+    }
+
+    func open(req: Request) async throws -> HTTPStatus {
+        try await setLegacyStatus(req, open: true)
+    }
+
+    private func setLegacyStatus(_ req: Request, open: Bool) async throws -> HTTPStatus {
+        try await requireLegacy(req)
+        let id = try req.parameters.require("id", as: UUID.self)
+        guard let record = try await Strafsenat.find(id, on: req.db) else { throw Abort(.notFound) }
+        record.offen = open
+        try await record.update(on: req.db)
+        return .ok
     }
 
     func boot(routes: RoutesBuilder) throws {

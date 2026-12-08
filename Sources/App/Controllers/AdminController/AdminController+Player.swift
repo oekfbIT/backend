@@ -257,7 +257,10 @@ extension AdminController {
         if let birthday = patch.birthday { player.birthday = birthday }
         if let nationality = patch.nationality { player.nationality = nationality }
         if let position = patch.position { player.position = position }
-        if let eligibility = patch.eligibility { player.eligibility = eligibility }
+        if let eligibility = patch.eligibility {
+            player.eligibility = eligibility
+            player.staffOwnsEligibility = nil
+        }
         if let registerDate = patch.registerDate { player.registerDate = registerDate }
 
         if let identification = patch.identification { player.identification = identification }
@@ -268,7 +271,16 @@ extension AdminController {
         if let blockdate = patch.blockdate { player.blockdate = blockdate }
         if let team_oeid = patch.team_oeid { player.team_oeid = team_oeid }
 
+        let suspensions = DisciplinarySuspensions(db: req.db)
+        if patch.blockdate != nil || patch.eligibility == .Gesperrt {
+            try await suspensions.importLegacy(player)
+        }
         try await player.save(on: req.db)
+        if patch.eligibility != nil {
+            let id = try player.requireID()
+            try await suspensions.synchronize(playerId: id)
+            return try await Player.find(id, on: req.db) ?? player
+        }
         return player
     }
 

@@ -111,6 +111,13 @@ final class Match: Model, Content, Codable {
     @OptionalField(key: FieldKeys.firstHalfEndDate) var firstHalfEndDate: Date?
     @OptionalField(key: FieldKeys.secondHalfEndDate) var secondHalfEndDate: Date?
     
+    @OptionalField(key: "reportSubmission") var reportSubmission: String?
+    @OptionalField(key: "reportSubmittedAt") var reportSubmittedAt: Date?
+
+    var hasSubmittedReport: Bool {
+        reportSubmittedAt != nil || status == .submitted || (status == .abbgebrochen && paid == true)
+    }
+
     // POST GAME
     @OptionalField(key: FieldKeys.bericht) var bericht: String?
     
@@ -195,6 +202,7 @@ extension Match {
         case homeBlanket = "home_blanket"
         case awayBlanket = "away_blanket"
         case postponerequest = "postponerequest"
+        case reportSubmittedAt
         
     }
 }

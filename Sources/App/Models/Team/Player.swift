@@ -44,6 +44,12 @@ final class Player: Model, Content, Codable {
     @OptionalField(key: FieldKeys.bank) var bank: Bool?
     @OptionalField(key: FieldKeys.transferred) var transferred: Bool?
     @OptionalField(key: FieldKeys.blockdate) var blockdate: Date?
+    @OptionalField(key: "staffMatchSuspended") var staffMatchSuspended: Bool?
+    @OptionalField(key: "staffBlockdate") var staffBlockdate: Date?
+    @OptionalField(key: "staffOwnsEligibility") var staffOwnsEligibility: Bool?
+    var effectiveBlockdate: Date? {
+        [blockdate, staffBlockdate].compactMap { $0 }.max()
+    }
     @OptionalField(key: "yellowCardSuspensionSeasonID") var yellowCardSuspensionSeasonID: UUID?
     @OptionalField(key: "yellowCardSuspensionUntil") var yellowCardSuspensionUntil: Date?
 
@@ -168,7 +174,7 @@ extension Player {
             status: self.status,
             isCaptain: self.isCaptain,
             bank: self.bank,
-            blockdate: self.blockdate
+            blockdate: self.effectiveBlockdate
         )
     }
 }

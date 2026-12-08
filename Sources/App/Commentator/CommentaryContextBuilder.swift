@@ -153,7 +153,7 @@ struct CommentaryContextBuilder: CommentaryContextProviding {
         if !historical { facts += tableStakes(match: match, table: table, fixtures: data.matches, previous: previous, now: now) }
         let race = scorerRace(previous)
         let unavailable = Set(data.players.filter {
-            !historical && $0.eligibility == .Gesperrt && ($0.blockdate.map { $0 > kickoff } ?? false)
+            !historical && $0.eligibility == .Gesperrt && ($0.effectiveBlockdate.map { $0 > kickoff } ?? false)
         }.compactMap(\.id))
         for (label, teamID, teamName, atHome) in [("home", match.$homeTeam.id, home, true), ("away", match.$awayTeam.id, away, false)] {
             facts += teamFacts(teamID: teamID, teamName: teamName, matches: previous, label: label, atHome: atHome)

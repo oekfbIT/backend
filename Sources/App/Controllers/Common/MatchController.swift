@@ -417,19 +417,18 @@ final class MatchController: RouteCollection {
         // Decode request first
         let cardRequest = try req.content.decode(CardRequest.self)
 
-        // First, call addCardEvent
-        return addCardEvent(req: req, cardType: .redCard)
-            .flatMap { _ in
-                // If addCardEvent succeeds, find the player and update their details
-                Player.find(cardRequest.playerId, on: req.db)
-                    .unwrap(or: Abort(.notFound, reason: "Player not found"))
-                    .flatMap { player in
-                        player.blockdate = blockDate
-                        player.eligibility = .Gesperrt
-                        return player.save(on: req.db)
-                    }
+        let matchID = try req.parameters.require("id", as: UUID.self)
+        return addCardEvent(req: req, cardType: .redCard).flatMap { _ in
+            req.eventLoop.makeFutureWithTask {
+                guard let player = try await Player.find(cardRequest.playerId, on: req.db) else {
+                    throw Abort(.notFound)
+                }
+                try await DisciplinarySuspensions(db: req.db).registerAutomatic(
+                    player, matchId: matchID, source: "redCard", endsAt: blockDate
+                )
+                return .ok
             }
-            .transform(to: .ok)
+        }
     }
 
     func addYellowCard(req: Request) async throws -> HTTPStatus {
@@ -465,9 +464,11 @@ final class MatchController: RouteCollection {
                 Player.find(cardRequest.playerId, on: req.db)
                     .unwrap(or: Abort(.notFound, reason: "Player not found"))
                     .flatMap { player in
-                        player.blockdate = blockDate
-                        player.eligibility = .Gesperrt
-                        return player.save(on: req.db).flatMap {
+                        return req.eventLoop.makeFutureWithTask {
+                            try await DisciplinarySuspensions(db: req.db).registerAutomatic(
+                                player, matchId: matchID, source: "yellowRedCard", endsAt: blockDate
+                            )
+                        }.flatMap {
                             MatchEvent.query(on: req.db)
                                 .filter(\.$player.$id == player.id ?? UUID())
                                 .filter(\.$match.$id == matchID)
@@ -867,78 +868,13 @@ final class MatchController: RouteCollection {
             }
     }
 
-    func completeGame(req: Request) throws -> EventLoopFuture<HTTPStatus> {
-        let matchId = try req.parameters.require("id", as: UUID.self)
-        
-        struct Spielbericht: Content {
-            let text: String?
-        }
-
-        let berichtRequest = try req.content.decode(Spielbericht.self)
-
-        return Match.find(matchId, on: req.db)
-            .unwrap(or: Abort(.notFound))
-            .flatMap { match in
-                if match.status != .abbgebrochen {
-                    match.status = .submitted
-                }
-
-                match.bericht = berichtRequest.text
-
-                guard let matchID = match.id, let refID = match.$referee.id else {
-                    return req.eventLoop.makeFailedFuture(Abort(.notFound, reason: "Referee not found"))
-                }
-
-                // Check if Strafsenat already exists for this match
-                return Strafsenat.query(on: req.db)
-                    .filter(\.$match.$id == matchID)
-                    .first()
-                    .flatMap { existingStrafsenat in
-                        // If a Strafsenat already exists, skip creation
-                        if existingStrafsenat != nil {
-                            return self.handleMatchCompletion(req: req, match: match, matchID: matchID)
-                        }
-
-                        // Proceed with Strafsenat creation if not found
-                        if let text = berichtRequest.text, !text.isEmpty {
-                            let strafsenat = Strafsenat(matchID: matchID, refID: refID, text: text, offen: true)
-                            return strafsenat.create(on: req.db).flatMap {
-                                return self.handleMatchCompletion(req: req, match: match, matchID: matchID)
-                            }
-                        } else {
-                            // If no text, proceed without creating Strafsenat
-                            return self.handleMatchCompletion(req: req, match: match, matchID: matchID)
-                        }
-                    }
-            }
-    }
-
-    // Helper function to handle the remaining match completion logic
-    private func handleMatchCompletion(req: Request, match: Match, matchID: UUID) -> EventLoopFuture<HTTPStatus> {
-        return match.$homeTeam.get(on: req.db)
-            .flatMap { homeTeam in
-                return homeTeam.$league.get(on: req.db)
-            }.flatMap { league in
-                guard let hourlyRate = league?.hourly else {
-                    return req.eventLoop.makeFailedFuture(Abort(.internalServerError, reason: "Hourly rate not found for league"))
-                }
-
-                return match.$referee.get(on: req.db)
-                    .unwrap(or: Abort(.notFound, reason: "Referee not found"))
-                    .flatMap { referee in
-                        if !(match.paid ?? false) {
-                            referee.balance = (referee.balance ?? 0) - hourlyRate
-                            match.paid = true
-                        }
-
-                        let saveMatch = match.save(on: req.db)
-                        let saveReferee = referee.save(on: req.db)
-
-                        return saveMatch.and(saveReferee)
-                            .flatMap { _ in StatsCacheManager.invalidateStats(for: match, on: req.db) }
-                            .transform(to: .ok)
-                    }
-            }
+    func completeGame(req: Request) async throws -> HTTPStatus {
+        let id = try req.parameters.require("id", as: UUID.self)
+        struct Spielbericht: Content { let text: String? }
+        let input = try req.content.decode(Spielbericht.self)
+        guard let match = try await Match.find(id, on: req.db) else { throw Abort(.notFound) }
+        let referee = try await RefereeReport.authorize(match, req: req)
+        return try await RefereeReport.complete(match: match, referee: referee, text: input.text, review: nil, req: req)
     }
 
     func noShowGame(req: Request) throws -> EventLoopFuture<HTTPStatus> {

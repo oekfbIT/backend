@@ -12,4 +12,6 @@ struct SperrItem: Codable, Content {
     let teamSid: String?
     let teamid: UUID?
     let blockdate: Date?
+    var gameday: Int? = nil
+    var remainingMatches: Int? = nil
 }

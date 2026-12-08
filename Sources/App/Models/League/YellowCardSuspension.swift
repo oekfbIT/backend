@@ -70,14 +70,10 @@ enum YellowCardSuspension {
         player.yellowCardSuspensionSeasonID = seasonID
         player.yellowCardSuspensionUntil = Date().addingTimeInterval(week)
 
-        // Keep the existing eligibility and expiry fields in sync for clients.
-        let until = Date.viennaNow.addingTimeInterval(week)
-        let hasLongerBlock = player.eligibility == .Gesperrt && (player.blockdate.map { $0 >= until } ?? true)
-        if !hasLongerBlock {
-            player.blockdate = until
-            player.eligibility = .Gesperrt
-        }
         try await player.update(on: db)
+        try await DisciplinarySuspensions(db: db).registerAutomatic(
+            player, matchId: matchID, source: "yellowCard", endsAt: Date.viennaNow.addingTimeInterval(week)
+        )
     }
 
     static func requireEligible(_ player: Player, for match: Match, at date: Date) throws {
@@ -91,6 +87,7 @@ enum YellowCardSuspension {
 
     static func validateLineup(for match: Match, on db: Database) async throws {
         let ids = (match.homeBlanket?.players ?? []).map(\.id) + (match.awayBlanket?.players ?? []).map(\.id)
+        try await DisciplinarySuspensions(db: db).requireEligible(ids, for: match, at: Date())
         guard !ids.isEmpty, let seasonID = match.$season.id else { return }
         let now = Date()
         let suspended = try await Player.query(on: db)

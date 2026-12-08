@@ -8,6 +8,7 @@
 import Foundation
 import Vapor
 import Fluent
+import MongoKitten
 
 
 struct TeamInfo: Codable {
@@ -41,10 +42,39 @@ final class ConversationController: RouteCollection {
         route.delete(":id", use: deleteIDCustom)
         route.patch(":id", use: updateIDCustom)
         route.get("teams", use: getAllConversationsWithTeam)
+        route.grouped(PermissionMiddleware(.communicationsManage)).get("unread", use: unreadActivity)
         route.get("team", ":teamId", use: getConversationsForTeam)
         route.post(":id", "message", use: sendMessage)
         route.post("message", ":messageId", "read", use: markMessageAsRead)
         route.get("status", ":conversationID", use: toggleStatus)
+    }
+
+    struct UnreadActivity: Content {
+        let id: UUID
+        let subject: String
+        let count: Int
+        let newest: Date?
+    }
+
+    @Sendable
+    func unreadActivity(req: Request) async throws -> [UnreadActivity] {
+        let collection = try DisciplineService(db: req.db).collection(Conversation.schema)
+        let conversations = try await collection.find([
+            "messages": ["$elemMatch": ["senderTeam": true, "read": ["$ne": true] as Document] as Document] as Document
+        ], as: ConversationActivity.self).allResults().get()
+        return conversations.compactMap { conversation in
+            let unread = conversation.messages.filter { $0.senderTeam && $0.read != true }
+            guard !unread.isEmpty else { return nil }
+            return UnreadActivity(id: conversation.id, subject: conversation.subject,
+                                  count: unread.count, newest: unread.compactMap(\.created).max())
+        }.sorted { ($0.newest ?? .distantPast) > ($1.newest ?? .distantPast) }
+    }
+
+    private struct ConversationActivity: Decodable {
+        let id: UUID
+        let subject: String
+        let messages: [Message]
+        enum CodingKeys: String, CodingKey { case id = "_id"; case subject, messages }
     }
 
     func boot(routes: RoutesBuilder) throws {

@@ -52,7 +52,11 @@ let app_migrations: [Migration] = [
     FeeSettingsMigration(),
     CreateOffers(),
     TeamPresidentMigration(),
-    SeasonTransferRulesMigration()
+    SeasonTransferRulesMigration(),
+    DisciplinarySuspensionsMigration(),
+    DisciplinaryPenaltiesMigration(),
+    InitialMatchSuspensionsMigration(),
+    FixtureSuspensionsMigration()
 ]
 
 struct UserMigration { }

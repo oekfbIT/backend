@@ -213,8 +213,12 @@ extension AdminController {
             throw Abort(.notFound, reason: "Match not found.")
         }
 
+        let wasOfficial = [.submitted, .done].contains(existing.status)
         let merged = existing.merge(from: updatedItem)
         try await merged.update(on: req.db)
+        if wasOfficial || [.submitted, .done].contains(merged.status) {
+            await refreshMatchPenalties(for: merged, req: req)
+        }
         return merged
     }
 
@@ -553,6 +557,7 @@ extension AdminController {
     // MARK: PATCH /admin/matches/:id/startGame
     func startGame(req: Request) async throws -> HTTPStatus {
         let match = try await requireMatchWithTeams(req)
+        try await YellowCardSuspension.validateLineup(for: match, on: req.db)
         match.status = .first
         match.firstHalfStartDate = Date()
         try await match.save(on: req.db)
@@ -605,7 +610,13 @@ extension AdminController {
         match.bericht = body.text
 
         try await match.save(on: req.db)
+        await refreshMatchPenalties(for: match, req: req)
         return .ok
+    }
+
+    private func refreshMatchPenalties(for match: Match, req: Request) async {
+        do { try await DisciplinarySuspensions(db: req.db).synchronizeMatchPenalties(for: match) }
+        catch { req.logger.warning("Failed to refresh match-based suspensions after an admin match update.") }
     }
 
     // MARK: PATCH /admin/matches/:id/noShowGame

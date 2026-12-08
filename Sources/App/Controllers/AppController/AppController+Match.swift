@@ -78,12 +78,29 @@ extension AppController {
         var awayBlanket = match.awayBlanket ?? Blankett(
             name: away.teamName, dress: away.trikot.away, logo: away.logo, players: []
         )
+        if [.completed, .abbgebrochen, .submitted].contains(match.status) {
+            let rosters = try await RefereeReport.reportRosters(for: match, on: req.db)
+            homeBlanket.players = rosters.home
+            awayBlanket.players = rosters.away
+        }
         homeBlanket.coach = home.coach ?? homeBlanket.coach
         homeBlanket.altCoach = home.altCoach
         awayBlanket.coach = away.coach ?? awayBlanket.coach
         awayBlanket.altCoach = away.altCoach
 
 
+        var report: String?
+        if let user = req.auth.get(User.self) {
+            if user.type == .admin && user.hasPermission(.disciplineManage) {
+                report = match.bericht
+            } else if user.type == .referee, let referee = try await match.$referee.get(on: req.db),
+                      referee.$user.id == user.id {
+                report = match.bericht
+            }
+        }
+
+        let fixtureSuspended = match.status == .pending
+            ? try await DisciplinarySuspensions(db: req.db).playersBlocked(for: match.requireID()) : nil
         return AppModels.AppMatch(
             id: try match.requireID(),
             details: match.details,
@@ -100,7 +117,10 @@ extension AppController {
             firstHalfEndDate: match.firstHalfEndDate,
             secondHalfEndDate: match.secondHalfEndDate,
             homeForm: homeForm,
-            awayForm: awayForm
+            awayForm: awayForm,
+            bericht: report,
+            reportSubmitted: match.hasSubmittedReport,
+            fixtureSuspendedPlayerIds: fixtureSuspended
         )
     }
 }
@@ -150,6 +170,8 @@ extension AppController {
             assigned.patch("startSecondHalf", use: startSecondHalf)
             assigned.patch("endGame", use: endGame)
             assigned.patch("submit", use: completeGame)
+            assigned.on(.POST, "disciplinary-report", "transcribe", body: .collect(maxSize: "7mb"), use: RefereeReport.transcribe)
+            assigned.on(.POST, "disciplinary-report", body: .collect(maxSize: "7mb"), use: RefereeReport.incident)
             assigned.patch("noShowGame", use: noShowGame)
             assigned.patch("teamcancel", use: teamCancelGame)
             assigned.patch("spielabbruch", use: spielabbruch)
@@ -334,9 +356,9 @@ extension AppController {
             throw Abort(.notFound, reason: "Player not found")
         }
 
-        player.blockdate = blockDate
-        player.eligibility = .Gesperrt
-        try await player.save(on: req.db)
+        try await DisciplinarySuspensions(db: req.db).registerAutomatic(
+            player, matchId: req.parameters.require("matchID", as: UUID.self), source: "redCard", endsAt: blockDate
+        )
 
         return .ok
     }
@@ -371,9 +393,9 @@ extension AppController {
             throw Abort(.notFound, reason: "Player not found")
         }
 
-        player.blockdate = blockDate
-        player.eligibility = .Gesperrt
-        try await player.save(on: req.db)
+        try await DisciplinarySuspensions(db: req.db).registerAutomatic(
+            player, matchId: req.parameters.require("matchID", as: UUID.self), source: "yellowRedCard", endsAt: blockDate
+        )
 
         if let lastYellow = try await MatchEvent.query(on: req.db)
             .filter(\.$player.$id == (player.id ?? UUID()))
@@ -436,6 +458,7 @@ extension AppController {
             throw Abort(.badRequest, reason: "Player does not belong to the home team.")
         }
         try YellowCardSuspension.requireEligible(player, for: match, at: match.details.date ?? Date())
+        try await DisciplinarySuspensions(db: req.db).requireEligible([playerRequest.playerId], for: match, at: match.details.date ?? Date())
         guard player.bank != true else {
             throw Abort(.forbidden, reason: "Bench players cannot be added to the lineup.")
         }
@@ -511,6 +534,7 @@ extension AppController {
             throw Abort(.badRequest, reason: "Player does not belong to the away team.")
         }
         try YellowCardSuspension.requireEligible(player, for: match, at: match.details.date ?? Date())
+        try await DisciplinarySuspensions(db: req.db).requireEligible([playerRequest.playerId], for: match, at: match.details.date ?? Date())
         guard player.bank != true else {
             throw Abort(.forbidden, reason: "Bench players cannot be added to the lineup.")
         }
@@ -640,34 +664,12 @@ extension AppController {
 
     // PATCH /app/match/:matchID/submit
     func completeGame(req: Request) async throws -> HTTPStatus {
-        let matchId = try req.parameters.require("matchID", as: UUID.self)
-
+        let id = try req.parameters.require("matchID", as: UUID.self)
         struct Spielbericht: Content { let text: String? }
-        let berichtRequest = try req.content.decode(Spielbericht.self)
-
-        guard let match = try await Match.find(matchId, on: req.db) else {
-            throw Abort(.notFound)
-        }
-
-        if match.status != .abbgebrochen {
-            match.status = .submitted
-        }
-        match.bericht = berichtRequest.text
-
-        guard let matchID = match.id, let refID = match.$referee.id else {
-            throw Abort(.notFound, reason: "Referee not found")
-        }
-
-        let existingStrafsenat = try await Strafsenat.query(on: req.db)
-            .filter(\.$match.$id == matchID)
-            .first()
-
-        if existingStrafsenat == nil, let text = berichtRequest.text, !text.isEmpty {
-            let strafsenat = Strafsenat(matchID: matchID, refID: refID, text: text, offen: true)
-            try await strafsenat.save(on: req.db)
-        }
-
-        return try await handleMatchCompletion(req: req, match: match, matchID: matchID)
+        let input = try req.content.decode(Spielbericht.self)
+        guard let match = try await Match.find(id, on: req.db) else { throw Abort(.notFound) }
+        let referee = try await RefereeReport.authorize(match, req: req)
+        return try await RefereeReport.complete(match: match, referee: referee, text: input.text, review: nil, req: req)
     }
 
     // PATCH /app/match/:matchID/noShowGame
@@ -764,6 +766,10 @@ extension AppController {
         let matchId = try req.parameters.require("matchID", as: UUID.self)
         guard let match = try await Match.find(matchId, on: req.db) else { throw Abort(.notFound) }
 
+        guard match.reportSubmission == nil else {
+            throw Abort(.conflict, reason: "Ein eingereichter Spielbericht kann nicht zurückgesetzt werden.")
+        }
+
         match.status = .pending
         match.firstHalfStartDate = nil
         match.secondHalfStartDate = nil
@@ -802,6 +808,10 @@ extension AppController {
     func resetHalftime(req: Request) async throws -> HTTPStatus {
         let matchId = try req.parameters.require("matchID", as: UUID.self)
         guard let match = try await Match.find(matchId, on: req.db) else { throw Abort(.notFound) }
+
+        guard match.reportSubmission == nil else {
+            throw Abort(.conflict, reason: "Ein eingereichter Spielbericht kann nicht zurückgesetzt werden.")
+        }
 
         match.status = .halftime
         match.secondHalfStartDate = nil
@@ -897,30 +907,7 @@ extension AppController {
         return .ok
     }
 
-    private func handleMatchCompletion(req: Request, match: Match, matchID: UUID) async throws -> HTTPStatus {
-        let homeTeam = try await match.$homeTeam.get(on: req.db)
-        let league = try await homeTeam.$league.get(on: req.db)
 
-        guard let hourlyRate = league?.hourly else {
-            throw Abort(.internalServerError, reason: "Hourly rate not found for league")
-        }
-
-        let referee = try await match.$referee.get(on: req.db)
-        guard let ref = referee else {
-            throw Abort(.notFound, reason: "Referee not found")
-        }
-
-        if !(match.paid ?? false) {
-            ref.balance = (ref.balance ?? 0) - hourlyRate
-            match.paid = true
-        }
-
-        try await match.save(on: req.db)
-        try await ref.save(on: req.db)
-        try await StatsCacheManager.invalidateStats(for: match, on: req.db).get()
-
-        return .ok
-    }
 }
 
 extension AppController {
@@ -1280,7 +1267,8 @@ extension AppController {
             awayBlanket: awayMini,
             status: match.status,
             firstHalfStartDate: match.firstHalfEndDate,
-            secondHalfStartDate: match.secondHalfStartDate
+            secondHalfStartDate: match.secondHalfStartDate,
+            reportSubmitted: match.hasSubmittedReport
         )
     }
 }

@@ -6,7 +6,7 @@ extension CommentaryContextBuilder {
     static func suspensionFacts(teamID: UUID, teamName: String, players: [Player], matches: [Match],
                                 kickoff: Date, matchID: UUID, label: String) -> [CommentaryFact] {
         let recent = Array(ordered(matches.filter { $0.status != .cancelled && ($0.$homeTeam.id == teamID || $0.$awayTeam.id == teamID) }).prefix(5))
-        let blocked = players.filter { $0.$team.id == teamID && $0.eligibility == .Gesperrt && ($0.blockdate.map { $0 > kickoff } ?? false) }
+        let blocked = players.filter { $0.$team.id == teamID && $0.eligibility == .Gesperrt && ($0.effectiveBlockdate.map { $0 > kickoff } ?? false) }
         var rows = [(player: Player, sheets: Int, actions: Int, goals: Int, sources: Set<String>)]()
         for player in blocked {
             guard let playerID = player.id else { continue }
@@ -52,7 +52,7 @@ extension CommentaryContextBuilder {
             let evidence = row.actions > 0 ? "Für \(row.player.name) sind in \(row.actions) der letzten \(recent.count) Teamspiele eigene Spielaktionen erfasst."
                 : row.sheets > 0 ? "\(row.player.name) stand in \(row.sheets) der letzten \(recent.count) Teamspielberichte; Einsatzminuten sind daraus nicht ableitbar." : ""
             facts.append(.init(id: "\(label).absence_detail.\(row.player.id!)", group: label,
-                text: "Die Sperre von \(row.player.name) läuft bis \(dateText(row.player.blockdate!, time: true)). \(evidence)".trimmingCharacters(in: .whitespaces), sourceIDs: row.sources.sorted()))
+                text: "Die Sperre von \(row.player.name) läuft bis \(dateText(row.player.effectiveBlockdate!, time: true)). \(evidence)".trimmingCharacters(in: .whitespaces), sourceIDs: row.sources.sorted()))
         }
         return facts
     }
