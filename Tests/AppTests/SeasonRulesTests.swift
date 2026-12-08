@@ -177,6 +177,47 @@ final class SeasonRulesTests: XCTestCase {
         XCTAssertEqual(transferredPlayer?.$team.id, crossLeagueTargetID)
         let afterTransfer = try await SeasonTransfers.options(for: origin, on: app.db)
         XCTAssertFalse(afterTransfer.contains { $0.id == crossLeaguePlayerID })
+
+        second.primary = false
+        try await second.update(on: app.db)
+        let third = Season(leagueId: league, name: "Third", details: 1, primary: true)
+        third.transferOpen = true
+        try await third.create(on: app.db)
+        let afterSeasonChange = try await SeasonTransfers.options(for: origin, on: app.db)
+        XCTAssertTrue(afterSeasonChange.contains { $0.id == playerID })
+        let freshRequest = try await SeasonTransfers.create(playerID: playerID, targetID: originID, req: req)
+        XCTAssertEqual(freshRequest.seasonID, third.id)
+        let expiredRequest = try await Transfer.find(next.requireID(), on: app.db)
+        XCTAssertEqual(expiredRequest?.status, .abgelaufen)
+
+        let additionalPlayers = (0..<205).map { index in
+            Player(sid: "PAGE-\(index)", image: nil, team_oeid: nil, email: nil,
+                   name: String(format: "Player [League] %03d", index), number: "", birthday: "",
+                   teamID: targetID, nationality: "", position: "", eligibility: .Spielberechtigt,
+                   registerDate: "", identification: nil, status: true)
+        }
+        try await additionalPlayers.create(on: app.db)
+        let legacyOptions = try await SeasonTransfers.options(for: origin, on: app.db)
+        XCTAssertEqual(legacyOptions.count, 200)
+
+        req.parameters.set("teamID", to: originID.uuidString)
+        try req.query.encode(["search": "[league]"])
+        let firstPage = try await controller.getTransferOptionsPage(req: req)
+        XCTAssertEqual(firstPage.items.count, 50)
+        XCTAssertEqual(firstPage.items.first?.name, "Player [League] 000")
+        let cursor = try XCTUnwrap(firstPage.next)
+        XCTAssertEqual(cursor.name, "Player [League] 049")
+
+        // A request removes a player from the first page while the team is browsing.
+        _ = try await SeasonTransfers.create(playerID: additionalPlayers[0].requireID(), targetID: originID, req: req)
+        var page = firstPage
+        var followingNames: [String] = []
+        while let next = page.next {
+            try req.query.encode(["search": "[league]", "afterName": next.name, "afterID": next.id.uuidString])
+            page = try await controller.getTransferOptionsPage(req: req)
+            followingNames.append(contentsOf: page.items.map(\.name))
+        }
+        XCTAssertEqual(followingNames, (50..<205).map { String(format: "Player [League] %03d", $0) })
     }
 
     private func makeTeam(leagueID: UUID, name: String) -> Team {

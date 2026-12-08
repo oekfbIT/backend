@@ -31,6 +31,17 @@ extension AppController {
         let seasonName: String?
     }
 
+    struct TransferOptionsPage: Content {
+        let items: [TransferPlayerOption]
+        let next: SeasonTransfers.OptionsCursor?
+    }
+
+    private struct TransferOptionsQuery: Content {
+        var afterName: String?
+        var afterID: UUID?
+        var search: String?
+    }
+
     func setupTransferRoutes(on root: RoutesBuilder) {
         let transfers = root.grouped("transfer")
 
@@ -55,6 +66,7 @@ extension AppController {
 
         // options
         transfers.get("options", ":teamID", use: getTransfersOptions)
+        transfers.get("options", ":teamID", "page", use: getTransferOptionsPage)
         // ✅ NEW: transfer market open check
         transfers.get("isOpen", use: isTransferMarketOpen)
         transfers.get("isOpen", ":teamID", use: isTeamTransferWindowOpen)
@@ -166,22 +178,55 @@ extension AppController {
     func getTransfersOptions(req: Request) async throws -> [TransferPlayerOption] {
         let teamID = try req.parameters.require("teamID", as: UUID.self)
         let team = try await ApplicationAccess.requireTeam(teamID, req: req)
-        return try await SeasonTransfers.options(for: team, on: req.db)
-            .map {
-                TransferPlayerOption(
-                    id: $0.id,
-                    sid: $0.sid,
-                    image: $0.image,
-                    name: $0.name,
-                    number: $0.number,
-                    team: $0.$team.id,
-                    nationality: $0.nationality,
-                    position: $0.position,
-                    eligibility: $0.eligibility,
-                    status: $0.status,
-                    isCaptain: $0.isCaptain
-                )
-            }
+        let players = try await SeasonTransfers.options(for: team, on: req.db)
+        return transferPlayerOptions(players)
+    }
+
+    func getTransferOptionsPage(req: Request) async throws -> TransferOptionsPage {
+        let teamID = try req.parameters.require("teamID", as: UUID.self)
+        let team = try await ApplicationAccess.requireTeam(teamID, req: req)
+        let query = try req.query.decode(TransferOptionsQuery.self)
+        let search = (query.search ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let size = SeasonTransfers.optionsPageSize
+        guard search.count <= 100, (query.afterName == nil) == (query.afterID == nil) else {
+            throw Abort(.badRequest, reason: "Ungültige Suchanfrage.")
+        }
+
+        let after: SeasonTransfers.OptionsCursor?
+        if let name = query.afterName, let id = query.afterID {
+            after = .init(name: name, id: id)
+        } else {
+            after = nil
+        }
+        let players = try await SeasonTransfers.options(
+            for: team, after: after, limit: size + 1, search: search, on: req.db
+        )
+        let items = Array(players.prefix(size))
+        let next: SeasonTransfers.OptionsCursor?
+        if players.count > size, let last = items.last {
+            next = .init(name: last.name, id: try last.requireID())
+        } else {
+            next = nil
+        }
+        return TransferOptionsPage(items: transferPlayerOptions(items), next: next)
+    }
+
+    private func transferPlayerOptions(_ players: [Player]) -> [TransferPlayerOption] {
+        players.map {
+            TransferPlayerOption(
+                id: $0.id,
+                sid: $0.sid,
+                image: $0.image,
+                name: $0.name,
+                number: $0.number,
+                team: $0.$team.id,
+                nationality: $0.nationality,
+                position: $0.position,
+                eligibility: $0.eligibility,
+                status: $0.status,
+                isCaptain: $0.isCaptain
+            )
+        }
     }
     
     // MARK: - GET /app/transfer/isOpen
