@@ -15,6 +15,8 @@ extension AdminController {
 
         // GET /admin/seasons/:id
         seasons.get(":id", use: getSeasonByID)
+        seasons.get(":id", "transfers", use: getSeasonTransfers)
+        seasons.get(":id", "yellow-cards", use: getSeasonYellowCards)
 
         // GET /admin/seasons/:id/bundle
         seasons.get(":id", "bundle", use: getSeasonBundle)
@@ -240,6 +242,23 @@ extension AdminController {
             averageAge: team.averageAge,
             membershipSince: team.membershipSince
         )
+    }
+
+    func getSeasonTransfers(req: Request) async throws -> [Transfer] {
+        let season = try await requireSeason(req: req, param: "id")
+        return try await Transfer.query(on: req.db)
+            .filter(\.$seasonID == season.requireID())
+            .sort(\.$created, .descending)
+            .sort(\.$id)
+            .all()
+    }
+
+    func getSeasonYellowCards(req: Request) async throws -> [LeaderBoard] {
+        let season = try await requireSeason(req: req, param: "id")
+        return try await LeaderboardService.fetch(
+            leagueID: nil, eventType: .yellowCard, primaryOnly: false,
+            seasonID: season.requireID(), on: req.db
+        ).get()
     }
 
     func getSeasonByID(req: Request) async throws -> Season {

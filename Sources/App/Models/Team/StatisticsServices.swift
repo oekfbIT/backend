@@ -135,9 +135,11 @@ enum LeaderboardService {
         leagueID: UUID?,
         eventType: MatchEventType,
         primaryOnly: Bool,
+        seasonID: UUID? = nil,
         on db: Database
     ) -> EventLoopFuture<[LeaderBoard]> {
         var seasonQuery = Season.query(on: db)
+        if let seasonID { seasonQuery.filter(\.$id == seasonID) }
         if let leagueID { seasonQuery = seasonQuery.filter(\.$league.$id == leagueID) }
         if primaryOnly {
             seasonQuery = seasonQuery.filter(\.$primary == true)

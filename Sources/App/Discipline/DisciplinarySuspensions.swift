@@ -190,6 +190,20 @@ struct DisciplinarySuspensions {
     }
 
     func requireEligible(_ ids: [UUID], for match: Match, at date: Date) async throws {
+        guard !ids.isEmpty else { return }
+        let legacyDate = date.addingTimeInterval(TimeInterval(
+            TimeZone(identifier: "Europe/Vienna")?.secondsFromGMT(for: date) ?? 0
+        ))
+        let blockedPlayers = try await Player.query(on: db)
+            .filter(\.$id ~~ ids)
+            .filter(\.$eligibility == .Gesperrt)
+            .all()
+        if let blocked = blockedPlayers.first(where: { player in
+            if let end = player.blockdate { return end > legacyDate }
+            return player.staffOwnsEligibility != true
+        }) {
+            throw Abort(.forbidden, reason: "\(blocked.name) ist für dieses Spiel gesperrt.")
+        }
         guard try await active(for: ids, at: date).allSatisfy({ record in
             guard let selected = record.matchIds, let id = match.id else { return false }
             return !selected.contains(id)
