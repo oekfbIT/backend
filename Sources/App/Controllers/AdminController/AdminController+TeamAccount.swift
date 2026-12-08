@@ -51,6 +51,7 @@ extension AdminController {
     struct TeamAccountResponse: Content {
         let user: TeamAccountUser?
         let teams: [TeamAccountTeam]
+        var assignedUserId: UUID? = nil
         var previousUserDeleted: Bool = false
         var cleanupPending: Bool = false
     }
@@ -69,11 +70,28 @@ extension AdminController {
         let expectedUserId: UUID
     }
 
+    struct CreateTeamAccountRequest: Content {
+        let expectedUserId: UUID?
+        let firstName: String
+        let lastName: String
+        let email: String
+        let password: String
+    }
+
+    struct UpdateTeamCredentialsRequest: Content {
+        let expectedUserId: UUID
+        let email: String?
+        let password: String?
+    }
+
     func setupTeamAccountRoutes(on root: RoutesBuilder) {
         root.get("users", "selection", use: searchTeamAccounts)
         root.get("teams", ":id", "user", use: getTeamAccount)
         root.put("teams", ":id", "user", use: assignTeamAccount)
         root.post("teams", ":id", "user", "reset-password", use: resetTeamAccountPassword)
+        let editor = root.grouped(PermissionMiddleware(.teamsUpdate)).grouped("teams", ":id", "user")
+        editor.grouped(PermissionMiddleware(.usersCreate)).post(use: createTeamAccount)
+        editor.grouped(PermissionMiddleware(.usersUpdate)).patch(use: updateTeamCredentials)
     }
 
     // Paginate before building DTOs. Never encode User or User.Public here.
@@ -117,19 +135,23 @@ extension AdminController {
     }
 
     private func assignTeamAccount(req: Request, body: AssignTeamAccountRequest) async throws -> TeamAccountResponse {
-        let team = try await accountTeam(req)
-        guard team.$user.id == body.expectedUserId else {
-            throw Abort(.conflict, reason: "Die Zuordnung wurde geändert. Bitte neu laden.")
-        }
+        let team = try await accountTeam(req, expectedUserId: body.expectedUserId)
         guard let selected = try await User.find(body.userId, on: req.db), selected.type == .team else {
             throw Abort(.badRequest, reason: "Bitte einen bestehenden Mannschaftsbenutzer auswählen.")
         }
         if team.$user.id == body.userId {
             return try await accountResponse(userId: body.userId, db: req.db)
         }
+        let result = try await accountResponse(userId: body.userId, db: req.db)
+        return try await replaceTeamAccount(req: req, team: team, userId: body.userId, account: result)
+    }
+
+    private func replaceTeamAccount(req: Request, team: Team, userId: UUID, account: TeamAccountResponse) async throws -> TeamAccountResponse {
         let previousId = team.$user.id
+        var result = TeamAccountResponse(user: account.user, teams: (account.teams + [try accountTeamSummary(team)])
+            .sorted { $0.name < $1.name })
         // Persist the new owner first: cleanup must never leave this team without an owner.
-        team.$user.id = body.userId
+        team.$user.id = userId
         team.usrpass = nil
         try await team.save(on: req.db)
 
@@ -153,10 +175,111 @@ extension AdminController {
                 req.logger.error("Previous team account cleanup failed for \(previousId)")
             }
         }
-        var result = try await accountResponse(userId: body.userId, db: req.db)
         result.previousUserDeleted = deleted
         result.cleanupPending = cleanupPending
         return result
+    }
+
+    func createTeamAccount(req: Request) async throws -> TeamAccountResponse {
+        let body = try req.content.decode(CreateTeamAccountRequest.self)
+        let firstName = body.firstName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lastName = body.lastName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !firstName.isEmpty, !lastName.isEmpty else {
+            throw Abort(.badRequest, reason: "Bitte Vor- und Nachnamen eingeben.")
+        }
+        let hash = try hashTeamAccountPassword(body.password)
+        await TeamAccountGate.shared.acquire()
+        do {
+            let team = try await accountTeam(req, expectedUserId: body.expectedUserId)
+            let email = try await availableTeamAccountEmail(body.email, db: req.db)
+            let user = User(id: UUID(), userID: String.randomString(length: 10), type: .team,
+                            firstName: firstName, lastName: lastName, email: email, passwordHash: hash)
+            let account = TeamAccountResponse(user: try TeamAccountUser(user), teams: [])
+            let userId = try user.requireID()
+            try await user.create(on: req.db)
+            do {
+                let result = try await replaceTeamAccount(req: req, team: team, userId: userId, account: account)
+                await TeamAccountGate.shared.release()
+                return result
+            } catch {
+                do {
+                    if try await Team.query(on: req.db).filter(\.$user.$id == userId).count() == 0 {
+                        try await user.delete(on: req.db)
+                    }
+                } catch {
+                    req.logger.error("Could not clean up unassigned team account \(userId)")
+                }
+                throw error
+            }
+        } catch {
+            await TeamAccountGate.shared.release()
+            throw error
+        }
+    }
+
+    func updateTeamCredentials(req: Request) async throws -> TeamAccountResponse {
+        let body = try req.content.decode(UpdateTeamCredentialsRequest.self)
+        guard body.email != nil || body.password != nil else {
+            throw Abort(.badRequest, reason: "Bitte eine E-Mail-Adresse oder ein Passwort eingeben.")
+        }
+        let hash = try body.password.map(hashTeamAccountPassword)
+        await TeamAccountGate.shared.acquire()
+        do {
+            _ = try await accountTeam(req, expectedUserId: body.expectedUserId)
+            let account = try await updateTeamCredentials(req: req, body: body, hash: hash)
+            await TeamAccountGate.shared.release()
+            return account
+        } catch {
+            await TeamAccountGate.shared.release()
+            throw error
+        }
+    }
+
+    private func updateTeamCredentials(req: Request, body: UpdateTeamCredentialsRequest, hash: String?) async throws -> TeamAccountResponse {
+        let userId = body.expectedUserId
+        guard let user = try await User.find(userId, on: req.db), user.type == .team else {
+            throw Abort(.badRequest, reason: "Kein Mannschaftsbenutzer zugeordnet.")
+        }
+        let teams = try await Team.query(on: req.db).filter(\.$user.$id == userId).sort(\.$teamName).all()
+        let summaries = try teams.map(accountTeamSummary)
+        let email: String
+        if let requestedEmail = body.email {
+            email = try await availableTeamAccountEmail(requestedEmail, excluding: userId, db: req.db)
+        } else {
+            email = user.email
+        }
+        let emailChanged = email != user.email
+        user.email = email
+        if emailChanged { user.verified = false }
+        if let hash { user.passwordHash = hash }
+        let snapshot = try TeamAccountUser(user)
+        if emailChanged {
+            try await UserVerificationToken.query(on: req.db).filter(\.$userID == userId).delete()
+        }
+        try await user.save(on: req.db)
+        let cleanupPending = await cleanUpTeamCredentials(req: req, userId: userId, clearPassword: hash != nil)
+        return TeamAccountResponse(user: snapshot, teams: summaries, cleanupPending: cleanupPending)
+    }
+
+    private func availableTeamAccountEmail(_ value: String, excluding userId: UUID? = nil, db: Database) async throws -> String {
+        let email = value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard email.utf8.count <= 254, !Validator<String>.email.validate(email).isFailure else {
+            throw Abort(.badRequest, reason: "Bitte eine gültige E-Mail-Adresse eingeben.")
+        }
+        let pattern = "(?i)^" + NSRegularExpression.escapedPattern(for: email) + "$"
+        let query = User.query(on: db).filter(\.$email ~~ pattern)
+        if let userId { query.filter(\.$id != userId) }
+        guard try await query.first() == nil else {
+            throw Abort(.conflict, reason: "Diese E-Mail-Adresse wird bereits verwendet.")
+        }
+        return email
+    }
+
+    private func hashTeamAccountPassword(_ password: String) throws -> String {
+        guard password.count >= 6, password.utf8.count <= 72, !password.utf8.contains(0) else {
+            throw Abort(.badRequest, reason: "Das Passwort muss mindestens 6 Zeichen und darf höchstens 72 UTF-8-Bytes enthalten.")
+        }
+        return try Bcrypt.hash(password)
     }
 
     // The Mongo driver embeds contains filters directly into a regular expression.
@@ -174,10 +297,7 @@ extension AdminController {
         let body = try req.content.decode(ResetTeamAccountRequest.self)
         await TeamAccountGate.shared.acquire()
         do {
-            let team = try await accountTeam(req)
-            guard team.$user.id == body.expectedUserId else {
-                throw Abort(.conflict, reason: "Die Zuordnung wurde geändert. Bitte neu laden.")
-            }
+            _ = try await accountTeam(req, expectedUserId: body.expectedUserId)
             guard let user = try await User.find(body.expectedUserId, on: req.db), user.type == .team else {
                 throw Abort(.badRequest, reason: "Kein Mannschaftsbenutzer zugeordnet.")
             }
@@ -193,22 +313,45 @@ extension AdminController {
                 try await user.save(on: req.db)
                 throw Abort(.badGateway, reason: "E-Mail konnte nicht versendet werden. Das bisherige Passwort bleibt gültig.")
             }
-            var cleanupPending = false
-            do {
-                try await Token.query(on: req.db).filter(\.$user.$id == body.expectedUserId).delete()
-                // Remove stale legacy plaintext copies for every team sharing this account.
-                try await Team.query(on: req.db).filter(\.$user.$id == body.expectedUserId)
-                    .set(\.$usrpass, to: nil).update()
-            } catch {
-                cleanupPending = true
-                req.logger.error("Password reset cleanup failed for \(body.expectedUserId)")
-            }
+            let cleanupPending = await cleanUpTeamCredentials(req: req, userId: body.expectedUserId)
             await TeamAccountGate.shared.release()
             return ResetTeamAccountResponse(emailSent: true, cleanupPending: cleanupPending)
         } catch {
             await TeamAccountGate.shared.release()
             throw error
         }
+    }
+
+    private func cleanUpTeamCredentials(req: Request, userId: UUID, clearPassword: Bool = true) async -> Bool {
+        var pending = false
+        do {
+            try await Token.query(on: req.db).filter(\.$user.$id == userId).delete()
+        } catch {
+            pending = true
+            req.logger.error("Could not revoke sessions for team account \(userId)")
+        }
+        if clearPassword {
+            do {
+                try await Team.query(on: req.db).filter(\.$user.$id == userId)
+                    .set(\.$usrpass, to: nil).update()
+            } catch {
+                pending = true
+                req.logger.error("Could not clear legacy passwords for team account \(userId)")
+            }
+        }
+        return pending
+    }
+
+    private func accountTeam(_ req: Request, expectedUserId: UUID?) async throws -> Team {
+        let team = try await accountTeam(req)
+        guard team.$user.id == expectedUserId else {
+            throw Abort(.conflict, reason: "Die Zuordnung wurde geändert. Bitte neu laden.")
+        }
+        return team
+    }
+
+    private func accountTeamSummary(_ team: Team) throws -> TeamAccountTeam {
+        TeamAccountTeam(id: try team.requireID(), name: team.teamName, sid: team.sid)
     }
 
     private func accountTeam(_ req: Request) async throws -> Team {
@@ -219,11 +362,9 @@ extension AdminController {
 
     private func accountResponse(userId: UUID?, db: Database) async throws -> TeamAccountResponse {
         guard let userId, let user = try await User.find(userId, on: db) else {
-            return TeamAccountResponse(user: nil, teams: [])
+            return TeamAccountResponse(user: nil, teams: [], assignedUserId: userId)
         }
         let teams = try await Team.query(on: db).filter(\.$user.$id == userId).sort(\.$teamName).all()
-        return TeamAccountResponse(user: try TeamAccountUser(user), teams: try teams.map {
-            TeamAccountTeam(id: try $0.requireID(), name: $0.teamName, sid: $0.sid)
-        })
+        return TeamAccountResponse(user: try TeamAccountUser(user), teams: try teams.map(accountTeamSummary))
     }
 }

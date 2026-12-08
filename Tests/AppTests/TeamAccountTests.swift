@@ -42,6 +42,8 @@ final class TeamAccountTests: XCTestCase {
             (.GET, "admin/users/selection"),
             (.GET, "admin/teams/\(id)/user"),
             (.PUT, "admin/teams/\(id)/user"),
+            (.POST, "admin/teams/\(id)/user"),
+            (.PATCH, "admin/teams/\(id)/user"),
             (.POST, "admin/teams/\(id)/user/reset-password")
         ]
         for (method, path) in endpoints {
