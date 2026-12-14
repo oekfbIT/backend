@@ -61,6 +61,7 @@ extension ClientController {
             .limit(50)
             .all()
         async let directlyMatchingPlayers = Player.query(on: req.db)
+            .filter(\.$frozenHistoryTargetID == nil)
             .with(\.$team) { team in
                 team.with(\.$league)
             }
@@ -80,7 +81,7 @@ extension ClientController {
         var playerMatches: [UUID: (player: Player, team: Team?)] = [:]
 
         for team in teamModels {
-            for player in team.players {
+            for player in team.players where !player.isFrozen {
                 playerMatches[try player.requireID()] = (player, team)
             }
         }

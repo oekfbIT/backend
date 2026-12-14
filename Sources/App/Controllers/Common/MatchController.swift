@@ -594,6 +594,9 @@ final class MatchController: RouteCollection {
                 return Player.find(playerRequest.playerId, on: req.db)
                     .unwrap(or: Abort(.notFound, reason: "Player with ID \(playerRequest.playerId) not found."))
                     .flatMap { player in
+                        guard !player.isFrozen else {
+                            return req.eventLoop.makeFailedFuture(Abort(.forbidden, reason: "Das Profil ist eingefroren."))
+                        }
                         // Check if the player is already in the homeBlanket
                         if let index = match.homeBlanket?.players.firstIndex(where: { $0.id == player.id }) {
                             // Update the player's number if they already exist
@@ -666,6 +669,9 @@ final class MatchController: RouteCollection {
                 return Player.find(playerRequest.playerId, on: req.db)
                     .unwrap(or: Abort(.notFound, reason: "Player with ID \(playerRequest.playerId) not found."))
                     .flatMap { player in
+                        guard !player.isFrozen else {
+                            return req.eventLoop.makeFailedFuture(Abort(.forbidden, reason: "Das Profil ist eingefroren."))
+                        }
                         // Safely unwrap player.id
                         guard let playerId = player.id else {
                             return req.eventLoop.makeFailedFuture(

@@ -123,7 +123,7 @@ final class TeamController: RouteCollection {
             .unwrap(or: Abort(.notFound))
             .map { team in
                 var publicTeam = team.asPublic()
-                publicTeam.players = team.players.map { $0.asPublic() }
+                publicTeam.players = team.players.filter { !$0.isFrozen }.map { $0.asPublic() }
                 return publicTeam
             }
     }
@@ -169,7 +169,7 @@ final class TeamController: RouteCollection {
             .map { teams in
                 teams.map { team in
                     var publicTeam = team.asPublic()
-                    publicTeam.players = team.players.map { $0.asPublic() }
+                    publicTeam.players = team.players.filter { !$0.isFrozen }.map { $0.asPublic() }
                     return publicTeam
                 }
             }

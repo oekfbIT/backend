@@ -166,6 +166,7 @@ enum SeasonTransfers {
             .filter(\.$team.$id != nil)
             .filter(\.$team.$id != target.requireID())
             .filter(\.$eligibility ~~ eligibleStatuses)
+            .filter(\.$frozenHistoryTargetID == nil)
         if !used.isEmpty {
             players.filter(\.$id !~ Array(used))
         }
@@ -193,7 +194,7 @@ enum SeasonTransfers {
         guard try await isOpen(on: db) else {
             throw Abort(.forbidden, reason: "Transfers are currently closed.")
         }
-        let candidates = players.filter { $0.$team.id != nil && eligibleStatuses.contains($0.eligibility) }
+        let candidates = players.filter { !$0.isFrozen && $0.$team.id != nil && eligibleStatuses.contains($0.eligibility) }
         let used = try await unavailablePlayers(candidates.compactMap(\.id), on: db)
         return candidates.filter { $0.id.map { !used.contains($0) } ?? false }
     }
@@ -212,6 +213,7 @@ enum SeasonTransfers {
             guard originID != targetID else {
                 throw Abort(.badRequest, reason: "Der Spieler ist bereits bei dieser Mannschaft.")
             }
+            guard !player.isFrozen else { throw Abort(.conflict, reason: "Das Profil ist eingefroren.") }
             if !admin {
                 try ApplicationAccess.authorize(team: target, req: req)
                 guard eligibleStatuses.contains(player.eligibility) else {
@@ -318,7 +320,7 @@ enum SeasonTransfers {
                 guard transfer.seasonID == seasonID else {
                     throw Abort(.conflict, reason: "Diese Anfrage gehört nicht zur aktuellen Saison.")
                 }
-                guard eligibleStatuses.contains(player.eligibility) else {
+                guard !player.isFrozen, eligibleStatuses.contains(player.eligibility) else {
                     throw Abort(.conflict, reason: "Der Spieler ist noch nicht für einen Transfer freigegeben.")
                 }
                 let seasonIDs = try await activeSeasonIDs(on: db)

@@ -51,10 +51,9 @@ extension AppController {
         let playerOptional = try await Player.query(on: req.db)
             .filter(\.$id == playerID)
             .with(\.$team) { $0.with(\.$league) }
-            .with(\.$events)
             .first()
 
-        guard let player = playerOptional else {
+        guard let player = playerOptional, !player.isFrozen else {
             throw Abort(.notFound, reason: "Player not found.")
         }
         _ = try await ApplicationAccess.requirePlayer(try player.requireID(), req: req)
@@ -67,7 +66,6 @@ extension AppController {
         }
 
         // events → AppMatchEvent
-        let appEvents = try await MatchEvent.toAppMatchEvents(player.events, on: req)
 
         let leagueOverview = try league.toAppLeagueOverview()
 
@@ -77,10 +75,11 @@ extension AppController {
 
         // 0 or 1 next match, as array
         let nextMatches = try await teamModel.fetchNextAppNextMatches(on: req)
-        let snapshot = try await PlayerStatisticsService.load(playerIDs: [playerID], on: req.db).get()
+        let snapshot = try await PlayerStatisticsService.loadProfileHistory(for: playerID, on: req.db).get()
+        let appEvents = try await MatchEvent.toAppMatchEvents(snapshot.events, on: req)
         let seasons = try await ClientController(path: "webClient")
             .seasonsForPlayerFast(player: player, league: league, req: req, snapshot: snapshot).get()
-        let stats = snapshot.stats(for: playerID, activeLeagueID: league.id)
+        let stats = snapshot.profileHistoryStats(activeLeagueID: league.id)
 
         return try await player.toAppPlayer(
             team: teamOverview,
@@ -101,11 +100,11 @@ extension AppController {
 
         let playerOptional = try await Player.query(on: req.db)
             .filter(\.$sid == sid)
+            .filter(\.$frozenHistoryTargetID == nil)
             .with(\.$team) { $0.with(\.$league) }
-            .with(\.$events)
             .first()
 
-        guard let player = playerOptional else {
+        guard let player = playerOptional, !player.isFrozen else {
             throw Abort(.notFound, reason: "Player not found.")
         }
         _ = try await ApplicationAccess.requirePlayer(try player.requireID(), req: req)
@@ -117,7 +116,6 @@ extension AppController {
             throw Abort(.notFound, reason: "League not found for this player.")
         }
 
-        let appEvents = try await MatchEvent.toAppMatchEvents(player.events, on: req)
 
         let leagueOverview = try league.toAppLeagueOverview()
 
@@ -127,10 +125,11 @@ extension AppController {
 
         let nextMatches = try await teamModel.fetchNextAppNextMatches(on: req)
         let playerID = try player.requireID()
-        let snapshot = try await PlayerStatisticsService.load(playerIDs: [playerID], on: req.db).get()
+        let snapshot = try await PlayerStatisticsService.loadProfileHistory(for: playerID, on: req.db).get()
+        let appEvents = try await MatchEvent.toAppMatchEvents(snapshot.events, on: req)
         let seasons = try await ClientController(path: "webClient")
             .seasonsForPlayerFast(player: player, league: league, req: req, snapshot: snapshot).get()
-        let stats = snapshot.stats(for: playerID, activeLeagueID: league.id)
+        let stats = snapshot.profileHistoryStats(activeLeagueID: league.id)
 
         return try await player.toAppPlayer(
             team: teamOverview,

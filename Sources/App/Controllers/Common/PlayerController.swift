@@ -278,9 +278,11 @@ final class PlayerController: RouteCollection {
         }
 
         return Player.query(on: req.db)
+            .filter(\.$frozenHistoryTargetID == nil)
             .group(.or) { group in
                 group.filter(\.$name ~~ searchValue)
-                group.filter(\.$sid ~~ searchValue)
+                group.filter(\.$frozenHistoryTargetID == nil)
+            .filter(\.$sid ~~ searchValue)
             }
             .all()
             .map { players in
@@ -294,6 +296,7 @@ final class PlayerController: RouteCollection {
         }
 
         return Player.query(on: req.db)
+            .filter(\.$frozenHistoryTargetID == nil)
             .filter(\.$sid ~~ searchValue)
             .first()
             .flatMap { player in

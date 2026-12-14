@@ -20,6 +20,10 @@ enum PlayerStatisticsService {
             }
             return makeStats(matches: appearances, events: playerEvents, activeLeagueID: activeLeagueID)
         }
+
+        func profileHistoryStats(activeLeagueID: UUID?) -> PlayerStatsPair {
+            PlayerStatisticsService.makeStats(matches: matches, events: events, activeLeagueID: activeLeagueID)
+        }
     }
 
     static func contains(_ playerID: UUID, in match: Match) -> Bool {
@@ -29,6 +33,17 @@ enum PlayerStatisticsService {
 
     static func countsAsAppearance(_ match: Match) -> Bool {
         match.status != .pending && match.status != .cancelled
+    }
+
+    static func profileHistoryIDs(for playerID: UUID, on db: Database) -> EventLoopFuture<[UUID]> {
+        Player.query(on: db)
+            .filter(\.$frozenHistoryTargetID == playerID)
+            .all(\.$id)
+            .map { [playerID] + $0 }
+    }
+
+    static func loadProfileHistory(for playerID: UUID, on db: Database) -> EventLoopFuture<Snapshot> {
+        profileHistoryIDs(for: playerID, on: db).flatMap { load(playerIDs: $0, on: db) }
     }
 
     /// Query both lineups and event-only participation, across every season and

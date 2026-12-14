@@ -230,6 +230,7 @@ extension AdminController {
         // Explicit children query (predictable, avoids relying on implicit encoding).
         let players = try await Player.query(on: req.db)
             .filter(\.$team.$id == teamId)
+            .filter(\.$frozenHistoryTargetID == nil)
             .sort(\.$name, .ascending)
             .all()
 
@@ -536,6 +537,7 @@ extension AdminController {
 
         let players = try await Player.query(on: req.db)
             .filter(\.$team.$id == teamId)
+            .filter(\.$frozenHistoryTargetID == nil)
             .sort(\.$name, .ascending)
             .all()
 

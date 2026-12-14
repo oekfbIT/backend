@@ -204,7 +204,7 @@ final class HomepageController: RouteCollection {
             .unwrap(or: Abort(.notFound, reason: "Team not found"))
             .flatMap { team in
                 // Players (no per-player stats needed for MiniPlayer)
-                let playersFuture: EventLoopFuture<[MiniPlayer]> = team.$players.query(on: req.db).filter(\.$bank != true).all()
+                let playersFuture: EventLoopFuture<[MiniPlayer]> = team.$players.query(on: req.db).filter(\.$bank != true).filter(\.$frozenHistoryTargetID == nil).all()
                     .map { players in
                         players.captainFirst.map { p in
                             MiniPlayer(

@@ -43,6 +43,8 @@ extension AdminController {
         creatable.post("register", use: registerPlayer)
 
         updatable.patch(":id", use: patchPlayer)
+        updatable.post(":id", "freeze", use: freezePlayerProfile)
+        updatable.delete(":id", "freeze", use: reactivatePlayerProfile)
 
         updatable.post(":id", "reset", use: resetPlayer)
         deletable.delete(":id", use: deletePlayer)
@@ -173,7 +175,10 @@ extension AdminController {
             throw Abort(.notFound, reason: "Player not found.")
         }
 
-        return AdminPlayerWithEventsResponse(player: player, events: player.events)
+        let ids = try await PlayerStatisticsService.profileHistoryIDs(for: playerId, on: req.db).get()
+        let events = ids.count == 1 ? player.events
+            : try await MatchEvent.query(on: req.db).filter(\.$player.$id ~~ ids).all()
+        return AdminPlayerWithEventsResponse(player: player, events: events)
     }
 
     // POST /admin/players/register (multipart/form-data)

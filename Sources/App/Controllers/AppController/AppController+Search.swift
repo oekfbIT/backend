@@ -126,10 +126,12 @@ extension AppController {
         // PLAYERS
         // --------------------------------------------------------------
         async let playersCountFuture = Player.query(on: req.db)
+            .filter(\.$frozenHistoryTargetID == nil)
             .mongoRegex("name", pattern)
             .count()
 
         async let playerModelsFuture = Player.query(on: req.db)
+            .filter(\.$frozenHistoryTargetID == nil)
             .with(\.$team) { team in
                 team.with(\.$league)
             }

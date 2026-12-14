@@ -371,6 +371,7 @@ extension AdminController {
         guard player.$team.id == match.homeTeam.id else {
             throw Abort(.badRequest, reason: "Player does not belong to the home team.")
         }
+        guard !player.isFrozen else { throw Abort(.forbidden, reason: "Das Profil ist eingefroren.") }
         guard player.bank != true else {
             throw Abort(.forbidden, reason: "Bench players cannot be added to the lineup.")
         }
@@ -436,6 +437,7 @@ extension AdminController {
         guard player.$team.id == match.awayTeam.id else {
             throw Abort(.badRequest, reason: "Player does not belong to the away team.")
         }
+        guard !player.isFrozen else { throw Abort(.forbidden, reason: "Das Profil ist eingefroren.") }
         guard player.bank != true else {
             throw Abort(.forbidden, reason: "Bench players cannot be added to the lineup.")
         }

@@ -164,7 +164,7 @@ extension AppController {
 
         let teamOverview = try await team.toAppTeamOverview(league: leagueOverview, req: req).get()
 
-        let rosterPlayers = team.players.captainFirst
+        let rosterPlayers = team.players.filter { !$0.isFrozen }.captainFirst
         let ids = rosterPlayers.compactMap(\.id)
         let leagues = Dictionary(uniqueKeysWithValues: ids.map { ($0, team.$league.id) })
         let playerStats = try await PlayerStatisticsService.calculate(playerIDs: ids, activeLeagueIDs: leagues, on: req.db).get()
@@ -214,7 +214,7 @@ extension AppController {
 
         let teamOverview = try await team.toAppTeamOverview(league: leagueOverview, req: req).get()
 
-        let rosterPlayers = team.players.captainFirst
+        let rosterPlayers = team.players.filter { !$0.isFrozen }.captainFirst
         let ids = rosterPlayers.compactMap(\.id)
         let leagues = Dictionary(uniqueKeysWithValues: ids.map { ($0, team.$league.id) })
         let playerStats = try await PlayerStatisticsService.calculate(playerIDs: ids, activeLeagueIDs: leagues, on: req.db).get()

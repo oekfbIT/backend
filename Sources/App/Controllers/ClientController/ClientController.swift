@@ -764,9 +764,11 @@ extension ClientController {
         // player (+team)
         let playerF: EventLoopFuture<Player> = Player.find(playerID, on: req.db)
             .unwrap(or: Abort(.notFound, reason: "Player not found"))
-            .flatMap { player in
-                player.$team.load(on: req.db).map { player }
+            .flatMapThrowing { player in
+                guard !player.isFrozen else { throw Abort(.notFound) }
+                return player
             }
+            .flatMap { player in player.$team.load(on: req.db).map { player } }
 
         // league via player's team (may be nil)
         let leagueF: EventLoopFuture<League?> = playerF.flatMap { player in
@@ -775,12 +777,12 @@ extension ClientController {
         }
 
         // One snapshot drives the displayed history AND both statistic totals.
-        let snapshotF = PlayerStatisticsService.load(playerIDs: [playerID], on: req.db)
+        let snapshotF = playerF.flatMap { _ in PlayerStatisticsService.loadProfileHistory(for: playerID, on: req.db) }
         let seasonsF = playerF.and(leagueF).and(snapshotF).flatMap { pair, snapshot in
             self.seasonsForPlayerFast(player: pair.0, league: pair.1, req: req, snapshot: snapshot)
         }
         let statsF = snapshotF.and(leagueF).map { snapshot, league in
-            snapshot.stats(for: playerID, activeLeagueID: league?.id)
+            snapshot.profileHistoryStats(activeLeagueID: league?.id)
         }
 
         let eventsF = snapshotF.flatMap { snapshot in
