@@ -48,6 +48,7 @@ enum PlayerStatisticsService {
             .with(\.$season) { $0.with(\.$league) }
             .all()
         let events = MatchEvent.query(on: db).filter(\.$player.$id ~~ ids).all()
+            .flatMap { MatchEvent.retainingLinkedAssists($0, on: db) }
         return sheets.and(events).flatMap { matches, events in
             let knownIDs = Set(matches.compactMap(\.id))
             let missingIDs = Array(Set(events.map { $0.$match.id }).subtracting(knownIDs))
@@ -119,6 +120,7 @@ enum PlayerStatisticsService {
     private static func add(_ event: MatchEvent, to stats: inout PlayerStats) {
         switch event.type {
         case .goal where event.ownGoal != true: stats.goalsScored += 1
+        case .assist where event.goalEventId != nil: stats.assists += 1
         case .redCard: stats.redCards += 1
         case .yellowCard: stats.yellowCards += 1
         case .yellowRedCard: stats.yellowRedCrd += 1
@@ -171,6 +173,7 @@ enum LeaderboardService {
                         .filter(\.$match.$id ~~ matchIDs)
                         .filter(\.$type == eventType)
                         .all()
+                        .flatMap { MatchEvent.retainingLinkedAssists($0, on: db) }
                         .flatMap { fetchedEvents in
                             let events = fetchedEvents.filter {
                                 eventType != .goal || $0.ownGoal != true

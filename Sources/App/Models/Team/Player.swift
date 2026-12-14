@@ -52,6 +52,7 @@ final class Player: Model, Content, Codable {
     }
     @OptionalField(key: "yellowCardSuspensionSeasonID") var yellowCardSuspensionSeasonID: UUID?
     @OptionalField(key: "yellowCardSuspensionUntil") var yellowCardSuspensionUntil: Date?
+    @OptionalField(key: "playerIdentityID") var playerIdentityID: UUID?
 
     @Children(for: \.$player) var events: [MatchEvent]
 

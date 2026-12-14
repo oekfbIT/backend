@@ -686,6 +686,7 @@ struct MiniBlankett: Codable {
 struct PlayerStats: Content, Codable {
     var matchesPlayed: Int
     var goalsScored: Int
+    var assists: Int = 0
     var redCards: Int
     var yellowCards: Int
     var yellowRedCrd: Int

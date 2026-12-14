@@ -10,6 +10,7 @@ struct MatchEventOutput: Content, Codable {
     var number: String?
     var assign: MatchAssignment?
     var ownGoal: Bool?
+    var goalEventId: UUID?
 
     // Player info from the event
     var playerID: UUID?

@@ -155,6 +155,7 @@ extension AppController {
 
             assigned.post("toggle", use: toggleDress)
             assigned.post("goal", use: addGoal)
+            assigned.put("goal", ":goalID", "assist", use: setGoalAssist)
             assigned.post("redCard", use: addRedCard)
             assigned.post("yellowCard", use: addYellowCard)
             assigned.post("yellowRedCard", use: addYellowRedCard)
@@ -273,65 +274,18 @@ extension AppController {
     func deleteAssignedMatchEvent(req: Request) async throws -> HTTPStatus {
         let matchID = try req.parameters.require("matchID", as: UUID.self)
         let eventID = try req.parameters.require("id", as: UUID.self)
-        guard let event = try await MatchEvent.find(eventID, on: req.db) else {
-            throw Abort(.notFound, reason: "Event not found.")
-        }
-        guard event.$match.id == matchID else {
-            throw Abort(.forbidden, reason: "Event does not belong to this match.")
-        }
-
-        return try await MatchEventController(path: "events").deleteEvent(req: req).get()
+        return try await MatchEventController(path: "events")
+            .deleteEvent(req: req, eventID: eventID, expectedMatchID: matchID).get()
     }
 
     // POST /app/match/:matchID/goal
     func addGoal(req: Request) async throws -> HTTPStatus {
-        let matchId = try req.parameters.require("matchID", as: UUID.self)
+        try await GoalEvents.record(req: req, matchID: req.parameters.require("matchID", as: UUID.self))
+    }
 
-        struct GoalRequest: Content {
-            let playerId: UUID
-            let scoreTeam: String
-            let minute: Int
-            let name: String?
-            let image: String?
-            let number: String?
-            let assign: MatchAssignment?
-            let ownGoal: Bool?
-        }
-
-        let goalRequest = try req.content.decode(GoalRequest.self)
-
-        guard let match = try await Match.find(matchId, on: req.db) else {
-            throw Abort(.notFound, reason: "Match not found")
-        }
-
-        switch goalRequest.scoreTeam.lowercased() {
-        case "home": match.score.home += 1
-        case "away": match.score.away += 1
-        default: throw Abort(.badRequest, reason: "Invalid team specified")
-        }
-
-        try await match.save(on: req.db)
-
-        let event = MatchEvent(
-            matchId: match.id ?? UUID(),
-            type: .goal,
-            playerId: goalRequest.playerId,
-            minute: goalRequest.minute,
-            name: goalRequest.name,
-            image: goalRequest.image,
-            number: goalRequest.number,
-            assign: MatchAssignment(rawValue: goalRequest.scoreTeam.lowercased()),
-            ownGoal: goalRequest.ownGoal
-        )
-
-        guard let mid = match.id else {
-            throw Abort(.internalServerError, reason: "Match ID is missing after save.")
-        }
-        event.$match.id = mid
-        try await event.save(on: req.db)
-        try await StatsCacheManager.invalidateStats(for: match, on: req.db).get()
-
-        return .created
+    func setGoalAssist(req: Request) async throws -> HTTPStatus {
+        try await GoalEvents.setAssist(req: req, matchID: req.parameters.require("matchID", as: UUID.self),
+                                       goalID: req.parameters.require("goalID", as: UUID.self))
     }
 
     // POST /app/match/:matchID/redCard

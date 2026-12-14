@@ -282,6 +282,7 @@ struct AppModels {
         let number: String?
         let assign: MatchAssignment?
         let ownGoal: Bool?
+        var goalEventId: UUID?
     }
     
     struct Matchheadline: Content, Codable {

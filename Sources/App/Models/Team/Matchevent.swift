@@ -30,6 +30,7 @@ final class MatchEvent: Model, Content, Codable {
     @OptionalField(key: FieldKeys.number) var number: String?
     @OptionalField(key: FieldKeys.assign) var assign: MatchAssignment?
     @OptionalField(key: FieldKeys.ownGoal) var ownGoal: Bool?
+    @OptionalField(key: FieldKeys.goalEventId) var goalEventId: UUID?
 
     enum FieldKeys {
         static let id: FieldKey = "id"
@@ -43,6 +44,7 @@ final class MatchEvent: Model, Content, Codable {
         static let number: FieldKey = "number"
         static let assign: FieldKey = "assign"
         static let ownGoal: FieldKey = "ownGoal"
+        static let goalEventId: FieldKey = "goalEventId"
     }
 
     init() {}
@@ -57,7 +59,8 @@ final class MatchEvent: Model, Content, Codable {
         image: String?,
         number: String?,
         assign: MatchAssignment? = nil,
-        ownGoal: Bool? = nil
+        ownGoal: Bool? = nil,
+        goalEventId: UUID? = nil
     ) {
         self.id = id
         self.$match.id = matchId
@@ -69,6 +72,7 @@ final class MatchEvent: Model, Content, Codable {
         self.number = number
         self.assign = assign
         self.ownGoal = ownGoal
+        self.goalEventId = goalEventId
     }
 }
 
@@ -99,6 +103,25 @@ extension MatchEventMigration: Migration {
 
 // MARK: - Batched event presentation (no discarded team-stat queries)
 extension MatchEvent {
+    static func retainingLinkedAssists(_ events: [MatchEvent], on db: Database) -> EventLoopFuture<[MatchEvent]> {
+        guard events.contains(where: { $0.type == .assist }) else {
+            return db.eventLoop.makeSucceededFuture(events)
+        }
+        let goalIDs = Array(Set(events.filter { $0.type == .assist }.compactMap(\.goalEventId)))
+        guard !goalIDs.isEmpty else {
+            return db.eventLoop.makeSucceededFuture(events.filter { $0.type != .assist })
+        }
+        return MatchEvent.query(on: db).filter(\.$id ~~ goalIDs).filter(\.$type == .goal).all().map { goals in
+            var matchByGoal: [UUID: UUID] = [:]
+            for goal in goals where goal.ownGoal != true {
+                if let id = goal.id { matchByGoal[id] = goal.$match.id }
+            }
+            return events.filter { event in
+                event.type != .assist || event.goalEventId.flatMap { matchByGoal[$0] } == event.$match.id
+            }
+        }
+    }
+
     static func toAppMatchEvents(_ events: [MatchEvent], on req: Request) async throws -> [AppModels.AppMatchEvent] {
         guard !events.isEmpty else { return [] }
         let matchIDs = Array(Set(events.map { $0.$match.id }))
@@ -125,7 +148,7 @@ extension MatchEvent {
                 awayLogo: match.awayBlanket?.logo ?? match.awayTeam.logo)
             return AppModels.AppMatchEvent(id: event.id, headline: headline, type: event.type, player: wrapper,
                 minute: event.minute, matchID: event.$match.id, name: event.name, image: event.image,
-                number: event.number, assign: event.assign, ownGoal: event.ownGoal)
+                number: event.number, assign: event.assign, ownGoal: event.ownGoal, goalEventId: event.goalEventId)
         }
     }
 }

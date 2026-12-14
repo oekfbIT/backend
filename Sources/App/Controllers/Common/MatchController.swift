@@ -89,7 +89,7 @@ final class MatchController: RouteCollection {
         route.get(":id", "resetGame" , use: resetGame)
         route.get(":id", "resetHalftime" , use: resetHalftime)
         
-        route.delete(":id", use: repository.deleteID)
+        route.delete(":id", use: deleteMatch)
         
         route.patch(":id", use: updateID)
         route.patch("batch", use: repository.updateBatch)
@@ -334,65 +334,9 @@ final class MatchController: RouteCollection {
     // Function to handle adding a goal and updating the score
     func addGoal(req: Request) throws -> EventLoopFuture<HTTPStatus> {
         let matchId = try req.parameters.require("id", as: UUID.self)
-
-        struct GoalRequest: Content {
-            let playerId: UUID
-            let scoreTeam: String  // "home" | "away"
-            let minute: Int
-            let name: String?
-            let image: String?
-            let number: String?
-            let assign: MatchAssignment?
-            let ownGoal: Bool?
+        return req.eventLoop.makeFutureWithTask {
+            try await GoalEvents.record(req: req, matchID: matchId, notify: true)
         }
-
-        let goalRequest = try req.content.decode(GoalRequest.self)
-
-        return Match.query(on: req.db)
-            .filter(\.$id == matchId)
-            .with(\.$homeTeam)
-            .with(\.$awayTeam)
-            .first()
-            .unwrap(or: Abort(.notFound))
-            .flatMap { match in
-
-                switch goalRequest.scoreTeam.lowercased() {
-                case "home":
-                    match.score.home += 1
-                case "away":
-                    match.score.away += 1
-                default:
-                    return req.eventLoop.future(error: Abort(.badRequest, reason: "Invalid team specified"))
-                }
-
-                return match.save(on: req.db).flatMap {
-                    let event = MatchEvent(
-                        matchId: match.id ?? UUID(),
-                        type: .goal,
-                        playerId: goalRequest.playerId,
-                        minute: goalRequest.minute,
-                        name: goalRequest.name,
-                        image: goalRequest.image,
-                        number: goalRequest.number,
-                        assign: MatchAssignment(rawValue: goalRequest.scoreTeam.lowercased()),
-                        ownGoal: goalRequest.ownGoal
-                    )
-                    event.$match.id = match.id!
-
-                    return event.save(on: req.db)
-                        .flatMap { _ in self.invalidateStats(for: match, on: req.db) }
-                        .map { _ in
-                            _ = MatchPushNotifier.fire(.goal, match: match, req: req, extra: [
-                                "minute": String(goalRequest.minute),
-                                "playerName": goalRequest.name ?? "",
-                                "playerNumber": goalRequest.number ?? "",
-                                "playerId": goalRequest.playerId.uuidString,
-                                "teamSide": goalRequest.scoreTeam.lowercased() // "home" | "away"
-                            ])
-                            return HTTPStatus.created
-                        }
-                }
-            }
     }
 
     // Function to handle adding a red card event
@@ -581,6 +525,15 @@ final class MatchController: RouteCollection {
                 Abort(.badRequest, reason: "Invalid request parameters: \(error.localizedDescription)")
             )
         }
+    }
+
+    func deleteMatch(req: Request) async throws -> HTTPStatus {
+        let id = try req.parameters.require("id", as: UUID.self)
+        guard let match = try await Match.find(id, on: req.db) else { throw Abort(.notFound) }
+        try await MatchEvent.query(on: req.db).filter(\.$match.$id == id).delete()
+        try await match.delete(on: req.db)
+        await GoalEvents.invalidate(match, req: req)
+        return .noContent
     }
 
     // Function to retrieve a match by ID

@@ -15,12 +15,14 @@ extension AppController {
 
         // All-time
         lb.get("league", ":id", "goals", use: goalLeaderboardAllTime)
+        lb.get("league", ":id", "assists") { try await self.leaderboard(req: $0, type: .assist, scope: .alltime) }
         lb.get("league", ":id", "yellowCards", use: yellowCardLeaderboardAllTime)
         lb.get("league", ":id", "redCards", use: redCardLeaderboardAllTime)
         lb.get("league", ":id", "yellowRedCards", use: yellowRedCardLeaderboardAllTime)
 
         // Primary season
         lb.get("league", ":id", "primary", "goals", use: goalLeaderboardPrimary)
+        lb.get("league", ":id", "primary", "assists") { try await self.leaderboard(req: $0, type: .assist, scope: .primary) }
         lb.get("league", ":id", "primary", "yellowCards", use: yellowCardLeaderboardPrimary)
         lb.get("league", ":id", "primary", "redCards", use: redCardLeaderboardPrimary)
         lb.get("league", ":id", "primary", "yellowRedCards", use: yellowRedCardLeaderboardPrimary)

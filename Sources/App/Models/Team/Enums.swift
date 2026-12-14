@@ -11,6 +11,7 @@ import Fluent
 // Enums
 enum MatchEventType: String, Codable {
     case goal
+    case assist
     case redCard
     case yellowCard
     case yellowRedCard

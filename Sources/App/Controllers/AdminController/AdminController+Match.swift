@@ -32,6 +32,8 @@ extension AdminController {
         // events / actions
         matches.post(":id", "toggle", use: toggleDress)
         matches.post(":id", "goal", use: addGoal)
+        matches.put(":id", "goal", ":goalID", "assist", use: setGoalAssist)
+        matches.delete(":id", "event", ":eventID", use: deleteMatchEvent)
         matches.post(":id", "redCard", use: addRedCard)
         matches.post(":id", "yellowCard", use: addYellowCard)
         matches.post(":id", "yellowRedCard", use: addYellowRedCard)
@@ -83,17 +85,6 @@ extension AdminController {
 
     struct ToggleDressRequest: Content {
         let team: String // "home" | "away"
-    }
-
-    struct GoalRequest: Content {
-        let playerId: UUID
-        let scoreTeam: String // "home" | "away"
-        let minute: Int
-        let name: String?
-        let image: String?
-        let number: String?
-        let assign: MatchAssignment?
-        let ownGoal: Bool?
     }
 
     struct CardRequest: Content {
@@ -327,47 +318,18 @@ extension AdminController {
 
     // MARK: POST /admin/matches/:id/goal
     func addGoal(req: Request) async throws -> HTTPStatus {
-        let matchId = try requireUUIDParam(req, "id")
-        let body = try req.content.decode(GoalRequest.self)
+        try await GoalEvents.record(req: req, matchID: requireUUIDParam(req, "id"), notify: true)
+    }
 
-        guard let match = try await Match.query(on: req.db)
-            .filter(\.$id == matchId)
-            .with(\.$homeTeam)
-            .with(\.$awayTeam)
-            .first()
-        else { throw Abort(.notFound, reason: "Match not found") }
+    func setGoalAssist(req: Request) async throws -> HTTPStatus {
+        try await GoalEvents.setAssist(req: req, matchID: requireUUIDParam(req, "id"),
+                                       goalID: requireUUIDParam(req, "goalID"))
+    }
 
-        switch body.scoreTeam.lowercased() {
-        case "home": match.score.home += 1
-        case "away": match.score.away += 1
-        default: throw Abort(.badRequest, reason: "Invalid team specified")
-        }
-
-        try await match.save(on: req.db)
-
-        let event = MatchEvent(
-            matchId: matchId,
-            type: .goal,
-            playerId: body.playerId,
-            minute: body.minute,
-            name: body.name,
-            image: body.image,
-            number: body.number,
-            assign: MatchAssignment(rawValue: body.scoreTeam.lowercased()),
-            ownGoal: body.ownGoal
+    func deleteMatchEvent(req: Request) throws -> EventLoopFuture<HTTPStatus> {
+        try MatchEventController(path: "events").deleteEvent(
+            req: req, eventID: requireUUIDParam(req, "eventID"), expectedMatchID: requireUUIDParam(req, "id")
         )
-        event.$match.id = matchId
-        try await event.save(on: req.db)
-
-        _ = MatchPushNotifier.fire(.goal, match: match, req: req, extra: [
-            "minute": String(body.minute),
-            "playerName": body.name ?? "",
-            "playerNumber": body.number ?? "",
-            "playerId": body.playerId.uuidString,
-            "teamSide": body.scoreTeam.lowercased()
-        ])
-
-        return .created
     }
 
     // MARK: POST /admin/matches/:id/redCard

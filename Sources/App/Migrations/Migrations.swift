@@ -53,6 +53,7 @@ let app_migrations: [Migration] = [
     CreateOffers(),
     TeamPresidentMigration(),
     SeasonTransferRulesMigration(),
+    LinkedPlayerProfilesMigration(),
     DisciplinarySuspensionsMigration(),
     DisciplinaryPenaltiesMigration(),
     InitialMatchSuspensionsMigration(),

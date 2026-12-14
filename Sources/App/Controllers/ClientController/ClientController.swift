@@ -42,11 +42,13 @@ final class ClientController: RouteCollection {
         route.get("search", use: search)
         
         route.get("leaderboard", ":id", "goal", use: getGoalLeaderBoardSeason)
+        route.get("leaderboard", ":id", "assist", use: getAssistLeaderBoardSeason)
         route.get("leaderboard", ":id", "redCard", use: getRedCardLeaderBoardSeason)
         route.get("leaderboard",":id", "yellowCard", use: getYellowCardLeaderBoardSeason)
         route.get("leaderboard",":id", "yellowRedCard", use: getYellowRedCardLeaderBoardSeason)
         // Explicit public history endpoints; existing routes retain current-season behavior.
         route.get("leaderboard", ":id", "goal", "alltime", use: getGoalLeaderBoard)
+        route.get("leaderboard", ":id", "assist", "alltime", use: getAssistLeaderBoard)
         route.get("leaderboard", ":id", "yellowCard", "alltime", use: getYellowCardLeaderBoard)
         route.get("leaderboard", ":id", "redCard", "alltime", use: getRedCardLeaderBoard)
         route.get("leaderboard", ":id", "yellowRedCard", "alltime", use: getYellowRedCardLeaderBoard)
@@ -827,6 +829,10 @@ extension ClientController {
 // MARK: LEADERBOARD
 extension ClientController {
     
+    func getAssistLeaderBoard(req: Request) -> EventLoopFuture<[LeaderBoard]> {
+        getLeaderBoard(req: req, eventType: .assist)
+    }
+
     func getGoalLeaderBoard(req: Request) -> EventLoopFuture<[LeaderBoard]> {
         return getLeaderBoard(req: req, eventType: .goal)
     }
@@ -863,6 +869,10 @@ extension ClientController {
 extension ClientController {
 
     // Public endpoints (season-only copies)
+    func getAssistLeaderBoardSeason(req: Request) -> EventLoopFuture<[LeaderBoard]> {
+        getLeaderBoardSeason(req: req, eventType: .assist)
+    }
+
     func getGoalLeaderBoardSeason(req: Request) -> EventLoopFuture<[LeaderBoard]> {
         return getLeaderBoardSeason(req: req, eventType: .goal)
     }

@@ -36,6 +36,7 @@ extension AdminController {
 
         readable.get(":id", "events", use: getPlayerByIDWithEvents)
         readable.get(":id", "bundle", use: getPlayerByIDBundle)
+        readable.get(":id", "linked-profiles", use: getLinkedPlayerProfiles)
         readable.post("pending", "duplicate-matches", use: pendingPlayerDuplicateMatches)
 
         // multipart/form-data

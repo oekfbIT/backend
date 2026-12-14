@@ -19,7 +19,7 @@ final class MatchEventController: RouteCollection {
         route.delete(":id", use: deleteEvent)
 
         route.patch(":id", use: updateEvent)
-        route.patch("batch", use: repository.updateBatch)
+        route.patch("batch", use: updateEvents)
         route.get("player", ":playerId", use: getPlayerEventsSummary) // New route for player events
         route.get("detail", "player", ":playerId", use: getPlayerEvents) 
 
@@ -31,6 +31,7 @@ final class MatchEventController: RouteCollection {
 
     struct MatchEventSummary: Content {
         let goalCount: Int
+        let assistCount: Int
         let redCardCount: Int
         let yellowCardCount: Int
         let yellowRedCardCount: Int
@@ -39,22 +40,60 @@ final class MatchEventController: RouteCollection {
     }
 
     func createEvent(req: Request) throws -> EventLoopFuture<MatchEvent> {
-        try repository.create(req: req).flatMap { event in
+        let event = try req.content.decode(MatchEvent.self)
+        try validateGenericWrite(event)
+        return event.create(on: req.db).flatMap {
             self.invalidateStats(for: [event], req: req).transform(to: event)
         }
     }
 
     func createEvents(req: Request) throws -> EventLoopFuture<HTTPStatus> {
         let events = try req.content.decode([MatchEvent].self)
+        try events.forEach(validateGenericWrite)
         return events.create(on: req.db)
             .flatMap { self.invalidateStats(for: events, req: req) }
             .transform(to: .created)
     }
 
-    func updateEvent(req: Request) throws -> EventLoopFuture<MatchEvent> {
-        try repository.updateID(req: req).flatMap { event in
-            self.invalidateStats(for: [event], req: req).transform(to: event)
+    func updateEvent(req: Request) async throws -> MatchEvent {
+        let id = try req.parameters.require("id", as: UUID.self)
+        let updated = try req.content.decode(MatchEvent.self)
+        let current = try await validateUpdate(updated, id: id, on: req.db)
+        let merged = current.merge(from: updated)
+        merged.id = id
+        try await merged.update(on: req.db)
+        try await invalidateStats(for: [merged], req: req).get()
+        return merged
+    }
+
+    func updateEvents(req: Request) async throws -> [MatchEvent] {
+        let updates = try req.content.decode([MatchEvent].self)
+        var merged: [MatchEvent] = []
+        for updated in updates {
+            let id = try updated.requireID()
+            let current = try await validateUpdate(updated, id: id, on: req.db)
+            merged.append(current.merge(from: updated))
         }
+        for event in merged { try await event.update(on: req.db) }
+        try await invalidateStats(for: merged, req: req).get()
+        return merged
+    }
+
+    private func validateGenericWrite(_ event: MatchEvent) throws {
+        guard event.type != .assist, event.goalEventId == nil else {
+            throw Abort(.badRequest, reason: "Vorlagen werden über das zugehörige Tor bearbeitet.")
+        }
+    }
+
+    private func validateUpdate(_ update: MatchEvent, id: UUID, on db: Database) async throws -> MatchEvent {
+        try validateGenericWrite(update)
+        guard let current = try await MatchEvent.find(id, on: db) else { throw Abort(.notFound) }
+        try validateGenericWrite(current)
+        if current.type == .goal,
+           try await GoalEvents.assists(for: id, matchID: current.$match.id, on: db).first() != nil {
+            throw Abort(.conflict, reason: "Entfernen Sie zuerst die Vorlage dieses Tors.")
+        }
+        return current
     }
 
     private func invalidateStats(for events: [MatchEvent], req: Request) -> EventLoopFuture<Void> {
@@ -77,6 +116,7 @@ final class MatchEventController: RouteCollection {
                 let stats = pair.all
                 return MatchEventSummary(
                     goalCount: stats.goalsScored,
+                    assistCount: stats.assists,
                     redCardCount: stats.redCards,
                     yellowCardCount: stats.yellowCards,
                     yellowRedCardCount: stats.yellowRedCrd,
@@ -94,71 +134,41 @@ final class MatchEventController: RouteCollection {
         return MatchEvent.query(on: req.db)
             .filter(\.$player.$id == playerId)
             .all()
+            .flatMap { MatchEvent.retainingLinkedAssists($0, on: req.db) }
     }
 
     // Custom delete function to handle event deletion and score/card adjustment
     func deleteEvent(req: Request) throws -> EventLoopFuture<HTTPStatus> {
-        let eventId = try req.parameters.require("id", as: UUID.self)
+        try deleteEvent(req: req, eventID: req.parameters.require("id", as: UUID.self))
+    }
 
-        return MatchEvent.find(eventId, on: req.db)
-            .unwrap(or: Abort(.notFound, reason: "Event not found"))
-            .flatMap { event in
-                // Find the associated match
-                return Match.find(event.$match.id, on: req.db)
-                    .unwrap(or: Abort(.notFound, reason: "Match not found"))
-                    .flatMap { match in
-                        // Handle event types separately: goal or card
-                        switch event.type {
-                        case .goal:
-                            // If the event is a goal, adjust the score
-                            return self.updateScoreForGoalRemoval(event: event, match: match, req: req)
-                                .flatMap {
-                                    // Delete the event after updating the score
-                                    event.delete(on: req.db)
-                                }
-                                .flatMap {
-                                    StatsCacheManager.invalidateStats(for: match, on: req.db)
-                                }
-                                .transform(to: .ok)
-                        case .yellowCard, .redCard, .yellowRedCard:
-                            // If the event is a card, adjust the card status and delete the event
-                            return self.revertCardEvent(event: event, match: match, req: req)
-                                .flatMap {
-                                    // Delete the event after reverting the card
-                                    event.delete(on: req.db)
-                                }
-                                .flatMap {
-                                    StatsCacheManager.invalidateStats(for: match, on: req.db)
-                                }
-                                .transform(to: .ok)
-                        default:
-                            // For other event types, just delete the event
-                            return event.delete(on: req.db)
-                                .flatMap {
-                                    StatsCacheManager.invalidateStats(for: match, on: req.db)
-                                }
-                                .transform(to: .ok)
-                        }
-                    }
+    func deleteEvent(req: Request, eventID: UUID, expectedMatchID: UUID? = nil) -> EventLoopFuture<HTTPStatus> {
+        return req.eventLoop.makeFutureWithTask {
+            guard let event = try await MatchEvent.find(eventID, on: req.db) else {
+                if let expectedMatchID {
+                    return try await GoalEvents.deleteGoal(req: req, matchID: expectedMatchID, goalID: eventID)
+                }
+                throw Abort(.notFound, reason: "Event not found")
             }
-    }
-
-    // Helper function to update the match score after removing a goal event
-    private func updateScoreForGoalRemoval(event: MatchEvent, match: Match, req: Request) -> EventLoopFuture<Void> {
-        guard let side = TeamStatisticsService.scoringAssignment(for: event, in: match) else {
-            return req.eventLoop.makeFailedFuture(Abort(.badRequest, reason: "Cannot determine the scoring team for this event."))
+            guard expectedMatchID == nil || expectedMatchID == event.$match.id else {
+                throw Abort(.forbidden, reason: "Event does not belong to this match.")
+            }
+            if event.type == .goal {
+                return try await GoalEvents.deleteGoal(req: req, matchID: event.$match.id, goalID: eventID)
+            }
+            guard let match = try await Match.find(event.$match.id, on: req.db) else { throw Abort(.notFound) }
+            switch event.type {
+            case .yellowCard, .redCard, .yellowRedCard:
+                TeamStatisticsService.removeCardFromSheet(event, match: match)
+                try await match.save(on: req.db)
+            default: break
+            }
+            try await event.delete(on: req.db)
+            await GoalEvents.invalidate(match, req: req)
+            return .ok
         }
-        if side == .home { match.score.home = max(0, match.score.home - 1) }
-        else { match.score.away = max(0, match.score.away - 1) }
-        return match.save(on: req.db)
     }
 
-    // Helper function to revert a card event and update the blanket based on player team ID
-    private func revertCardEvent(event: MatchEvent, match: Match, req: Request) -> EventLoopFuture<Void> {
-        // Editing history must work after a player transfers or is deleted.
-        TeamStatisticsService.removeCardFromSheet(event, match: match)
-        return match.save(on: req.db)
-    }
 }
 
 extension MatchEvent: Mergeable {
