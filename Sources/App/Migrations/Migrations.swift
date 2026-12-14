@@ -58,7 +58,8 @@ let app_migrations: [Migration] = [
     DisciplinarySuspensionsMigration(),
     DisciplinaryPenaltiesMigration(),
     InitialMatchSuspensionsMigration(),
-    FixtureSuspensionsMigration()
+    FixtureSuspensionsMigration(),
+    AdminTransferOverrideMigration()
 ]
 
 struct UserMigration { }

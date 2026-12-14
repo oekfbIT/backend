@@ -86,6 +86,16 @@ struct SeasonTransferRulesMigration: AsyncMigration {
     }
 }
 
+struct AdminTransferOverrideMigration: AsyncMigration {
+    func prepare(on database: Database) async throws {
+        try await database.schema(Transfer.schema).field("adminOverride", .bool).update()
+    }
+
+    func revert(on database: Database) async throws {
+        try await database.schema(Transfer.schema).deleteField("adminOverride").update()
+    }
+}
+
 enum SeasonTransfers {
     static let legacyOptionsLimit = 200
     static let optionsPageSize = 50
@@ -138,6 +148,10 @@ enum SeasonTransfers {
         return Transfer.query(on: db)
             .filter(\.$seasonID ~~ seasonIDs)
             .filter(\.$status ~~ statuses)
+            .group(.or) { group in
+                group.filter(\.$adminOverride == nil)
+                group.filter(\.$adminOverride == false)
+            }
     }
 
     private static func unavailablePlayers(_ players: [UUID], on db: Database) async throws -> Set<UUID> {
@@ -230,12 +244,23 @@ enum SeasonTransfers {
                 season = activeSeason
             }
             let seasonIDs = try await activeSeasonIDs(on: db)
-            let blockingTransfer = try await unavailableTransfers(seasonIDs: seasonIDs, on: db)
-                .filter(\.$player == playerID).first()
-            guard blockingTransfer == nil else {
-                throw Abort(.conflict, reason: "Für diesen Spieler ist bereits ein Transfer offen oder abgeschlossen.")
+            if admin {
+                let pending = try await Transfer.query(on: db)
+                    .filter(\.$player == playerID)
+                    .filter(\.$status == .warten)
+                    .all()
+                for request in pending {
+                    try await releasePendingReservation(for: request, on: db)
+                    request.status = .abgelaufen
+                    try await request.update(on: db)
+                }
+            } else {
+                let blockingTransfer = try await unavailableTransfers(seasonIDs: seasonIDs, on: db)
+                    .filter(\.$player == playerID).first()
+                guard blockingTransfer == nil else {
+                    throw Abort(.conflict, reason: "Für diesen Spieler ist bereits ein Transfer offen oder abgeschlossen.")
+                }
             }
-            let expiredRequests = try await expireInactiveRequests(for: playerID, activeSeasonIDs: seasonIDs, on: db)
 
             let transferID = UUID()
             let transfer = Transfer(
@@ -244,10 +269,12 @@ enum SeasonTransfers {
                 playerImage: player.image ?? "", teamName: target.teamName, teamImage: target.logo,
                 origin: originID, originName: origin.teamName, originImage: origin.logo
             )
-            if let seasonID = season?.id {
-                transfer.seasonID = seasonID
+            transfer.seasonID = season?.id
+            if admin { transfer.adminOverride = true }
+            if !admin, let seasonID = transfer.seasonID {
+                let expiredRequests = try await expireInactiveRequests(for: playerID, activeSeasonIDs: seasonIDs, on: db)
                 let pendingKey = SeasonTransferReservation.pendingKey(playerID: playerID)
-                if !admin, let reservation = try await SeasonTransferReservation.find(pendingKey, on: db),
+                if let reservation = try await SeasonTransferReservation.find(pendingKey, on: db),
                    expiredRequests.contains(reservation.transferID) {
                     // Reassign the existing unique key within the transaction.
                     reservation.transferID = transferID
@@ -256,7 +283,7 @@ enum SeasonTransfers {
                     let reservation = SeasonTransferReservation(
                         seasonID: seasonID, playerID: playerID, transferID: transferID
                     )
-                    if !admin { reservation.id = pendingKey }
+                    reservation.id = pendingKey
                     try await reservation.create(on: db)
                 }
             }

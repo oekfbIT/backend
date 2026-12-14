@@ -51,6 +51,7 @@ final class SeasonRulesTests: XCTestCase {
         try await first.create(on: app.db)
         try await second.create(on: app.db)
         try await SeasonTransferRulesMigration().prepare(on: app.db)
+        try await AdminTransferOverrideMigration().prepare(on: app.db)
 
         try await SeasonTransfers.setOpen(true, on: app.db)
         let anotherLeague = UUID()
@@ -218,6 +219,55 @@ final class SeasonRulesTests: XCTestCase {
             followingNames.append(contentsOf: page.items.map(\.name))
         }
         XCTAssertEqual(followingNames, (50..<205).map { String(format: "Player [League] %03d", $0) })
+    }
+
+    func testAdminOverrideDoesNotConsumeSeasonTransferLimit() async throws {
+        guard let port = Environment.get("SEASON_TEST_MONGO_PORT"), UInt16(port) != nil else {
+            throw XCTSkip("Set SEASON_TEST_MONGO_PORT to an isolated local MongoDB replica set.")
+        }
+        let app = Application(.testing)
+        let databaseName = "oekfb_override_test_\(UUID().uuidString)"
+        try app.databases.use(.mongo(connectionString: "mongodb://127.0.0.1:\(port)/\(databaseName)"), as: .mongo)
+        defer { try? (app.db as? MongoDatabaseRepresentable)?.raw.drop().wait(); app.shutdown() }
+
+        let req = Request(application: app, on: app.eventLoopGroup.next())
+        req.auth.login(User(id: UUID(), userID: "Admin", type: .admin, firstName: "Test",
+                            lastName: "Admin", email: "test@example.com", passwordHash: "hash"))
+        let leagueID = UUID()
+        let origin = makeTeam(leagueID: leagueID, name: "Origin")
+        let target = makeTeam(leagueID: leagueID, name: "Target")
+        try await origin.create(on: app.db)
+        try await target.create(on: app.db)
+        let originID = try origin.requireID()
+        let targetID = try target.requireID()
+        let primary = Season(leagueId: leagueID, name: "Primary", details: 1, primary: true)
+        try await primary.create(on: app.db)
+        try await SeasonTransferRulesMigration().prepare(on: app.db)
+        try await AdminTransferOverrideMigration().prepare(on: app.db)
+        try await SeasonTransfers.setOpen(true, on: app.db)
+        let player = Player(sid: "OVERRIDE", image: nil, team_oeid: nil, email: nil,
+                            name: "Test Player", number: "1", birthday: "", teamID: originID,
+                            nationality: "", position: "", eligibility: .Spielberechtigt, registerDate: "",
+                            identification: nil, status: true)
+        try await player.create(on: app.db)
+        let playerID = try player.requireID()
+
+        let pending = try await SeasonTransfers.create(playerID: playerID, targetID: targetID, req: req)
+        let override = try await SeasonTransfers.create(playerID: playerID, targetID: targetID, req: req, admin: true)
+        XCTAssertEqual(override.adminOverride, true)
+        XCTAssertEqual(override.seasonID, primary.id)
+        let superseded = try await Transfer.find(pending.requireID(), on: app.db)
+        XCTAssertEqual(superseded?.status, .abgelaufen)
+        let eligibleAfterOverride = try await SeasonTransfers.options(for: origin, on: app.db)
+        XCTAssertEqual(eligibleAfterOverride.compactMap(\.id), [playerID])
+
+        let regular = try await SeasonTransfers.create(playerID: playerID, targetID: originID, req: req)
+        _ = try await SeasonTransfers.respond(id: regular.requireID(), accept: true, req: req, fromEmail: true)
+        _ = try await SeasonTransfers.create(playerID: playerID, targetID: targetID, req: req, admin: true)
+        let movedByOverride = try await Player.find(playerID, on: app.db)
+        XCTAssertEqual(movedByOverride?.$team.id, targetID)
+        let optionsAfterCountedTransfer = try await SeasonTransfers.options(for: origin, on: app.db)
+        XCTAssertFalse(optionsAfterCountedTransfer.contains { $0.id == playerID })
     }
 
     private func makeTeam(leagueID: UUID, name: String) -> Team {
