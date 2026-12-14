@@ -19,9 +19,9 @@ const session = db.getMongo().startSession();
 try {
     session.withTransaction(() => {
         const players = session.getDatabase(expected).players;
-        const records = players.find({ id: { $in: ids } }, {
-            _id: 0, id: 1, sid: 1, playerIdentityID: 1,
-        }).toArray();
+        const records = players.find({ _id: { $in: ids } }, {
+            sid: 1, playerIdentityID: 1,
+        }).toArray().map(({ _id, ...record }) => ({ id: _id, ...record }));
         if (records.length !== ids.length || new Set(records.map(record => key(record.id))).size !== ids.length ||
             records.some(record => typeof record.sid !== 'string' || record.sid.trim() !== sid.trim())) {
             throw new Error('The reviewed profiles no longer match their SID. Refresh the audit.');
@@ -33,10 +33,10 @@ try {
         // Use the first reviewed profile UUID as a stable group key on the
         // first run. Keep any existing key across retries and later reviews.
         const identity = identities.values().next().value ?? records.find(record => key(record.id) === key(ids[0])).id;
-        if (players.findOne({ playerIdentityID: identity, id: { $nin: ids } }, { _id: 1 })) {
+        if (players.findOne({ playerIdentityID: identity, _id: { $nin: ids } }, { _id: 1 })) {
             throw new Error('An existing linked profile is missing from this review.');
         }
-        players.updateMany({ id: { $in: ids }, playerIdentityID: null }, { $set: { playerIdentityID: identity } });
+        players.updateMany({ _id: { $in: ids }, playerIdentityID: null }, { $set: { playerIdentityID: identity } });
     });
     print(EJSON.stringify({ sid, linkedProfiles: ids.length }));
 } finally {
