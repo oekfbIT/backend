@@ -33,7 +33,9 @@ extension AdminController {
 
         users.grouped(PermissionMiddleware(.usersDelete)).delete(":id", use: deleteAdminUser)
 
-        users.grouped(PermissionMiddleware(.usersUpdate)).post(":id", "reset-password", use: resetForgottenPassword)
+        let writable = users.grouped(PermissionMiddleware(.usersUpdate))
+        writable.post(":id", "reset-password", use: resetForgottenPassword)
+        writable.post(":id", "reset-team-password", use: resetTeamUserPassword)
 
         readable.get(":id", "bundle", use: getUserBundleWithTeams)
 
@@ -74,6 +76,7 @@ extension AdminController {
         let user: User.Public
         let teamNames: [String]
         let teamIds: [UUID]
+        let teams: [TeamAccountTeam]
     }
 
     struct ResetPasswordRequest: Content {
@@ -164,7 +167,8 @@ extension AdminController {
             return AdminTeamUserIndexItem(
                 user: try u.asPublic(),
                 teamNames: userTeams.map { $0.teamName },
-                teamIds: userTeams.compactMap { $0.id }
+                teamIds: userTeams.compactMap { $0.id },
+                teams: try userTeams.map { TeamAccountTeam(id: try $0.requireID(), name: $0.teamName, sid: $0.sid) }
             )
         }
     }

@@ -40,11 +40,13 @@ final class TeamAccountTests: XCTestCase {
         let id = UUID().uuidString
         let endpoints: [(HTTPMethod, String)] = [
             (.GET, "admin/users/selection"),
+            (.GET, "admin/teams/logins"),
             (.GET, "admin/teams/\(id)/user"),
             (.PUT, "admin/teams/\(id)/user"),
             (.POST, "admin/teams/\(id)/user"),
             (.PATCH, "admin/teams/\(id)/user"),
-            (.POST, "admin/teams/\(id)/user/reset-password")
+            (.POST, "admin/teams/\(id)/user/reset-password"),
+            (.POST, "admin/users/\(id)/reset-team-password")
         ]
         for (method, path) in endpoints {
             try app.test(method, path, afterResponse: { response in

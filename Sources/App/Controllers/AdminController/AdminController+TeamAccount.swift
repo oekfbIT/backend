@@ -85,6 +85,7 @@ extension AdminController {
     }
 
     func setupTeamAccountRoutes(on root: RoutesBuilder) {
+        root.get("teams", "logins", use: getAllTeamUsers)
         root.get("users", "selection", use: searchTeamAccounts)
         root.get("teams", ":id", "user", use: getTeamAccount)
         root.put("teams", ":id", "user", use: assignTeamAccount)
@@ -295,11 +296,23 @@ extension AdminController {
 
     func resetTeamAccountPassword(req: Request) async throws -> ResetTeamAccountResponse {
         let body = try req.content.decode(ResetTeamAccountRequest.self)
+        return try await resetTeamUserPassword(req: req, userId: body.expectedUserId) {
+            _ = try await self.accountTeam(req, expectedUserId: body.expectedUserId)
+        }
+    }
+
+    func resetTeamUserPassword(req: Request) async throws -> ResetTeamAccountResponse {
+        let userId = try req.parameters.require("id", as: UUID.self)
+        return try await resetTeamUserPassword(req: req, userId: userId) {}
+    }
+
+    private func resetTeamUserPassword(req: Request, userId: UUID,
+                                       validateAssignment: () async throws -> Void) async throws -> ResetTeamAccountResponse {
         await TeamAccountGate.shared.acquire()
         do {
-            _ = try await accountTeam(req, expectedUserId: body.expectedUserId)
-            guard let user = try await User.find(body.expectedUserId, on: req.db), user.type == .team else {
-                throw Abort(.badRequest, reason: "Kein Mannschaftsbenutzer zugeordnet.")
+            try await validateAssignment()
+            guard let user = try await User.find(userId, on: req.db), user.type == .team else {
+                throw Abort(.badRequest, reason: "Kein Mannschaftsbenutzer gefunden.")
             }
             let password = Self.generateTeamAccountPassword()
             let previousHash = user.passwordHash
@@ -308,12 +321,12 @@ extension AdminController {
             do {
                 _ = try await EmailController().sendTeamAccountPassword(req: req, recipient: user.email, password: password).get()
             } catch {
-                // Restore access when SMTP reports failure; never return or log the password.
+                // Restore access when SMTP reports failure.
                 user.passwordHash = previousHash
                 try await user.save(on: req.db)
                 throw Abort(.badGateway, reason: "E-Mail konnte nicht versendet werden. Das bisherige Passwort bleibt gültig.")
             }
-            let cleanupPending = await cleanUpTeamCredentials(req: req, userId: body.expectedUserId)
+            let cleanupPending = await cleanUpTeamCredentials(req: req, userId: userId)
             await TeamAccountGate.shared.release()
             return ResetTeamAccountResponse(emailSent: true, cleanupPending: cleanupPending)
         } catch {

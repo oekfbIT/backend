@@ -111,6 +111,7 @@ final class EmailController {
     }
 
     func sendTeamAccountPassword(req: Request, recipient: String, password: String) throws -> EventLoopFuture<HTTPStatus> {
+        if let transport = req.application.storage[RegistrationMailTransportKey.self] { return transport(req, "sendTeamAccountPassword") }
         try applySMTPConfig(req)
         return sendTemplate(req: req, recipient: recipient, key: "sendTeamAccountPassword", values: ["email": String(describing: recipient), "password": String(describing: password)])
 

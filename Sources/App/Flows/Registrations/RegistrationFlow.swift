@@ -64,30 +64,42 @@ enum RegistrationFlow {
 
     static func documentsReceived(_ registration: TeamRegistration, req: Request) async {
         guard documentsComplete(registration) else { return }
-        try? await notify(registration, event: "documentsReceived", req: req)
-        try? await notify(registration, event: "adminDocumentsReceived", req: req,
-            recipient: Environment.get("REGISTRATION_ADMIN_EMAIL") ?? "office@oekfb.eu")
+        if registration.emailDeliveries?["documentsReceived"] != "sent" {
+            try? await notify(registration, event: "documentsReceived", req: req)
+        }
+        if registration.emailDeliveries?["adminDocumentsReceived"] != "sent" {
+            try? await notify(registration, event: "adminDocumentsReceived", req: req,
+                recipient: Environment.get("REGISTRATION_ADMIN_EMAIL") ?? "office@oekfb.eu")
+        }
     }
 
     static func notify(_ registration: TeamRegistration, event: String, req: Request,
                        recipient: String? = nil, values: [String: String] = [:]) async throws {
+        try await trackDelivery(registration, event: event, req: req) {
+            _ = try await EmailController().sendRegistrationNotice(req: req,
+                recipient: recipient ?? registration.primary?.email ?? "", event: event,
+                values: values.merging(["registrationId": registration.id?.uuidString ?? "", "balance": String(registration.paidAmount ?? 0)]) { provided, _ in provided }).get()
+        }
+    }
+
+    static func trackDelivery(_ registration: TeamRegistration, event: String, req: Request,
+                              send: () async throws -> Void) async throws {
         var deliveries = registration.emailDeliveries ?? [:]
         deliveries[event] = "pending"
         registration.emailDeliveries = deliveries
         try await registration.save(on: req.db)
         do {
-            _ = try await EmailController().sendRegistrationNotice(req: req,
-                recipient: recipient ?? registration.primary?.email ?? "", event: event,
-                values: values.merging(["registrationId": registration.id?.uuidString ?? "", "balance": String(registration.paidAmount ?? 0)]) { provided, _ in provided }).get()
-            deliveries[event] = "sent"
-            registration.emailDeliveries = deliveries
-            try await registration.save(on: req.db)
+            try await send()
         } catch {
             deliveries[event] = "failed"
             registration.emailDeliveries = deliveries
             try await registration.save(on: req.db)
             throw error
         }
+        deliveries[event] = "sent"
+        registration.emailDeliveries = deliveries
+        if event == "approved" { registration.isLoginDataSent = true }
+        try await registration.save(on: req.db)
     }
 }
 

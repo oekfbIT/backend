@@ -438,7 +438,7 @@ extension AppController {
             try RegistrationFlow.validateContact(registration.secondary)
             if RegistrationFlow.documentsComplete(registration), registration.status == .draft { registration.status = .verified }
             try await registration.save(on: req.db)
-            if hasAnyFile { await RegistrationFlow.documentsReceived(registration, req: req) }
+            await RegistrationFlow.documentsReceived(registration, req: req)
             return registration.asApplicationDetail()
         }
 
@@ -474,7 +474,9 @@ extension AppController {
         guard !registration.teamName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw Abort(.badRequest, reason: "Mannschaftsname fehlt.") }
         try RegistrationFlow.validateContact(registration.primary)
         try RegistrationFlow.validateContact(registration.secondary)
+        if RegistrationFlow.documentsComplete(registration), registration.status == .draft { registration.status = .verified }
         try await registration.save(on: req.db)
+        await RegistrationFlow.documentsReceived(registration, req: req)
         return registration.asApplicationDetail()
     }
 

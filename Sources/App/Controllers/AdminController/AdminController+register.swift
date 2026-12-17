@@ -41,6 +41,7 @@ extension AdminController {
         // CRUD-ish
         readable.get(use: getAllRegistrations)
         readable.get(":id", use: getRegistrationByID)
+        readable.get(":id", "assignment", use: getRegistrationAssignment)
 
         // multipart patch (optional files)
         manageable.patch(":id", use: patchRegistration)
@@ -143,6 +144,24 @@ extension AdminController {
         try await requireRegistration(req: req, param: "id")
     }
 
+    struct RegistrationAssignment: Content {
+        let leagueName: String?
+        let teamId: UUID?
+        let teamName: String?
+        let userId: UUID?
+        let loginEmail: String?
+    }
+
+    func getRegistrationAssignment(req: Request) async throws -> RegistrationAssignment {
+        let registration = try await requireRegistration(req: req, param: "id")
+        let team = try await Team.find(registration.team, on: req.db)
+        let league = try await League.find(team?.$league.id ?? registration.assignedLeague, on: req.db)
+        let userId = team == nil ? registration.user : team?.$user.id
+        let user = try await User.find(userId, on: req.db)
+        return RegistrationAssignment(leagueName: league?.name, teamId: team?.id, teamName: team?.teamName,
+            userId: user?.id, loginEmail: user?.email)
+    }
+
     // PATCH /admin/registrations/:id  (multipart/form-data)
     func patchRegistration(req: Request) async throws -> TeamRegistration {
         let reg = try await requireRegistration(req: req, param: "id")
@@ -233,7 +252,9 @@ extension AdminController {
             }
         }
 
+        if RegistrationFlow.documentsComplete(reg), reg.status == .draft { reg.status = .verified }
         try await reg.save(on: req.db)
+        await RegistrationFlow.documentsReceived(reg, req: req)
         return reg
     }
 
@@ -370,14 +391,17 @@ extension AdminController {
     private func sendRegistrationApproval(_ reg: TeamRegistration, req: Request) async throws {
         guard reg.isLoginDataSent != true else { return }
         guard let userID = reg.user, let user = try await User.find(userID, on: req.db) else { throw Abort(.notFound) }
-        // Only registrations that created an account may send their generated password.
-        if userID == reg.id, let password = reg.initialPassword {
-            _ = try await EmailController().sendTeamLogin(req: req, recipient: user.email, email: user.email, password: password).get()
-        } else {
-            try await RegistrationFlow.notify(reg, event: "approved", req: req, recipient: user.email)
+        let sendsCredentials = userID == reg.id
+        try await RegistrationFlow.trackDelivery(reg, event: "approved", req: req) {
+            if sendsCredentials {
+                guard let password = reg.initialPassword, try Bcrypt.verify(password, created: user.passwordHash) else {
+                    throw Abort(.conflict, reason: "Das Startpasswort ist nicht mehr gültig. Bitte das Passwort in der Mannschaftsverwaltung zurücksetzen.")
+                }
+                _ = try await EmailController().sendTeamLogin(req: req, recipient: user.email, email: user.email, password: password).get()
+            } else {
+                _ = try await EmailController().sendRegistrationNotice(req: req, recipient: user.email, event: "approved", values: [:]).get()
+            }
         }
-        reg.isLoginDataSent = true
-        try await reg.save(on: req.db)
     }
 
     // POST /admin/registrations/reject/:id
@@ -429,15 +453,7 @@ extension AdminController {
 
         reg.paidAmount = -(topayAmount + (reg.kaution ?? 0))
         try await reg.save(on: req.db)
-        do {
-            _ = try await EmailController().sendPaymentMail(req: req, recipient: reg.primary?.email ?? "", registration: reg).get()
-            var deliveries = reg.emailDeliveries ?? [:]; deliveries["paymentRequested"] = "sent"; reg.emailDeliveries = deliveries
-            try await reg.save(on: req.db)
-        } catch {
-            var deliveries = reg.emailDeliveries ?? [:]; deliveries["paymentRequested"] = "failed"; reg.emailDeliveries = deliveries
-            try await reg.save(on: req.db)
-            throw error
-        }
+        try await sendRegistrationPayment(reg, req: req)
 
         return .ok
     }
@@ -492,6 +508,9 @@ private extension AdminController {
             guard let user = try await User.find(attachedUserId, on: req.db) else {
                 throw Abort(.notFound, reason: "Attached user not found")
             }
+            guard user.type == .team else {
+                throw Abort(.conflict, reason: "Bitte einen Mannschaftsbenutzer zuordnen.")
+            }
             return user
         }
 
@@ -514,6 +533,7 @@ private extension AdminController {
         let password = registration.initialPassword ?? String.randomString(length: 8)
         if registration.initialPassword == nil {
             registration.initialPassword = password
+            try await registration.save(on: req.db)
         }
 
         let userSignup = UserSignup(
@@ -554,12 +574,14 @@ extension AdminController {
         let registration = try await requireRegistration(req: req, param: "id")
         try RegistrationFlow.requireEditable(registration)
         guard registration.assignedLeague != nil else { throw Abort(.badRequest) }
-        let result = try await EmailController().sendPaymentMail(req: req, recipient: registration.primary?.email ?? "", registration: registration).get()
-        var deliveries = registration.emailDeliveries ?? [:]
-        deliveries["paymentRequested"] = "sent"
-        registration.emailDeliveries = deliveries
-        try await registration.save(on: req.db)
-        return result
+        try await sendRegistrationPayment(registration, req: req)
+        return .ok
+    }
+
+    private func sendRegistrationPayment(_ registration: TeamRegistration, req: Request) async throws {
+        try await RegistrationFlow.trackDelivery(registration, event: "paymentRequested", req: req) {
+            _ = try await EmailController().sendPaymentMail(req: req, recipient: registration.primary?.email ?? "", registration: registration).get()
+        }
     }
 }
 

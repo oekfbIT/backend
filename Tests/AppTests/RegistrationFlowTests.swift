@@ -166,6 +166,106 @@ extension RegistrationFlowTests {
         }
     }
 
+    func testNewAccountLeagueAssignmentAndApprovalRecoverFromEmailFailures() async throws {
+        try await withDatabase { app in
+            let league = League(state: .wien, teamcount: 8, code: "TEST", name: "Test league", visibility: false)
+            try await league.save(on: app.db)
+            let contact = ContactPerson(first: "Test", last: "Owner", phone: "123", email: "new@example.test", identification: "stored-id")
+            let registration = TeamRegistration(primary: contact, secondary: contact, teamName: "New team", status: .verified,
+                bundesland: .wien, initialPassword: nil,
+                customerSignedContract: "contract", teamLogo: nil)
+            try await registration.save(on: app.db)
+            let id = try registration.requireID()
+            let admin = AdminController(path: "admin")
+            app.post("confirm", ":id", use: admin.confirm)
+            try await FeeService(database: app.db).seed()
+            app.post("assign", ":id", "league", ":leagueid", use: admin.assignLeague)
+            app.post("resendPayment", ":id", use: admin.resendRegistrationPayment)
+            app.post("payment", ":id", use: admin.updatePaymentConfirmation)
+            app.get("assignment", ":id", use: admin.getRegistrationAssignment)
+            app.storage[RegistrationMailTransportKey.self] = { req, method in
+                XCTAssertEqual(method, "sendPaymentMail")
+                return req.eventLoop.makeFailedFuture(Abort(.badGateway))
+            }
+            try app.test(.POST, "/assign/\(id)/league/\(league.requireID())") { response in
+                XCTAssertEqual(response.status, .badGateway)
+            }
+            let assigned = try await TeamRegistration.find(id, on: app.db)
+            XCTAssertEqual(assigned?.assignedLeague, league.id)
+            XCTAssertNil(assigned?.team)
+            XCTAssertEqual(assigned?.emailDeliveries?["paymentRequested"], "failed")
+            try app.test(.GET, "/assignment/\(id)") { response in
+                XCTAssertTrue(response.body.string.contains("Test league"))
+                XCTAssertFalse(response.body.string.contains(contact.email))
+            }
+
+            app.storage[RegistrationMailTransportKey.self] = { req, _ in req.eventLoop.makeSucceededFuture(.ok) }
+            try app.test(.POST, "/resendPayment/\(id)") { response in XCTAssertEqual(response.status, .ok) }
+            let amount = try XCTUnwrap(assigned?.paidAmount)
+            try app.test(.POST, "/payment/\(id)", beforeRequest: { req in
+                try req.content.encode(AdminController.UpdatePaymentRequest(paidAmount: -amount, paymentId: UUID()))
+            }, afterResponse: { response in XCTAssertEqual(response.status, .ok) })
+
+            app.storage[RegistrationMailTransportKey.self] = { req, method in
+                XCTAssertEqual(method, "sendTeamLogin")
+                return req.eventLoop.makeFailedFuture(Abort(.badGateway))
+            }
+            try app.test(.POST, "/confirm/\(id)") { response in XCTAssertEqual(response.status, .badGateway) }
+
+            let failed = try await TeamRegistration.find(id, on: app.db)
+            XCTAssertEqual(failed?.team, id)
+            XCTAssertEqual(failed?.emailDeliveries?["approved"], "failed")
+            XCTAssertNotEqual(failed?.isLoginDataSent, true)
+            let storedUser = try await User.find(id, on: app.db)
+            let user = try XCTUnwrap(storedUser)
+            XCTAssertTrue(try Bcrypt.verify(XCTUnwrap(failed?.initialPassword), created: user.passwordHash))
+
+            app.storage[RegistrationMailTransportKey.self] = { req, method in
+                XCTAssertEqual(method, "sendTeamLogin")
+                return req.eventLoop.makeSucceededFuture(.ok)
+            }
+            try app.test(.POST, "/confirm/\(id)") { response in XCTAssertEqual(response.status, .ok) }
+            let retried = try await TeamRegistration.find(id, on: app.db)
+            let teamCount = try await Team.query(on: app.db).count()
+            XCTAssertEqual(retried?.isLoginDataSent, true)
+            XCTAssertEqual(retried?.emailDeliveries?["approved"], "sent")
+            XCTAssertEqual(teamCount, 1)
+            try app.test(.GET, "/assignment/\(id)") { response in
+                XCTAssertEqual(response.status, .ok)
+                XCTAssertTrue(response.body.string.contains(contact.email))
+                XCTAssertTrue(response.body.string.contains("New team"))
+                XCTAssertTrue(response.body.string.contains("Test league"))
+            }
+        }
+    }
+
+    func testUnassignedTeamAccountPasswordResetRestoresAccessOnMailFailure() async throws {
+        try await withDatabase { app in
+            let originalPassword = "old-test-password"
+            let user = User(userID: "unassigned", type: .team, firstName: "Team", lastName: "Owner",
+                email: "pending@example.test", passwordHash: try Bcrypt.hash(originalPassword))
+            try await user.save(on: app.db)
+            let id = try user.requireID()
+            let admin = AdminController(path: "admin")
+            app.post("reset", ":id", use: admin.resetTeamUserPassword)
+            app.storage[RegistrationMailTransportKey.self] = { req, method in
+                XCTAssertEqual(method, "sendTeamAccountPassword")
+                return req.eventLoop.makeFailedFuture(Abort(.badGateway))
+            }
+            try app.test(.POST, "/reset/\(id)") { response in XCTAssertEqual(response.status, .badGateway) }
+            let afterFailure = try await User.find(id, on: app.db)
+            XCTAssertTrue(try Bcrypt.verify(originalPassword, created: XCTUnwrap(afterFailure?.passwordHash)))
+
+            app.storage[RegistrationMailTransportKey.self] = { req, method in
+                XCTAssertEqual(method, "sendTeamAccountPassword")
+                return req.eventLoop.makeSucceededFuture(.ok)
+            }
+            try app.test(.POST, "/reset/\(id)") { response in XCTAssertEqual(response.status, .ok) }
+            let afterSuccess = try await User.find(id, on: app.db)
+            XCTAssertFalse(try Bcrypt.verify(originalPassword, created: XCTUnwrap(afterSuccess?.passwordHash)))
+        }
+    }
+
     func testInitialRequestDoesNotCreateAccountOrTeamAndRetryDoesNotDuplicate() async throws {
         try await withDatabase { app in
             app.post("register", use: TeamRegistrationController(path: "registrations").register)

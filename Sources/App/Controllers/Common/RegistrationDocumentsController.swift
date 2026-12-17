@@ -96,7 +96,7 @@ final class RegistrationDocumentsController: RouteCollection {
         if RegistrationFlow.documentsComplete(registration), registration.status == .draft { registration.status = .verified }
         try await registration.save(on: req.db)
         // Uploads stay saved if SMTP is temporarily unavailable; the admin sees failed delivery.
-        if !files.isEmpty { await RegistrationFlow.documentsReceived(registration, req: req) }
+        await RegistrationFlow.documentsReceived(registration, req: req)
         return RegistrationDocumentDetail(registration)
     }
 }
