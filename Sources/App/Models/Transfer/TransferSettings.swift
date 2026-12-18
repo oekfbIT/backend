@@ -7,6 +7,7 @@ final class TransferSettings: Model, Content, Codable {
 
     @ID(custom: .id) var id: UUID?
     @Field(key: FieldKeys.isTransferOpen) var isTransferOpen: Bool
+    @OptionalField(key: "transferWindowOpenedAt") var transferWindowOpenedAt: Date?
     @Field(key: FieldKeys.isDressChangeOpen) var isDressChangeOpen: Bool
     @Field(key: FieldKeys.isCancelPossible) var isCancelPossible: Bool
     @OptionalField(key: FieldKeys.isPostponePossible) var isPostponePossible: Bool?

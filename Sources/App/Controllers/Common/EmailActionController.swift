@@ -20,6 +20,7 @@ struct EmailTransferDetail: Content {
     let teamImage: String
     let originImage: String?
     let status: TransferStatus
+    let canRevoke: Bool
 }
 
 final class EmailActionController: RouteCollection {
@@ -67,7 +68,8 @@ final class EmailActionController: RouteCollection {
         guard let item = try await Transfer.find(id, on: req.db) else { throw Abort(.notFound) }
         return EmailTransferDetail(id: id, player: item.player, playerName: item.playerName,
             playerImage: item.playerImage, team: item.team, teamName: item.teamName,
-            teamImage: item.teamImage, originImage: item.originImage, status: item.status)
+            teamImage: item.teamImage, originImage: item.originImage, status: item.status,
+            canRevoke: try await SeasonTransfers.canRevoke(item, on: req.db))
     }
 
     func confirmTransfer(_ req: Request) async throws -> EmailTransferDetail {
@@ -83,6 +85,7 @@ final class EmailActionController: RouteCollection {
         let transfer = try await SeasonTransfers.respond(id: id, accept: accept, req: req, fromEmail: true)
         return EmailTransferDetail(id: id, player: transfer.player, playerName: transfer.playerName,
             playerImage: transfer.playerImage, team: transfer.team, teamName: transfer.teamName,
-            teamImage: transfer.teamImage, originImage: transfer.originImage, status: transfer.status)
+            teamImage: transfer.teamImage, originImage: transfer.originImage, status: transfer.status,
+            canRevoke: try await SeasonTransfers.canRevoke(transfer, on: req.db))
     }
 }

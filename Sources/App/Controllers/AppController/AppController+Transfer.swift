@@ -237,7 +237,7 @@ extension AppController {
     func isTeamTransferWindowOpen(req: Request) async throws -> Bool {
         let teamID = try req.parameters.require("teamID", as: UUID.self)
         let team = try await ApplicationAccess.requireTeam(teamID, req: req)
-        return try await SeasonTransfers.primarySeason(for: team, on: req.db)?.transferOpen == true
+        return try await SeasonTransfers.canRecruit(for: team, on: req.db)
     }
 
 }
