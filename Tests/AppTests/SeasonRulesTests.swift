@@ -11,13 +11,16 @@ final class SeasonRulesTests: XCTestCase {
         XCTAssertFalse(YellowCardSuspension.triggersSuspension(previousAppearances: []))
     }
 
-    func testTransferCalendarUsesViennaNewYear() throws {
+    func testTransferSeasonUsesViennaJuneBoundary() throws {
         let player = UUID()
         let formatter = ISO8601DateFormatter()
-        let december = try XCTUnwrap(formatter.date(from: "2025-12-31T22:59:59Z"))
-        let january = try XCTUnwrap(formatter.date(from: "2025-12-31T23:00:00Z"))
-        XCTAssertEqual(TransferYearClaim.key(playerID: player, date: december), "2025:\(player)")
-        XCTAssertEqual(TransferYearClaim.key(playerID: player, date: january), "2026:\(player)")
+        let may = try XCTUnwrap(formatter.date(from: "2026-05-31T21:59:59Z"))
+        let june = try XCTUnwrap(formatter.date(from: "2026-05-31T22:00:00Z"))
+        let january = try XCTUnwrap(formatter.date(from: "2026-12-31T23:00:00Z"))
+        XCTAssertEqual(TransferSeasonClaim.key(playerID: player, date: may), "season:2025:\(player)")
+        XCTAssertEqual(TransferSeasonClaim.key(playerID: player, date: june), "season:2026:\(player)")
+        XCTAssertEqual(TransferSeasonClaim.key(playerID: player, date: january), "season:2026:\(player)")
+        XCTAssertEqual(TransferCalendar.season(containing: may).end, june)
     }
 
     func testMongoTransferAndSuspensionLifecycleAcrossSeasons() async throws {
@@ -39,7 +42,7 @@ final class SeasonRulesTests: XCTestCase {
         try await target.create(on: app.db)
         let originID = try origin.requireID()
         let targetID = try target.requireID()
-        let player = Player(sid: "TEST", image: nil, team_oeid: nil, email: "player@example.com",
+        let player = Player(sid: "SID-EXACT-001", image: nil, team_oeid: nil, email: "player@example.com",
                             name: "Test Player", number: "1", birthday: "", teamID: originID,
                             nationality: "", position: "", eligibility: .Spielberechtigt, registerDate: "",
                             identification: nil, status: true)
@@ -70,6 +73,22 @@ final class SeasonRulesTests: XCTestCase {
         req.parameters.set("teamID", to: try closedTeam.requireID().uuidString)
         let otherIsOpen = try await controller.isTeamTransferWindowOpen(req: req)
         XCTAssertTrue(otherIsOpen)
+
+        // Newly registered teams may have a league with no primary season at all.
+        closedSeason.primary = false
+        try await closedSeason.update(on: app.db)
+        let newTeamIsOpen = try await controller.isTeamTransferWindowOpen(req: req)
+        XCTAssertTrue(newTeamIsOpen)
+        let newTeamPage = try await controller.getTransferOptionsPage(req: req)
+        XCTAssertTrue(newTeamPage.items.contains { $0.id == playerID })
+        try req.query.encode(["search": "sid-exact"])
+        let newTeamSearch = try await controller.getTransferOptionsPage(req: req)
+        XCTAssertEqual(newTeamSearch.items.map(\.id), [playerID])
+        let withoutSeason = try await SeasonTransfers.create(
+            playerID: playerID, targetID: closedTeam.requireID(), req: req
+        )
+        XCTAssertNil(withoutSeason.seasonID)
+        try await SeasonTransfers.withdraw(id: withoutSeason.requireID(), req: req)
 
         let secondBefore = try await Season.find(second.id, on: app.db)
         XCTAssertNil(secondBefore?.transferOpen)
@@ -217,6 +236,12 @@ final class SeasonRulesTests: XCTestCase {
         XCTAssertEqual(transferredPlayer?.$team.id, crossLeagueTargetID)
         let afterTransfer = try await SeasonTransfers.options(for: origin, on: app.db)
         XCTAssertFalse(afterTransfer.contains { $0.id == crossLeaguePlayerID })
+        do {
+            _ = try await SeasonTransfers.create(playerID: crossLeaguePlayerID, targetID: originID, req: req)
+            XCTFail("Changing teams or leagues cannot reset the player's transfer allowance.")
+        } catch let error as Abort {
+            XCTAssertEqual(error.status, .conflict)
+        }
         let revoked = try await SeasonTransfers.respond(
             id: crossLeagueTransfer.requireID(), accept: false, req: req, fromEmail: true
         )
@@ -305,6 +330,11 @@ final class SeasonRulesTests: XCTestCase {
                                       teamImage: "", origin: targetID)
         try await legacyTransfer.create(on: app.db)
         try await TransferCalendarMigration().prepare(on: app.db)
+        let previousSeasonTransfer = Transfer(team: originID, player: playerID, status: .angenommen,
+                                              playerName: player.name, playerImage: "", teamName: origin.teamName,
+                                              teamImage: "", origin: targetID)
+        previousSeasonTransfer.completedAt = TransferCalendar.season(containing: Date()).start.addingTimeInterval(-1)
+        try await previousSeasonTransfer.create(on: app.db)
         let optionsBeforeOverride = try await SeasonTransfers.options(for: target, on: app.db)
         XCTAssertEqual(optionsBeforeOverride.compactMap(\.id), [playerID])
 

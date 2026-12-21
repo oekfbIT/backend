@@ -110,21 +110,19 @@ enum SeasonTransfers {
     }
 
     static func isOpen(on db: Database) async throws -> Bool {
-        if let settings = try await TransferSettings.query(on: db).first() {
-            return settings.isTransferOpen
-        }
-        return try await activeSeasons(on: db).filter(\.$transferOpen == true).first() != nil
+        try await TransferSettings.query(on: db).first()?.isTransferOpen ?? false
     }
 
     static func setOpen(_ open: Bool, on db: Database) async throws {
-        if let settings = try await TransferSettings.query(on: db).first() {
-            if open && !settings.isTransferOpen { settings.transferWindowOpenedAt = Date() }
-            if !open { settings.transferWindowOpenedAt = nil }
-            settings.isTransferOpen = open
-            try await settings.update(on: db)
-        } else {
-            try await activeSeasons(on: db).set(\.$transferOpen, to: open).update()
+        let settings = try await TransferSettings.query(on: db).first() ?? TransferSettings(
+            isTransferOpen: false, fromDate: "", to: "", name: nil, created: nil, minAppVersion: ""
+        )
+        if open && (!settings.isTransferOpen || settings.transferWindowOpenedAt == nil) {
+            settings.transferWindowOpenedAt = Date()
         }
+        if !open { settings.transferWindowOpenedAt = nil }
+        settings.isTransferOpen = open
+        try await settings.save(on: db)
     }
 
     static func canRecruit(for team: Team, on db: Database) async throws -> Bool {
@@ -146,23 +144,23 @@ enum SeasonTransfers {
     private static let eligibleStatuses: [PlayerEligibility] = [.Gesperrt, .Spielberechtigt]
 
     private static func unavailableTransfers(at date: Date, on db: Database) -> QueryBuilder<Transfer> {
-        let year = TransferCalendar.year(containing: date)
+        let season = TransferCalendar.season(containing: date)
         return Transfer.query(on: db).group(.or) { unavailable in
             unavailable.filter(\.$status == .warten)
             unavailable.group(.and) { completed in
                 completed.filter(\.$status == .angenommen)
                 completed.group(.or) { dates in
                     dates.group(.and) { actual in
-                        actual.filter(\.$completedAt >= year.start)
-                        actual.filter(\.$completedAt < year.end)
+                        actual.filter(\.$completedAt >= season.start)
+                        actual.filter(\.$completedAt < season.end)
                     }
                     dates.group(.and) { legacy in
                         legacy.filter(\.$completedAt == nil)
                         legacy.group(.or) {
                             $0.filter(\.$created == nil)
                             $0.group(.and) {
-                                $0.filter(\.$created >= year.start)
-                                $0.filter(\.$created < year.end)
+                                $0.filter(\.$created >= season.start)
+                                $0.filter(\.$created < season.end)
                             }
                         }
                     }
@@ -199,6 +197,7 @@ enum SeasonTransfers {
             let pattern = "(?i)" + NSRegularExpression.escapedPattern(for: search)
             players.group(.or) { group in
                 group.filter(\.$name ~~ pattern)
+                group.filter(\.$sid ~~ pattern)
                 group.filter(\.$number ~~ pattern)
                 group.filter(\.$nationality ~~ pattern)
             }
@@ -309,8 +308,8 @@ enum SeasonTransfers {
             if admin {
                 transfer.adminOverride = true
                 transfer.completedAt = now
-                let claim = TransferYearClaim(playerID: playerID, date: now, transferID: transferID)
-                if try await TransferYearClaim.find(claim.id, on: db) == nil {
+                let claim = TransferSeasonClaim(playerID: playerID, date: now, transferID: transferID)
+                if try await TransferSeasonClaim.find(claim.id, on: db) == nil {
                     try await claim.create(on: db)
                 }
             } else {
@@ -390,9 +389,9 @@ enum SeasonTransfers {
                 let acceptedTransfer = try await unavailableTransfers(at: now, on: db)
                     .filter(\.$status == .angenommen).filter(\.$player ~~ profileIDs).first()
                 guard acceptedTransfer == nil else {
-                    throw Abort(.conflict, reason: "Der Spieler wurde in diesem Kalenderjahr bereits transferiert.")
+                    throw Abort(.conflict, reason: "Der Spieler wurde in dieser Saison bereits transferiert.")
                 }
-                let claim = TransferYearClaim(playerID: transfer.player, date: now, transferID: id)
+                let claim = TransferSeasonClaim(playerID: transfer.player, date: now, transferID: id)
                 try await claim.create(on: db)
                 try await releasePendingReservation(for: transfer, on: db)
                 transfer.completedAt = now
@@ -421,8 +420,8 @@ enum SeasonTransfers {
               let settings = try await TransferSettings.query(on: db).first(),
               settings.isTransferOpen, let openedAt = settings.transferWindowOpenedAt else { return false }
         guard completedAt >= openedAt,
-              let claim = try await TransferYearClaim.find(
-                TransferYearClaim.key(playerID: transfer.player, date: completedAt), on: db
+              let claim = try await TransferSeasonClaim.find(
+                TransferSeasonClaim.key(playerID: transfer.player, date: completedAt), on: db
               ), claim.transferID == transfer.id,
               let player = try await Player.find(transfer.player, on: db), player.$team.id == transfer.team else {
             return false
@@ -440,8 +439,8 @@ enum SeasonTransfers {
               let completedAt = transfer.completedAt, let originID = transfer.origin,
               try await Team.find(originID, on: db) != nil,
               let player = try await Player.find(transfer.player, on: db), player.$team.id == transfer.team,
-              let claim = try await TransferYearClaim.find(
-                TransferYearClaim.key(playerID: transfer.player, date: completedAt), on: db
+              let claim = try await TransferSeasonClaim.find(
+                TransferSeasonClaim.key(playerID: transfer.player, date: completedAt), on: db
               ), claim.transferID == transfer.id else {
             throw Abort(.conflict, reason: "Dieser Transfer kann nicht mehr widerrufen werden.")
         }
