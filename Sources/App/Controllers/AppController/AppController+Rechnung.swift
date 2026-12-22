@@ -28,12 +28,8 @@ extension AppController {
     /// Returns all invoices for the team, newest first.
     func getRechnungenByTeamID(req: Request) async throws -> [Rechnung.Public] {
         let teamID = try req.parameters.require("teamID", as: UUID.self)
-        _ = try await TeamPaymentController.team(teamID, on: req)
-
-        // Optional: explicit 404 if team doesn't exist
-        guard try await Team.find(teamID, on: req.db) != nil else {
-            throw Abort(.notFound, reason: "Team not found.")
-        }
+        let team = try await TeamPaymentController.team(teamID, on: req)
+        try await TeamSponsorship(db: req.db).repairInvoices(team)
 
         let rechnungen = try await Rechnung.query(on: req.db)
             .filter(\.$team.$id == teamID)

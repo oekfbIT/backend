@@ -41,8 +41,8 @@ final class Rechnung: Model, Content, Codable {
     }
 
     func requireManualEntry() throws {
-        guard paymentSource != "stripe", stripeDeposit == nil else {
-            throw Abort(.conflict, reason: "Stripe deposits are immutable and already credited.")
+        guard paymentSource != "stripe", paymentSource != "teamSponsor", stripeDeposit == nil else {
+            throw Abort(.conflict, reason: "Automatic payment entries are immutable.")
         }
     }
 

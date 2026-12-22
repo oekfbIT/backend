@@ -28,6 +28,7 @@ final class ClientController: RouteCollection {
         route.get("news", "strafsenat", use: fetchStrafsenatNews)
         route.get("transfers", use: fetchTransfers)
         route.get("sponsors", use: fetchSponsors)
+        route.get("team", ":id", "sponsors", use: TeamSponsorRoutes.publicSponsors)
         route.get("appversion", use: fetchMinimumAppVersion)
         route.get("news", "detail", ":id", use: fetchNewsItem)
         route.get("matches", "league", ":code", use: fetchFirstSeasonMatches)

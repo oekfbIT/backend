@@ -59,6 +59,7 @@ final class AdminController: RouteCollection {
         setupAnalyticsRoutes(on: admin.grouped(PermissionMiddleware(.analyticsRead)))
         setupPushDeviceRoutes(on: admin.grouped(PermissionMiddleware(.communicationsManage)))
         setupFeeRoutes(on: admin)
+        TeamSponsorRoutes.admin(on: admin)
         admin.grouped(PermissionMiddleware(anyOf: [.playersRead, .disciplineManage]))
             .get("players", ":id", "suspensions") { req async throws -> [SuspensionRecord] in
                 let player = try req.parameters.require("id", as: UUID.self)
