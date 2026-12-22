@@ -26,7 +26,11 @@ struct LocalPlayerBackgroundRemover: PlayerBackgroundRemoving {
                     continuation.resume(returning: result)
                 } catch {
                     req.logger.warning("Player background removal failed: \(error)")
-                    continuation.resume(throwing: Abort(.unprocessableEntity, reason: "Der Hintergrund konnte nicht entfernt werden. Bitte ein anderes Foto wählen oder erneut versuchen."))
+                    if let abort = error as? AbortError, abort.status == .unprocessableEntity {
+                        continuation.resume(throwing: Abort(.unprocessableEntity, reason: "Der Hintergrund konnte nicht entfernt werden. Bitte ein anderes Foto wählen oder erneut versuchen."))
+                    } else {
+                        continuation.resume(throwing: Abort(.serviceUnavailable, reason: "Die Bildverarbeitung ist vorübergehend nicht verfügbar. Bitte später erneut versuchen."))
+                    }
                 }
             }
         }
@@ -52,7 +56,11 @@ struct LocalPlayerBackgroundRemover: PlayerBackgroundRemoving {
         process.executableURL = URL(fileURLWithPath: python)
         process.arguments = [script.path, input.path, output.path]
         process.standardOutput = FileHandle.nullDevice
-        process.standardError = FileHandle.nullDevice
+        let diagnostics = directory.appendingPathComponent("stderr")
+        try Data().write(to: diagnostics)
+        let errorHandle = try FileHandle(forWritingTo: diagnostics)
+        defer { try? errorHandle.close() }
+        process.standardError = errorHandle
         let finished = DispatchSemaphore(value: 0)
         process.terminationHandler = { _ in finished.signal() }
         try process.run()
@@ -61,7 +69,13 @@ struct LocalPlayerBackgroundRemover: PlayerBackgroundRemoving {
             process.waitUntilExit()
             throw Abort(.gatewayTimeout)
         }
-        guard process.terminationStatus == 0 else { throw Abort(.unprocessableEntity) }
+        guard process.terminationStatus == 0 else {
+            // The worker distinguishes invalid portraits (exit 2) from interpreter
+            // and model failures. Keep diagnostics in server logs only.
+            let detail = (try? Data(contentsOf: diagnostics)).map { String(decoding: $0.suffix(2048), as: UTF8.self) } ?? ""
+            let status: HTTPResponseStatus = process.terminationStatus == 2 ? .unprocessableEntity : .serviceUnavailable
+            throw Abort(status, reason: "Portrait worker exited with status \(process.terminationStatus): \(detail)")
+        }
         return try Data(contentsOf: output)
     }
 }

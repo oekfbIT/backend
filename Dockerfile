@@ -63,7 +63,7 @@ RUN [ -d /build/Resources ] && { mv /build/Resources ./Resources && chmod -R a-w
 # ================================
 # Run image
 # ================================
-FROM ubuntu:jammy
+FROM ubuntu:noble
 
 # Make sure all system packages are up to date, and install only essential packages.
 RUN export DEBIAN_FRONTEND=noninteractive DEBCONF_NONINTERACTIVE_SEEN=true \
@@ -72,7 +72,7 @@ RUN export DEBIAN_FRONTEND=noninteractive DEBCONF_NONINTERACTIVE_SEEN=true \
     && apt-get -q install -y \
       ca-certificates \
       tzdata \
-      libcurl4 \
+      libcurl4t64 \
       python3-venv \
     && rm -r /var/lib/apt/lists/*
 
@@ -93,6 +93,9 @@ COPY --from=build --chown=vapor:vapor /staging /app
 
 # Ensure all further commands run as the vapor user
 USER vapor:vapor
+
+# Fail the image build if the installed interpreter cannot execute the bundled model.
+RUN /opt/portrait-venv/bin/python /app/oekfbbackend_App.resources/Portrait/remove_background.py --check-runtime
 
 # Let Docker bind to port 8080
 EXPOSE 8080
