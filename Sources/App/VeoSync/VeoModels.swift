@@ -30,7 +30,10 @@ struct VeoEvent: Codable, Equatable {
     var playerId: UUID?
     var playerName: String?
     var refereeEventId: UUID?
-
+    var minute: Int?              // match minute computed from the Veo video time (1…50)
+    var refereeMinute: Int?       // minute of the linked referee event
+    var ownGoal: Bool?            // from the referee sheet
+    var scoreAfter: Score?        // running score after this goal (referee sheet)
 }
 
 final class VeoRecording: Model {
@@ -87,6 +90,8 @@ final class MatchClip: Model {
     @OptionalField(key: "jersey_number") var jerseyNumber: Int?
     @OptionalField(key: "assist_player") var assistPlayerID: UUID?
     @OptionalField(key: "score_after") var scoreAfter: Score?
+    @OptionalField(key: "own_goal") var ownGoal: Bool?
+    @OptionalField(key: "minute") var minute: Int?       // match minute (referee's if linked)
     @OptionalField(key: "video_url") var videoURL: String?
     @OptionalField(key: "thumbnail_url") var thumbnailURL: String?
     @OptionalField(key: "veo_event_id") var veoEventID: String?
@@ -109,6 +114,8 @@ struct MatchClipResponse: Content {
     let playerName: String?
     let jerseyNumber: Int?
     let scoreAfter: Score?
+    let ownGoal: Bool?
+    let minute: Int?
     let videoURL: String?
     let thumbnailURL: String?
     let source: String
@@ -116,7 +123,7 @@ struct MatchClipResponse: Content {
     init(_ c: MatchClip) {
         id = c.id; matchID = c.matchID; type = c.type; eventSecond = c.eventSecond; startSecond = c.startSecond
         endSecond = c.endSecond; team = c.team; playerID = c.playerID; playerName = c.playerName
-        jerseyNumber = c.jerseyNumber; scoreAfter = c.scoreAfter; videoURL = c.videoURL; thumbnailURL = c.thumbnailURL; source = c.source
+        jerseyNumber = c.jerseyNumber; scoreAfter = c.scoreAfter; ownGoal = c.ownGoal; minute = c.minute; videoURL = c.videoURL; thumbnailURL = c.thumbnailURL; source = c.source
     }
 }
 

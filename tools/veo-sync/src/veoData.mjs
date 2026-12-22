@@ -75,6 +75,20 @@ export function parseVeo(captured, score) {
     })
     .sort((a, b) => a.start_second - b.start_second);
 
+  // A goal clip without a goal event (e.g. a clip created by hand in Veo) would get no minute and so no
+  // scorer: add a goal event for it, so the backend links it to the referee sheet like any other goal.
+  const assocSide = { own: mapping.Own, opponent: mapping.Opponent };
+  for (const h of highlights) {
+    if (h.type !== "goal" || h.veo_event_id) continue;
+    const raw = rawHighlights.find((x) => x.id === h.veo_highlight_id);
+    const period = periods.find((p) => p.start != null && h.event_second >= p.start - 5 && (p.end == null || h.event_second <= p.end + 30))?.period ?? null;
+    const id = `highlight-${h.veo_highlight_id}`;
+    events.push({ veo_id: id, type: "goal", veo_type: "VeoHighlightGoal", period, video_second: h.event_second,
+                  veo_team: assocSide[raw?.team_association] ?? null, jersey_number: null, ai_detected: !!raw?.is_ai_generated });
+    h.veo_event_id = id;
+  }
+  events.sort((a, b) => a.video_second - b.video_second);
+
   // Team stats ("Stats" panel): analysis/stats has one block per side (own/opponent) for this match.
   // Stored as { key: [home, away] } using the same side mapping as the events. Includes per-half values.
   const stats = {};

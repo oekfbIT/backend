@@ -112,6 +112,8 @@ enum VeoMatcher {
             }
             e.team = team
             e.playerId = nil; e.playerName = nil
+            // Reset everything a previous run linked (re-runs must not keep stale referee links).
+            e.refereeEventId = nil; e.refereeMinute = nil; e.ownGoal = nil; e.scoreAfter = nil; e.minute = nil
             if let team, let number = event.jerseyNumber {
                 let lineup = (team == .home ? match.homeBlanket : match.awayBlanket)?.players ?? []
                 let hits = lineup.filter { $0.number == number }
@@ -128,23 +130,4 @@ enum VeoMatcher {
         return (events, flipped, notes)
     }
 
-    /// Links Veo goals/cards to the referee's MatchEvents in order (same type and team).
-    static func linkRefereeEvents(_ input: [VeoEvent], matchID: UUID, on db: Database) async throws -> [VeoEvent] {
-        var events = input
-        let referee = try await MatchEvent.query(on: db).filter(\.$match.$id == matchID).all()
-            .sorted { $0.minute < $1.minute }
-        for (veoType, refType) in [("goal", MatchEventType.goal), ("yellow_card", .yellowCard), ("red_card", .redCard)] {
-            for team in [MatchAssignment.home, .away] {
-                let veo = events.indices.filter { events[$0].type == veoType && events[$0].team == team }
-                    .sorted { events[$0].videoSecond < events[$1].videoSecond }
-                let refs = referee.filter { $0.type == refType && $0.assign == team }
-                for (i, index) in veo.enumerated() where i < refs.count {
-                    events[index].refereeEventId = refs[i].id
-                    // The referee sheet is official: it wins over the jersey number Veo read.
-                    if let player = refs[i].$player.id { events[index].playerId = player; events[index].playerName = refs[i].name }
-                }
-            }
-        }
-        return events
-    }
 }

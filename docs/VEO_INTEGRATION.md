@@ -123,19 +123,32 @@ Passes, possession and duels are **not** stored as events (too many, too noisy).
 ## 5. Teams and players
 
 Veo labels teams as "own" / "opponent" of the camera owner – for ÖKFB matches this is usually wrong.
-The backend (`VeoMatcher.mapEvents`) decides:
+Veo is trusted for **when** (video second); the referee sheet for **who** and **which team**.
 
-1. **Orientation** – both ways (Veo side → home/away) get a score:
-   +1 for every shirt number that exists only in that team's line-up, −1 if it exists only in the other one,
-   +25 if the goal count then matches the real result. The better one wins.
-2. **Per event** – if a shirt number exists only in the other team's line-up, the event moves to that team.
-3. **Player** – line-up player with that shirt number (`homeBlanket` / `awayBlanket`).
-4. **Referee wins** – goals and cards are paired in order with the referee's `MatchEvent`s of the same team;
-   the referee's player replaces Veo's guess and `refereeEventId` is set.
-5. Stats and analytics are flipped the same way (stored flag `sides_flipped`, so re-assigning is safe).
+1. **Orientation** (`VeoMatcher.mapEvents`) – both ways (Veo side → home/away) get a score:
+   +1 per shirt number that exists only in that team's line-up, −1 if only in the other one,
+   +25 if the goal count then matches the result. The better one wins. A shirt number that exists only in
+   the other line-up moves that event to the other team; player = line-up player with that number.
+2. **Match minute** – every Veo event gets `minute = floor((second − half start) / 60) + 1 + (half − 1) × 25`
+   (`VEO_HALF_MINUTES`, default 25). Checked on real matches: Veo minute = referee minute for all goals.
+3. **Linking to the referee sheet** (`VeoEventLinker.link`) – goals, yellow and red cards are aligned with the
+   referee's `MatchEvent`s **by minute, keeping the order** (edit-distance alignment). A pair is only allowed if
+   referee minute − Veo minute is between −3 and +6 (`VEO_LINK_MINUTES_EARLY` / `_LATE`); a different team costs
+   extra. So a goal Veo missed or invented does not shift the others.
+   - matched: player, team, own goal and the running score come from the referee sheet; `refereeEventId` set
+   - Veo goal without referee entry: **no player** (review note) – a misread shirt number must not credit anyone
+   - referee goal without Veo goal: info note (no clip)
+   - no half start times from Veo: falls back to order per team (info note)
+4. **Clips** (`VeoClipSync`) copy player, team, minute, score, own goal and the line-up shirt number from their
+   event, and are refreshed every time the events are re-linked:
+   - after each import, after a manual assignment in the admin,
+   - **when the referee adds, edits or deletes a goal/card** (`MatchEventVeoSyncMiddleware`).
+   One clip per event (duplicate Veo clips of the same goal are dropped). Own goals stay off player pages.
+5. A goal clip without a goal event in Veo gets a synthetic goal event (worker), so it is linked by minute too.
+6. Deleting a match removes its clips and releases the recording (status `needsReview`).
+7. Stats and analytics are flipped with the orientation (`sides_flipped` keeps re-assigning safe).
 
-The reasoning is shown in the admin tab as `ℹ︎` notes. Notes without `ℹ︎` (e.g. a shirt number twice in a line-up)
-set the status to `needsReview`.
+Notes starting with `ℹ︎` are informational; other notes set the status to `needsReview`.
 
 Status values: `discovered`, `needsReview`, `matched`, `videoUploaded`, `completed`, `failed`.
 

@@ -139,17 +139,10 @@ struct VeoSyncController: RouteCollection {
         // Replace earlier clips of this recording (re-runs are idempotent).
         try await MatchClip.query(on: req.db).filter(\.$veoRecordingID == recordingID).delete()
 
-        // Running score for goal clips.
-        var home = 0, away = 0
-        var scoreByEvent: [String: Score] = [:]
-        for event in recording.events where event.type == "goal" {
-            if event.team == .home { home += 1 } else if event.team == .away { away += 1 }
-            if let id = event.veoId { scoreByEvent[id] = Score(home: home, away: away) }
-        }
-
+        guard let match = try await Match.find(matchID, on: req.db) else { throw Abort(.notFound, reason: "Spiel nicht gefunden.") }
         var saved: [MatchClip] = []
+        var usedEvents = Set<String>()
         for c in clips {
-            let event = c.veoEventId.flatMap { id in recording.events.first { $0.veoId == id } }
             let clip = MatchClip()
             clip.matchID = matchID
             clip.veoRecordingID = recordingID
@@ -158,14 +151,13 @@ struct VeoSyncController: RouteCollection {
             clip.eventSecond = c.eventSecond
             clip.startSecond = c.startSecond
             clip.endSecond = c.endSecond
-            clip.team = event?.team
-            clip.playerID = event?.playerId
-            clip.playerName = event?.playerName
-            clip.jerseyNumber = event?.jerseyNumber
-            clip.scoreAfter = c.veoEventId.flatMap { scoreByEvent[$0] }
             clip.videoURL = c.videoUrl
             clip.thumbnailURL = c.thumbnailUrl
             clip.veoEventID = c.veoEventId
+            let event = VeoClipSync.event(for: clip, in: recording.events)
+            // Veo sometimes has two clips of the same goal (AI + manual): keep one per event.
+            if let id = event?.veoId { guard usedEvents.insert(id).inserted else { continue } }
+            VeoClipSync.apply(clip, event: event, match: match)
             try await clip.save(on: req.db)
             saved.append(clip)
         }
@@ -196,8 +188,9 @@ struct VeoSyncController: RouteCollection {
         }
         if let match, let matchID = match.id {
             let mapped = VeoMatcher.mapEvents(recording.events, match: match)
-            recording.events = try await VeoMatcher.linkRefereeEvents(mapped.events, matchID: matchID, on: db)
-            notes += mapped.notes
+            let linked = try await VeoEventLinker.link(mapped.events, match: match, starts: VeoEventLinker.periodStarts(recording), on: db)
+            recording.events = linked.events
+            notes += mapped.notes + linked.notes
             // Analytics follow the final teams: shots take the team of their event, the rest flips with the sides.
             let flipNow = mapped.flipped != (recording.sidesFlipped ?? false)
             if flipNow, let stats = recording.stats { recording.stats = stats.mapValues { $0.count == 2 ? [$0[1], $0[0]] : $0 } }
@@ -218,5 +211,7 @@ struct VeoSyncController: RouteCollection {
         recording.reviewNotes = notes.isEmpty ? nil : notes
         recording.error = nil
         try await recording.save(on: db)
+        // Clips copy player/team/score from their event: keep them in step after every re-link.
+        if let match { try await VeoClipSync.refresh(recording, match: match, on: db) }
     }
 }

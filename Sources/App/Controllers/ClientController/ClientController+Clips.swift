@@ -84,7 +84,8 @@ extension ClientController {
 
     func fetchPlayerClips(req: Request) async throws -> [VideoClipCard] {
         let playerID = try req.parameters.require("playerId", as: UUID.self)
-        let clips = try await MatchClip.query(on: req.db).filter(\.$playerID == playerID)
+        // Own goals are not the player's goals: keep them off the player page.
+        let clips = try await MatchClip.query(on: req.db).filter(\.$playerID == playerID).filter(\.$ownGoal != true)
             .sort(\.$createdAt, .descending).limit(100).all()
         return try await Self.cards(for: clips, on: req.db)
     }

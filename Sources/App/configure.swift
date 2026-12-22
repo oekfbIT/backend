@@ -51,6 +51,8 @@ public func configure(_ app: Application) throws {
     app.databases.middleware.use(TeamLeagueMiddleware(), on: .mongo)
     app.databases.middleware.use(TeamBalanceWriteMiddleware(), on: .mongo)
     app.databases.middleware.use(StripeInvoiceProtectionMiddleware(), on: .mongo)
+    // Referee corrects a goal/card → re-link the Veo clips of that match.
+    app.databases.middleware.use(MatchEventVeoSyncMiddleware(), on: .mongo)
     
     
     // MARK: - Leaf Configuration

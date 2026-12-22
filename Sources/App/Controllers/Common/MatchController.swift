@@ -531,6 +531,14 @@ final class MatchController: RouteCollection {
         let id = try req.parameters.require("id", as: UUID.self)
         guard let match = try await Match.find(id, on: req.db) else { throw Abort(.notFound) }
         try await MatchEvent.query(on: req.db).filter(\.$match.$id == id).delete()
+        // Veo: remove the match's clips and release its recording (otherwise they stay on the Videos/player pages).
+        try await MatchClip.query(on: req.db).filter(\.$matchID == id).delete()
+        for recording in try await VeoRecording.query(on: req.db).filter(\.$matchID == id).all() {
+            recording.matchID = nil
+            recording.status = .needsReview
+            recording.reviewNotes = ["Spiel wurde gelöscht – Aufnahme neu zuordnen"]
+            try await recording.save(on: req.db)
+        }
         try await match.delete(on: req.db)
         await GoalEvents.invalidate(match, req: req)
         return .noContent
