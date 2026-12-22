@@ -38,7 +38,7 @@ let package = Package(
                 // Add Queues MongoDB Driver product
                 .product(name: "QueuesMongoDriver", package: "queues-mongo-driver"),
             ],
-            resources: [.copy("Resources/jersey-kit-layout.png")]
+            resources: [.copy("Resources/jersey-kit-layout.png"), .copy("Resources/Portrait")]
         ),
         .testTarget(
             name: "AppTests",

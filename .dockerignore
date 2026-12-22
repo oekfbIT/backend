@@ -7,3 +7,4 @@ tools/veo-sync/downloads/
 tools/veo-sync/.auth/
 dgocean-worker.env
 dgocean-api.env
+.venv-portrait/

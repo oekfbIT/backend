@@ -73,7 +73,14 @@ RUN export DEBIAN_FRONTEND=noninteractive DEBCONF_NONINTERACTIVE_SEEN=true \
       ca-certificates \
       tzdata \
       libcurl4 \
+      python3-venv \
     && rm -r /var/lib/apt/lists/*
+
+COPY Sources/App/Resources/Portrait/requirements.txt /tmp/portrait-requirements.txt
+RUN python3 -m venv /opt/portrait-venv \
+    && /opt/portrait-venv/bin/pip install --no-cache-dir -r /tmp/portrait-requirements.txt \
+    && rm /tmp/portrait-requirements.txt
+ENV PLAYER_BACKGROUND_PYTHON=/opt/portrait-venv/bin/python
 
 # Create a vapor user and group with /app as its home directory
 RUN useradd --user-group --create-home --system --skel /dev/null --home-dir /app vapor

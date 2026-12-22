@@ -74,3 +74,6 @@ coverage
 *.xcuserstate
 dgocean-worker.env
 dgocean-api.env
+
+# Local player portrait inference environment
+/.venv-portrait/

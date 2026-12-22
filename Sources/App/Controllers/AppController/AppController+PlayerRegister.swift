@@ -24,6 +24,7 @@ struct RegisterTeamPlayerRequest: Content {
 
     /// Files from multipart/form-data
     let playerImage: File
+    let removeBackground: Bool?
     let identificationImage: File
 }
 
@@ -93,20 +94,23 @@ extension AppController {
         let sid = generateSixDigitSID()
 
         let basePath = "players/\(sid)"
-        let playerImagePath = "\(basePath)/player_image"
+        let playerID = UUID()
         let identificationImagePath = "\(basePath)/player_identification"
 
         // --- Authenticate and upload both files ---
 
         return req.eventLoop.makeFutureWithTask {
             _ = try await ApplicationAccess.requireTeam(payload.teamID, req: req)
-        }.flatMap {
-          FeeService.load(req)
-        }.flatMap { fees in
+            return payload.removeBackground == true
+                ? try await req.application.playerBackgroundRemover.removeBackground(from: payload.playerImage, req: req)
+                : payload.playerImage
+        }.flatMap { portrait in
+          FeeService.load(req).map { (portrait, $0) }
+        }.flatMap { portrait, fees in
             return firebaseManager.authenticate().flatMap {
                 let imgFuture = firebaseManager.uploadFile(
-                    file: payload.playerImage,
-                    to: playerImagePath
+                    file: portrait,
+                    to: PlayerImageService.destination(for: portrait, playerID: playerID)
                 )
                 let idFuture = firebaseManager.uploadFile(
                     file: payload.identificationImage,
@@ -124,7 +128,7 @@ extension AppController {
                 let registerDate = self.currentRegisterDateString()
 
                 let player = Player(
-                    id: nil,
+                    id: playerID,
                     sid: sid,
                     image: playerImageURL,
                     team_oeid: nil,

@@ -40,7 +40,12 @@ extension AdminController {
         readable.post("pending", "duplicate-matches", use: pendingPlayerDuplicateMatches)
 
         // multipart/form-data
-        creatable.post("register", use: registerPlayer)
+        creatable.on(.POST, "register", body: .collect(maxSize: "21mb"), use: registerPlayer)
+        updatable.get(":id", "image", "source", use: getPlayerPortraitSource)
+        updatable.on(.POST, ":id", "image", "remove-background", body: .collect(maxSize: "11mb"), use: removePlayerBackground)
+        updatable.on(.POST, ":id", "image", "preview", body: .collect(maxSize: "11mb"), use: previewPlayerPortrait)
+        creatable.on(.POST, "image", "preview", body: .collect(maxSize: "11mb"), use: previewNewPlayerPortrait)
+        creatable.on(.POST, ":id", "image", "initial", body: .collect(maxSize: "11mb"), use: uploadInitialPlayerPortrait)
 
         updatable.patch(":id", use: patchPlayer)
         updatable.post(":id", "freeze", use: freezePlayerProfile)
@@ -54,7 +59,7 @@ extension AdminController {
         readable.post("search", use: searchPlayersCompact) // POST /admin/players/search
         readable.get(use: getAllPlayersCompact)            // GET  /admin/players
         updatable.post(":id", "identification", use: uploadPlayerIdentification)
-        updatable.post(":id", "image", use: uploadPlayerImage)
+        updatable.on(.POST, ":id", "image", body: .collect(maxSize: "11mb"), use: uploadPlayerImage)
 
     }
     
@@ -67,9 +72,6 @@ extension AdminController {
             let identificationImage: File
         }
 
-        struct UploadPlayerImageRequest: Content {
-            let playerImage: File
-        }
     
     struct AdminPlayerBundleResponse: Content {
         let player: Player
@@ -109,6 +111,7 @@ extension AdminController {
         let registerDate: String?
 
         let playerImage: File
+        let removeBackground: Bool?
         let identificationImage: File?
     }
 
@@ -185,9 +188,7 @@ extension AdminController {
     func registerPlayer(req: Request) async throws -> Player {
         let payload = try req.content.decode(AdminRegisterPlayerRequest.self)
 
-        guard payload.playerImage.data.readableBytes > 0 else {
-            throw Abort(.badRequest, reason: "playerImage is required.")
-        }
+        try UploadValidation.validate(payload.playerImage, allowed: [.jpeg, .png])
 
         // validate team exists
         guard let team = try await Team.find(payload.teamID, on: req.db) else {
@@ -201,9 +202,13 @@ extension AdminController {
         let firebase = req.application.firebaseManager
         try await firebase.authenticate().get()
 
+        let playerID = UUID()
         let basePath = "players/\(sid)"
+        let portrait = payload.removeBackground == true
+            ? try await req.application.playerBackgroundRemover.removeBackground(from: payload.playerImage, req: req)
+            : payload.playerImage
         let playerImageURL = try await firebase
-            .uploadFile(file: payload.playerImage, to: "\(basePath)/player_image")
+            .uploadFile(file: portrait, to: PlayerImageService.destination(for: portrait, playerID: playerID))
             .get()
 
         var identificationURL: String? = nil
@@ -214,7 +219,7 @@ extension AdminController {
         }
 
         let player = Player(
-            id: nil,
+            id: playerID,
             sid: sid,
             image: playerImageURL,
             team_oeid: nil,
@@ -510,32 +515,49 @@ extension AdminController {
         return player
     }
 
+    func getPlayerPortraitSource(req: Request) async throws -> Response {
+        let id = try req.parameters.require("id", as: UUID.self)
+        guard let player = try await Player.find(id, on: req.db) else { throw Abort(.notFound) }
+        return try await PlayerImageService.source(for: player, req: req)
+    }
+
+    func removePlayerBackground(req: Request) async throws -> Player {
+        guard let player = try await Player.find(req.parameters.require("id", as: UUID.self), on: req.db) else { throw Abort(.notFound) }
+        return try await PlayerImageService.removeBackgroundAndReplace(player: player, req: req)
+    }
+
+    func previewPlayerPortrait(req: Request) async throws -> Response {
+        guard let player = try await Player.find(req.parameters.require("id", as: UUID.self), on: req.db) else { throw Abort(.notFound) }
+        return try await PlayerImageService.preview(req.content.decode(SavePlayerPortraitRequest.self), player: player, req: req)
+    }
+
+    func previewNewPlayerPortrait(req: Request) async throws -> Response {
+        try await PlayerImageService.preview(req.content.decode(SavePlayerPortraitRequest.self), req: req)
+    }
+
+    struct InitialPortraitResponse: Content { let url: String }
+
+    func uploadInitialPlayerPortrait(req: Request) async throws -> InitialPortraitResponse {
+        let id = try req.parameters.require("id", as: UUID.self)
+        guard try await Player.find(id, on: req.db) == nil else { throw Abort(.conflict) }
+        let payload = try req.content.decode(SavePlayerPortraitRequest.self)
+        let original = try await PlayerImageService.resolve(payload, player: nil, req: req)
+        let file = payload.removeBackground == true
+            ? try await req.application.playerBackgroundRemover.removeBackground(from: original, req: req)
+            : original
+        return try await InitialPortraitResponse(url: PlayerImageService.upload(file, playerID: id, req: req))
+    }
+
     // POST /admin/players/:id/image  (multipart/form-data)
     func uploadPlayerImage(req: Request) async throws -> Player {
         let playerId = try req.parameters.require("id", as: UUID.self)
-        let payload = try req.content.decode(UploadPlayerImageRequest.self)
-
-        guard payload.playerImage.data.readableBytes > 0 else {
-            throw Abort(.badRequest, reason: "playerImage file is required.")
-        }
+        let payload = try req.content.decode(SavePlayerPortraitRequest.self)
 
         guard let player = try await Player.find(playerId, on: req.db) else {
             throw Abort(.notFound, reason: "Player not found.")
         }
 
-        let firebaseManager = req.application.firebaseManager
-
-        let basePath = "players/\(player.sid)"
-        let playerImagePath = "\(basePath)/player_image"
-
-        try await firebaseManager.authenticate().get()
-        let imageURL = try await firebaseManager
-            .uploadFile(file: payload.playerImage, to: playerImagePath)
-            .get()
-
-        player.image = imageURL
-        try await player.save(on: req.db)
-        return player
+        return try await PlayerImageService.replace(payload, player: player, req: req)
     }
 }
 

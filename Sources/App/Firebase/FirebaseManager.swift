@@ -71,6 +71,48 @@ final class FirebaseManager {
         }
     }
 
+    /// Only read player portraits from our configured Firebase bucket.
+    func downloadPlayerImage(from raw: String) async throws -> File {
+        guard let url = URLComponents(string: raw), url.scheme == "https",
+              url.host == "firebasestorage.googleapis.com", url.user == nil, url.password == nil, url.port == nil,
+              url.percentEncodedPath.hasPrefix("/v0/b/\(projectId).appspot.com/o/"),
+              let object = url.percentEncodedPath.components(separatedBy: "/o/").last?.removingPercentEncoding,
+              object.hasPrefix("players/"), url.queryItems?.contains(where: { $0.name == "alt" && $0.value == "media" }) == true else {
+            throw Abort(.badRequest, reason: "Bitte das vorhandene Spielerfoto erneut auswählen.")
+        }
+        let response = try await client.get(URI(string: raw)).get()
+        guard response.status == .ok, let bytes = response.body, bytes.readableBytes <= 10 * 1024 * 1024 else {
+            throw Abort(.badGateway, reason: "Das vorhandene Spielerfoto konnte nicht geladen werden.")
+        }
+        let isPNG = bytes.readableBytesView.prefix(8).elementsEqual([137,80,78,71,13,10,26,10])
+        let file = File(data: bytes, filename: isPNG ? "player.png" : "player.jpeg")
+        try UploadValidation.validate(file, allowed: [.jpeg, .png])
+        return file
+    }
+
+    /// Identify only player-owned, immutable portrait objects. Legacy SID-based objects
+    /// can be reused by older clients and must remain available until separately migrated.
+    func versionedPlayerImagePath(from raw: String, playerID: UUID) -> String? {
+        guard let url = URLComponents(string: raw), url.scheme == "https",
+              url.host == "firebasestorage.googleapis.com", url.user == nil, url.password == nil, url.port == nil,
+              url.percentEncodedPath.hasPrefix("/v0/b/\(projectId).appspot.com/o/"),
+              let object = url.percentEncodedPath.components(separatedBy: "/o/").last?.removingPercentEncoding else { return nil }
+        let parts = object.split(separator: "/")
+        guard parts.count == 4, parts[0] == "players", UUID(uuidString: String(parts[1])) == playerID,
+              parts[2] == "image", UUID(uuidString: String(parts[3]).components(separatedBy: ".").first ?? "") != nil else { return nil }
+        return url.percentEncodedPath
+    }
+
+    func deleteVersionedPlayerImage(path: String) async throws {
+        try await authenticate().get()
+        guard let idToken else { throw Abort(.unauthorized) }
+        let response = try await client.delete(URI(string: "https://firebasestorage.googleapis.com\(path)"),
+                                               headers: ["Authorization": "Bearer \(idToken)"]).get()
+        guard response.status == .ok || response.status == .noContent || response.status == .notFound else {
+            throw Abort(.badGateway)
+        }
+    }
+
     // Uploads a File to Firebase Storage and returns a public download URL
     func uploadFile(file: File, to path: String) -> EventLoopFuture<String> {
         guard let idToken = idToken else {

@@ -1,0 +1,4 @@
+MediaPipe Selfie Segmenter (square, float16 v1)
+Copyright The MediaPipe Authors, Google LLC.
+Apache License, Version 2.0 (LICENSE.txt).
+Model: https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_segmenter/float16/1/selfie_segmenter.tflite

@@ -1,0 +1,5 @@
+tflite-runtime==2.14.0; python_version < "3.11" and sys_platform == "linux"
+ai-edge-litert==2.5.0; python_version >= "3.11"
+numpy==1.26.4; python_version < "3.11"
+numpy==2.2.6; python_version >= "3.11"
+Pillow==11.3.0

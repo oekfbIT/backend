@@ -25,6 +25,11 @@ extension AppController {
         let ownedPlayer = player.grouped(":playerID")
             .grouped(PlayerParameterAccessMiddleware(parameter: "playerID"))
         ownedPlayer.get(use: getPlayerByID)
+        ownedPlayer.on(.POST, "image", body: .collect(maxSize: "11mb"), use: savePlayerPortrait)
+        ownedPlayer.get("image", "source", use: getPlayerPortraitSource)
+        ownedPlayer.on(.POST, "image", "remove-background", body: .collect(maxSize: "11mb"), use: removePlayerBackground)
+        ownedPlayer.on(.POST, "image", "preview", body: .collect(maxSize: "11mb"), use: previewPlayerPortrait)
+        root.on(.POST, "team", ":teamID", "player-image", "preview", body: .collect(maxSize: "11mb"), use: previewNewPlayerPortrait)
         ownedPlayer.on(.PUT, "email", body: .collect(maxSize: "11mb"), use: updatePlayerEmailAddress)
         player.get("sid", ":sid", use: getPlayerBySID)
 
@@ -40,6 +45,33 @@ extension AppController {
             body: .collect(maxSize: "20mb"),
             use: registerTeamPlayer
         )
+    }
+
+    func getPlayerPortraitSource(req: Request) async throws -> Response {
+        let player = try await ApplicationAccess.requirePlayer(req.parameters.require("playerID", as: UUID.self), req: req)
+        return try await PlayerImageService.source(for: player, req: req)
+    }
+
+    func previewPlayerPortrait(req: Request) async throws -> Response {
+        let player = try await ApplicationAccess.requirePlayer(req.parameters.require("playerID", as: UUID.self), req: req)
+        return try await PlayerImageService.preview(req.content.decode(SavePlayerPortraitRequest.self), player: player, req: req)
+    }
+
+    func previewNewPlayerPortrait(req: Request) async throws -> Response {
+        _ = try await ApplicationAccess.requireTeam(req.parameters.require("teamID", as: UUID.self), req: req)
+        return try await PlayerImageService.preview(req.content.decode(SavePlayerPortraitRequest.self), req: req)
+    }
+
+    func removePlayerBackground(req: Request) async throws -> Player.Public {
+        let player = try await ApplicationAccess.requirePlayer(req.parameters.require("playerID", as: UUID.self), req: req)
+        return try await PlayerImageService.removeBackgroundAndReplace(player: player, req: req).asPublic()
+    }
+
+    func savePlayerPortrait(req: Request) async throws -> Player.Public {
+        let player = try await ApplicationAccess.requirePlayer(req.parameters.require("playerID", as: UUID.self), req: req)
+        let input = try req.content.decode(SavePlayerPortraitRequest.self)
+        let saved = try await PlayerImageService.replace(input, player: player, req: req)
+        return saved.asPublic()
     }
 
     // GET /app/player/:playerID
@@ -154,13 +186,7 @@ extension AppController {
         let player = try await ApplicationAccess.requirePlayer(playerID, req: req)
 
         if let image = payload.image {
-            try UploadValidation.validate(image, allowed: [.jpeg, .png])
-            let firebaseManager = req.application.firebaseManager
-            try await firebaseManager.authenticate().get()
-            player.image = try await firebaseManager.uploadFile(
-                file: image,
-                to: "players/\(playerID.uuidString)/image/\(UUID().uuidString)"
-            ).get()
+            player.image = try await PlayerImageService.upload(image, playerID: playerID, req: req)
         }
 
         if let newEmail = payload.email {
