@@ -36,7 +36,15 @@ extension AdminController {
         let limit = min(max(requestedLimit, 1), 10)
         let pattern = NSRegularExpression.escapedPattern(for: query)
 
-        async let playersFuture = Player.query(on: req.db).mongoRegex("name", pattern).limit(limit).all()
+        async let playersFuture = Player.query(on: req.db)
+            .group(.or) { group in
+                group.mongoRegex("name", pattern)
+                group.mongoRegex("sid", pattern)
+                if let id = UUID(uuidString: query) {
+                    group.filter(\.$id == id)
+                }
+            }
+            .limit(limit).all()
         async let refereesFuture = Referee.query(on: req.db).mongoRegex("name", pattern).limit(limit).all()
         async let teamsFuture = Team.query(on: req.db).mongoRegex("teamName", pattern).limit(limit).all()
         async let leaguesFuture = League.query(on: req.db).mongoRegex("name", pattern).limit(limit).all()

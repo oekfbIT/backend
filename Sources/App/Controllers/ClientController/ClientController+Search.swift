@@ -65,7 +65,13 @@ extension ClientController {
             .with(\.$team) { team in
                 team.with(\.$league)
             }
-            .mongoRegex("name", pattern)
+            .group(.or) { group in
+                group.mongoRegex("name", pattern)
+                group.mongoRegex("sid", pattern)
+                if let id = UUID(uuidString: query) {
+                    group.filter(\.$id == id)
+                }
+            }
             .sort(\.$name, .ascending)
             .limit(50)
             .all()
@@ -77,7 +83,7 @@ extension ClientController {
         )
 
         // A team-name hit also contributes every player on that team. Merge
-        // those with direct player-name hits and de-duplicate by player ID.
+        // those with direct player name or ID hits and de-duplicate by player ID.
         var playerMatches: [UUID: (player: Player, team: Team?)] = [:]
 
         for team in teamModels {
