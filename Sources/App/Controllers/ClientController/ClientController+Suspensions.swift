@@ -22,7 +22,10 @@ extension ClientController {
         if let leagueID = team.$league.id {
             league = try await leagues.filter(\.$id == leagueID).first()
         } else if let code = team.leagueCode {
-            league = try await leagues.filter(\.$code == code).first()
+            league = try await leagues.group(.or) { query in
+                query.filter(\.$code == code)
+                query.filter(\.$name == code)
+            }.first()
         } else {
             league = nil
         }
