@@ -73,7 +73,14 @@ final class PeopleEventController: RouteCollection {
             .unwrap(or: Abort(.notFound))
     }
 
-    func updateEventByID(req: Request) throws -> EventLoopFuture<PeopleEvent> {
+    func updateEventByID(req: Request) async throws -> PeopleEvent {
+        let id = try req.parameters.require("id", as: UUID.self)
+        return try await withRegistrationLock(eventID: id, req: req) {
+            try await self.updateEventUnlocked(req: req).get()
+        }
+    }
+
+    private func updateEventUnlocked(req: Request) throws -> EventLoopFuture<PeopleEvent> {
         guard let id = req.parameters.get("id", as: PeopleEvent.IDValue.self) else {
             throw Abort(.badRequest)
         }
@@ -94,12 +101,20 @@ final class PeopleEventController: RouteCollection {
                 if let value = dto.isRegistrationOpen { existing.isRegistrationOpen = value }
                 if let value = dto.registrationDeadline { existing.registrationDeadline = value }
                 if let value = dto.tag { existing.tag = value }
+                if let value = dto.publicRegistrationEnabled { existing.publicRegistrationEnabled = value }
 
                 return existing.update(on: req.db).map { existing }
             }
     }
 
-    func deleteEventByID(req: Request) throws -> EventLoopFuture<HTTPStatus> {
+    func deleteEventByID(req: Request) async throws -> HTTPStatus {
+        let id = try req.parameters.require("id", as: UUID.self)
+        return try await withRegistrationLock(eventID: id, req: req) {
+            try await self.deleteEventUnlocked(req: req).get()
+        }
+    }
+
+    private func deleteEventUnlocked(req: Request) throws -> EventLoopFuture<HTTPStatus> {
         guard let id = req.parameters.get("id", as: PeopleEvent.IDValue.self) else {
             throw Abort(.badRequest)
         }
@@ -113,47 +128,12 @@ final class PeopleEventController: RouteCollection {
 
     // MARK: - Guests
 
-    func addGuestToEvent(req: Request) throws -> EventLoopFuture<PeopleEventGuestResponseDTO> {
-        guard let eventID = req.parameters.get("id", as: PeopleEvent.IDValue.self) else {
-            throw Abort(.badRequest)
-        }
-
+    func addGuestToEvent(req: Request) async throws -> PeopleEventGuestResponseDTO {
+        let eventID = try req.parameters.require("id", as: UUID.self)
         let dto = try req.content.decode(PeopleEventGuestCreateDTO.self)
-
-        guard !dto.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            throw Abort(.badRequest, reason: "Name is required.")
+        return try await withRegistrationLock(eventID: eventID, req: req) {
+            try await self.addGuest(eventID: eventID, dto: dto, req: req)
         }
-
-        let requestedPeople = dto.numberOfPeople ?? 1
-
-        guard requestedPeople > 0 else {
-            throw Abort(.badRequest, reason: "Number of people must be at least 1.")
-        }
-
-        return PeopleEvent.find(eventID, on: req.db)
-            .unwrap(or: Abort(.notFound))
-            .flatMap { event in
-                do {
-                    try self.validateRegistrationIsPossible(event: event)
-                } catch {
-                    return req.eventLoop.makeFailedFuture(error)
-                }
-
-                return self.currentReservedPeople(for: eventID, req: req)
-                    .flatMap { currentReservedPeople in
-                        if let maxCapacity = event.maxCapacity,
-                           currentReservedPeople + requestedPeople > maxCapacity {
-                            return req.eventLoop.makeFailedFuture(
-                                Abort(.badRequest, reason: "Event capacity exceeded.")
-                            )
-                        }
-
-                        let guest = dto.toModel(eventID: eventID)
-
-                        return guest.save(on: req.db)
-                            .map { PeopleEventGuestResponseDTO(from: guest) }
-                    }
-            }
     }
 
     func getGuestsForEvent(req: Request) throws -> EventLoopFuture<[PeopleEventGuestResponseDTO]> {
@@ -184,7 +164,14 @@ final class PeopleEventController: RouteCollection {
             .map { PeopleEventGuestResponseDTO(from: $0) }
     }
 
-    func updateGuestByID(req: Request) throws -> EventLoopFuture<PeopleEventGuestResponseDTO> {
+    func updateGuestByID(req: Request) async throws -> PeopleEventGuestResponseDTO {
+        let id = try req.parameters.require("id", as: UUID.self)
+        return try await withRegistrationLock(eventID: id, req: req) {
+            try await self.updateGuestUnlocked(req: req).get()
+        }
+    }
+
+    private func updateGuestUnlocked(req: Request) throws -> EventLoopFuture<PeopleEventGuestResponseDTO> {
         guard let eventID = req.parameters.get("id", as: PeopleEvent.IDValue.self),
               let guestID = req.parameters.get("guestID", as: PeopleEventGuest.IDValue.self) else {
             throw Abort(.badRequest)
@@ -202,8 +189,8 @@ final class PeopleEventController: RouteCollection {
             .first()
             .unwrap(or: Abort(.notFound))
             .flatMap { existing in
-                let oldPeopleCount = existing.numberOfPeople ?? 1
-                let newPeopleCount = dto.numberOfPeople ?? oldPeopleCount
+                let oldPeopleCount = existing.status == "cancelled" ? 0 : (existing.numberOfPeople ?? 1)
+                let newPeopleCount = dto.numberOfPeople ?? existing.numberOfPeople ?? 1
                 let newStatus = dto.status ?? existing.status
                 let shouldCountReservation = newStatus != "cancelled"
 
@@ -243,7 +230,14 @@ final class PeopleEventController: RouteCollection {
             }
     }
 
-    func deleteGuestFromEvent(req: Request) throws -> EventLoopFuture<HTTPStatus> {
+    func deleteGuestFromEvent(req: Request) async throws -> HTTPStatus {
+        let id = try req.parameters.require("id", as: UUID.self)
+        return try await withRegistrationLock(eventID: id, req: req) {
+            try await self.deleteGuestUnlocked(req: req).get()
+        }
+    }
+
+    private func deleteGuestUnlocked(req: Request) throws -> EventLoopFuture<HTTPStatus> {
         guard let eventID = req.parameters.get("id", as: PeopleEvent.IDValue.self),
               let guestID = req.parameters.get("guestID", as: PeopleEventGuest.IDValue.self) else {
             throw Abort(.badRequest)
@@ -326,35 +320,27 @@ final class PeopleEventController: RouteCollection {
 
     // MARK: - Open / Close Registration
 
-    func openRegistration(req: Request) throws -> EventLoopFuture<PeopleEvent> {
-        guard let eventID = req.parameters.get("id", as: PeopleEvent.IDValue.self) else {
-            throw Abort(.badRequest)
-        }
-
-        return PeopleEvent.find(eventID, on: req.db)
-            .unwrap(or: Abort(.notFound))
-            .flatMap { event in
-                event.isRegistrationOpen = true
-                return event.update(on: req.db).map { event }
-            }
+    func openRegistration(req: Request) async throws -> PeopleEvent {
+        try await setRegistrationOpen(true, req: req)
     }
 
-    func closeRegistration(req: Request) throws -> EventLoopFuture<PeopleEvent> {
-        guard let eventID = req.parameters.get("id", as: PeopleEvent.IDValue.self) else {
-            throw Abort(.badRequest)
-        }
+    func closeRegistration(req: Request) async throws -> PeopleEvent {
+        try await setRegistrationOpen(false, req: req)
+    }
 
-        return PeopleEvent.find(eventID, on: req.db)
-            .unwrap(or: Abort(.notFound))
-            .flatMap { event in
-                event.isRegistrationOpen = false
-                return event.update(on: req.db).map { event }
-            }
+    private func setRegistrationOpen(_ open: Bool, req: Request) async throws -> PeopleEvent {
+        let id = try req.parameters.require("id", as: UUID.self)
+        return try await withRegistrationLock(eventID: id, req: req) {
+            guard let event = try await PeopleEvent.find(id, on: req.db) else { throw Abort(.notFound) }
+            event.isRegistrationOpen = open
+            try await event.update(on: req.db)
+            return event
+        }
     }
 
     // MARK: - Helpers
 
-    private func validateRegistrationIsPossible(event: PeopleEvent) throws {
+    func validateRegistrationIsPossible(event: PeopleEvent) throws {
         if event.isRegistrationOpen == false {
             throw Abort(.badRequest, reason: "Registration is closed for this event.")
         }
@@ -365,7 +351,7 @@ final class PeopleEventController: RouteCollection {
         }
     }
 
-    private func currentReservedPeople(
+    func currentReservedPeople(
         for eventID: PeopleEvent.IDValue,
         req: Request
     ) -> EventLoopFuture<Int> {

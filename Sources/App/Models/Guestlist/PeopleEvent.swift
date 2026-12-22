@@ -28,6 +28,7 @@ final class PeopleEvent: Model, Content, Codable {
     @OptionalField(key: FieldKeys.maxCapacity) var maxCapacity: Int?
     @OptionalField(key: FieldKeys.isRegistrationOpen) var isRegistrationOpen: Bool?
     @OptionalField(key: FieldKeys.registrationDeadline) var registrationDeadline: Date?
+    @OptionalField(key: "public_registration_enabled") var publicRegistrationEnabled: Bool?
 
     @OptionalField(key: FieldKeys.tag) var tag: String?
 
@@ -65,7 +66,8 @@ final class PeopleEvent: Model, Content, Codable {
         maxCapacity: Int? = nil,
         isRegistrationOpen: Bool? = true,
         registrationDeadline: Date? = nil,
-        tag: String? = nil
+        tag: String? = nil,
+        publicRegistrationEnabled: Bool? = nil
     ) {
         self.id = id
         self.title = title
@@ -79,6 +81,7 @@ final class PeopleEvent: Model, Content, Codable {
         self.isRegistrationOpen = isRegistrationOpen
         self.registrationDeadline = registrationDeadline
         self.tag = tag
+        self.publicRegistrationEnabled = publicRegistrationEnabled
         self.created = Date.viennaNow
     }
 }
@@ -99,6 +102,7 @@ extension PeopleEvent: Mergeable {
         merged.isRegistrationOpen = other.isRegistrationOpen ?? self.isRegistrationOpen
         merged.registrationDeadline = other.registrationDeadline ?? self.registrationDeadline
         merged.tag = other.tag ?? self.tag
+        merged.publicRegistrationEnabled = other.publicRegistrationEnabled ?? self.publicRegistrationEnabled
         merged.created = other.created ?? self.created
         return merged
     }

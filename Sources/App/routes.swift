@@ -78,6 +78,7 @@ func routes(_ app: Application) throws {
     }
 
     try publicRoutes.forEach { try app.register(collection: $0) }
+    PeopleEventController(path: "people-events").setupPublicRoutes(on: app)
     try authenticatedRoutes.forEach { try $0.boot(routes: protected) }
     try adminOnlyRoutes.forEach { try $0.boot(routes: adminOnly) }
 }

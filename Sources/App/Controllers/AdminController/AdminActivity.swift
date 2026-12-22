@@ -112,6 +112,13 @@ enum AdminActivity {
         if inbox && discipline {
             stages.append(["$unionWith": ["coll": Strafsenat.schema, "pipeline": repliesPipeline] as Document])
         }
+        if let kind = req.query[String.self, at: "kind"] {
+            guard ["inbox", "discipline", "expiry"].contains(kind) else { throw Abort(.badRequest) }
+            stages.append(["$match": ["kind": kind] as Document])
+        }
+        if let actionable = req.query[Bool.self, at: "actionable"] {
+            stages.append(["$match": ["actionable": actionable] as Document])
+        }
         let items: [Document] = [
             ["$sort": ["occurredAt": -1, "id": -1] as Document],
             ["$skip": (page - 1) * per],
