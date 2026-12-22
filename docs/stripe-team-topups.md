@@ -31,6 +31,8 @@ The local `.env` contains blank slots for these values; `.env.example` is the sh
 
 In DigitalOcean App Platform, open **Apps → your app → Settings → backend component → Environment Variables → Edit**. Set `STRIPE_MODE` and the credentials as **runtime environment variables** on the backend service; mark secret API keys and webhook secrets as encrypted secrets. Redeploy/restart after changes. Swift release/debug compilation does not choose the Stripe environment, and secrets should not be embedded in build arguments or the client app. [DigitalOcean environment settings](https://docs.digitalocean.com/products/app-platform/how-to/use-environment-variables/).
 
+When testing against a shared team database, set `STRIPE_SANDBOX_TEAM_IDS` to a comma-separated list of authorized test team UUIDs. An explicitly empty list denies all sandbox top-ups. The app can call `GET /payments/config?team_id=<team UUID>` to check the selected team's availability. In production mode, the sandbox allowlist is ignored and the global payment switch controls top-up availability.
+
 For simultaneous test and production app builds, deploy separate sandbox and production backends with separate databases. Set the app build's API base URL to the corresponding backend and initialize its Stripe SDK from `/payments/config`. Checkout uses that backend's selected account automatically. A client request cannot change the backend mode. If you switch a single deployment's mode, pending payments from the previous mode will not be reconciled while that mode is inactive; keep the original backend running until its pending payments finish.
 
 ### Where to find both sets of credentials

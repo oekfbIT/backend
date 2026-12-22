@@ -55,17 +55,33 @@ struct TeamPaymentController: RouteCollection {
         }
     }
     func config(req: Request) async throws -> ConfigurationResponse {
-        guard try await Self.paymentsEnabled(on: req) else {
+        let globalEnabled = try await Self.paymentsEnabled(on: req)
+        let selectedTeamID = req.query[UUID.self, at: "team_id"]
+        if let selectedTeamID { _ = try await Self.team(selectedTeamID, on: req) }
+        guard globalEnabled else {
             return ConfigurationResponse(publishableKey: "", currency: "eur",
                 minimumAmountMinor: 1000, maximumAmountMinor: 0, livemode: false, stripeMode: "disabled",
                 checkoutEnabled: false, paymentsEnabled: false,
                 creditPolicy: .stripeNet, estimatedFeeBasisPoints: 150, estimatedFeeFixedMinor: 25)
         }
         let config = try TeamStripeConfiguration()
-        return ConfigurationResponse(publishableKey: config.publishableKey, currency: "eur",
+        let allowed: Bool
+        if let selectedTeamID {
+            allowed = config.permitsTopUp(teamID: selectedTeamID)
+        } else if let ids = config.sandboxTeamIDs {
+            let user = try req.auth.require(User.self)
+            if ids.isEmpty { allowed = false }
+            else if user.type == .admin { allowed = true }
+            else if user.type == .team {
+                allowed = try await Team.query(on: req.db)
+                    .filter(\.$user.$id == user.requireID())
+                    .filter(\.$id ~~ Array(ids)).count() > 0
+            } else { allowed = false }
+        } else { allowed = true }
+        return ConfigurationResponse(publishableKey: allowed ? config.publishableKey : "", currency: "eur",
             minimumAmountMinor: 1000, maximumAmountMinor: config.maximumMinor, livemode: config.livemode, stripeMode: config.mode,
-            checkoutEnabled: (try? config.checkoutReturnURLs(topUpID: "configuration")) != nil,
-            paymentsEnabled: true,
+            checkoutEnabled: allowed && (try? config.checkoutReturnURLs(topUpID: "configuration")) != nil,
+            paymentsEnabled: allowed,
             creditPolicy: .stripeNet, estimatedFeeBasisPoints: 150, estimatedFeeFixedMinor: 25)
     }
     // The redirect is informational only. No payment or personal data is exposed here.

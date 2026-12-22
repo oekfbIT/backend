@@ -19,6 +19,9 @@ struct TeamTopUpManager {
 
     func create(team: Team, user: User, input: TeamTopUpInput, flow: TeamTopUpPaymentFlow = .sdk) async throws -> TeamTopUpResponse {
         let configuration = try self.configuration
+        guard configuration.permitsTopUp(teamID: try team.requireID()) else {
+            throw Abort(.forbidden, reason: "Stripe sandbox payments are restricted to designated test teams.")
+        }
         try input.validate(maximum: configuration.maximumMinor)
         let owner = try await team.$user.get(on: application.db)
         guard let recipient = owner?.email, !recipient.isEmpty else {
@@ -33,7 +36,7 @@ struct TeamTopUpManager {
             proposed.checkoutSuccessURL = urls.success; proposed.checkoutCancelURL = urls.cancel
         }
         let existing = try await store.insertOrGet(proposed)
-        guard existing.amountMinor == input.amountMinor, existing.flow == flow, existing.effectiveCreditPolicy == proposed.effectiveCreditPolicy else {
+        guard existing.livemode == configuration.livemode, existing.amountMinor == input.amountMinor, existing.flow == flow, existing.effectiveCreditPolicy == proposed.effectiveCreditPolicy else {
             throw Abort(.conflict, reason: "This idempotency key was already used for a different amount, payment flow or credit policy.")
         }
         // Return a usable PaymentIntent or Checkout URL. Lost responses recover with the same key.
