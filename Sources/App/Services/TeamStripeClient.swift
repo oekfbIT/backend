@@ -11,6 +11,7 @@ struct TeamStripeConfiguration {
     let sandboxTeamIDs: Set<UUID>?
     let checkoutSuccessURL: String?
     let checkoutCancelURL: String?
+    let cardReturnURL: String
     var livemode: Bool { secretKey.hasPrefix("sk_live_") }
 
     init(environment: (String) -> String? = Environment.get) throws {
@@ -41,6 +42,7 @@ struct TeamStripeConfiguration {
         let returnBase = configuredReturn("STRIPE_CHECKOUT_BASE_URL") ?? "https://api.oekfb.eu"
         checkoutSuccessURL = configuredReturn("STRIPE_CHECKOUT_SUCCESS_URL") ?? "\(returnBase)/payments/checkout/return"
         checkoutCancelURL = configuredReturn("STRIPE_CHECKOUT_CANCEL_URL") ?? "\(returnBase)/payments/checkout/return"
+        cardReturnURL = configuredReturn("STRIPE_CARD_RETURN_URL") ?? "https://pitch-pulse-pro-little.base44.app/mannschaft/finanzen/zahlungsmethoden"
         guard ((mode == "sandbox" && secretKey.hasPrefix("sk_test_") && publishableKey.hasPrefix("pk_test_")) ||
                (mode == "production" && secretKey.hasPrefix("sk_live_") && publishableKey.hasPrefix("pk_live_"))),
               webhookSecret.hasPrefix("whsec_"), (50...99_999_999).contains(maximumMinor) else {
@@ -152,6 +154,7 @@ struct TeamStripeCheckoutSession: Decodable {
     let currency: String?
     let livemode: Bool
     let client_reference_id: String?
+    let customer: String?
     let metadata: [String: String]
     let status: String
     let payment_status: String
@@ -165,6 +168,7 @@ struct TeamStripeCheckoutSession: Decodable {
               client_reference_id == topUp.id, metadata["kind"] == "oekfb_team_top_up",
               metadata["top_up_id"] == topUp.id, metadata["team_id"] == topUp.teamID.uuidString,
               topUp.checkoutSessionID == nil || topUp.checkoutSessionID == id,
+              topUp.checkoutCustomerID == nil || topUp.checkoutCustomerID == customer,
               payment_intent == nil || topUp.paymentIntentID == nil || topUp.paymentIntentID == payment_intent?.id,
               ["open", "complete", "expired"].contains(status),
               ["paid", "unpaid", "no_payment_required"].contains(payment_status) else {
@@ -209,10 +213,10 @@ struct TeamStripeClient {
         guard let success = topUp.checkoutSuccessURL, let cancel = topUp.checkoutCancelURL else {
             throw Abort(.serviceUnavailable, reason: "Checkout return URLs are missing from this top-up.")
         }
-        let fields = [
+        var fields = [
             ("mode", "payment"), ("payment_method_types[]", "card"),
             ("success_url", success), ("cancel_url", cancel),
-            ("client_reference_id", topUp.id), ("customer_email", topUp.recipient),
+            ("client_reference_id", topUp.id),
             ("line_items[0][price_data][currency]", "eur"),
             ("line_items[0][price_data][unit_amount]", String(topUp.amountMinor)),
             ("line_items[0][price_data][product_data][name]", "ÖKFB Guthaben Einzahlung – \(topUp.teamName)"),
@@ -225,6 +229,11 @@ struct TeamStripeClient {
             ("payment_intent_data[description]", "ÖKFB Guthaben Einzahlung – \(topUp.teamName)"),
             ("payment_intent_data[receipt_email]", topUp.recipient)
         ]
+        if let customer = topUp.checkoutCustomerID {
+            fields.append(("customer", customer))
+        } else {
+            fields.append(("customer_email", topUp.recipient))
+        }
         let response = try await client.post("https://api.stripe.com/v1/checkout/sessions") { req in
             headers(&req.headers)
             req.headers.replaceOrAdd(name: "Idempotency-Key", value: "oekfb-checkout-\(topUp.id)")
@@ -244,13 +253,13 @@ struct TeamStripeClient {
         return try decode(response)
     }
 
-    private func headers(_ headers: inout HTTPHeaders) {
+    func headers(_ headers: inout HTTPHeaders) {
         headers.bearerAuthorization = BearerAuthorization(token: configuration.secretKey)
         // Pin the payload contract rather than inheriting future Dashboard changes.
         headers.replaceOrAdd(name: "Stripe-Version", value: "2024-06-20")
     }
 
-    private func decode<T: Decodable>(_ response: ClientResponse) throws -> T {
+    func decode<T: Decodable>(_ response: ClientResponse) throws -> T {
         guard response.status == .ok, let body = response.body else {
             // Stripe/API/network failures remain recoverable; never log response bodies or client secrets.
             throw Abort(.badGateway, reason: "Stripe payment request could not be completed. Retry with the same idempotency key.")

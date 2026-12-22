@@ -19,6 +19,9 @@ struct TeamTopUpManager {
 
     func create(team: Team, user: User, input: TeamTopUpInput, flow: TeamTopUpPaymentFlow = .sdk) async throws -> TeamTopUpResponse {
         let configuration = try self.configuration
+        guard input.expectedLiveMode == nil || input.expectedLiveMode == configuration.livemode else {
+            throw Abort(.conflict, reason: "Stripe payment mode has changed. Reload the payment configuration.")
+        }
         guard configuration.permitsTopUp(teamID: try team.requireID()) else {
             throw Abort(.forbidden, reason: "Stripe sandbox payments are restricted to designated test teams.")
         }
@@ -34,6 +37,11 @@ struct TeamTopUpManager {
             let urls = try configuration.checkoutReturnURLs(topUpID: proposed.id)
             // Snapshot request parameters so recovery uses the identical Stripe idempotency request.
             proposed.checkoutSuccessURL = urls.success; proposed.checkoutCancelURL = urls.cancel
+            // Only a signed-in team owner may reuse their saved cards. Admin deposits use a fresh Checkout.
+            if user.type == .team, team.$user.id == user.id {
+                let scope = TeamStripeCardScope(teamID: proposed.teamID, ownerID: proposed.userID, livemode: configuration.livemode)
+                proposed.checkoutCustomerID = try await TeamStripeCardStore(store: store).customerID(scope)
+            }
         }
         let existing = try await store.insertOrGet(proposed)
         guard existing.livemode == configuration.livemode, existing.amountMinor == input.amountMinor, existing.flow == flow, existing.effectiveCreditPolicy == proposed.effectiveCreditPolicy else {

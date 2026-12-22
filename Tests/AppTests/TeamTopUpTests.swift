@@ -100,7 +100,10 @@ final class TeamTopUpTests: XCTestCase {
         try app.register(collection: TeamPaymentController())
         for (method, path) in [(HTTPMethod.GET, "payments/config"), (.POST, "payments/teams/\(UUID())/top-ups"),
                                (.POST, "payments/teams/\(UUID())/top-ups/checkout"), (.GET, "payments/top-ups/example/confirmation"),
-                               (.GET, "payments/top-ups/example"), (.GET, "payments/teams/\(UUID())/invoices")] {
+                               (.GET, "payments/top-ups/example"), (.GET, "payments/teams/\(UUID())/invoices"),
+                               (.GET, "payments/teams/\(UUID())/payment-methods"),
+                               (.POST, "payments/teams/\(UUID())/payment-methods/setup"),
+                               (.DELETE, "payments/teams/\(UUID())/payment-methods/pm_example")] {
             try app.test(method, path) { XCTAssertEqual($0.status, .unauthorized) }
         }
         let user = User(id: UUID(), userID: "test", type: .team, firstName: "Test", lastName: "Owner", email: "test@example.com", passwordHash: "hash")
@@ -108,6 +111,40 @@ final class TeamTopUpTests: XCTestCase {
         XCTAssertNoThrow(try TeamPaymentController.authorize(team: team, user: user))
         team.$user.id = UUID()
         XCTAssertThrowsError(try TeamPaymentController.authorize(team: team, user: user))
+    }
+
+    func testSavedCardScopeAndCheckoutReuse() async throws {
+        let team = UUID(), owner = UUID()
+        let scope = TeamStripeCardScope(teamID: team, ownerID: owner, livemode: false)
+        XCTAssertNotEqual(scope.key, TeamStripeCardScope(teamID: team, ownerID: owner, livemode: true).key)
+        XCTAssertNotEqual(scope.key, TeamStripeCardScope(teamID: team, ownerID: UUID(), livemode: false).key)
+        XCTAssertNotEqual(scope.key, TeamStripeCardScope(teamID: UUID(), ownerID: owner, livemode: false).key)
+
+        let app = Application(.testing)
+        defer { app.shutdown() }
+        let mock = TopUpMockClient(eventLoop: app.eventLoopGroup.next(), response: Data(#"{"mode":"setup","customer":"cus_fixture","livemode":false,"url":"https://checkout.stripe.com/c/setup/example"}"#.utf8))
+        let stripe = TeamStripeClient(client: mock, configuration: try config())
+        let setupURL = try await stripe.setupCard(customerID: "cus_fixture", key: UUID())
+        XCTAssertTrue(setupURL.hasPrefix("https://checkout.stripe.com/"))
+        var buffer = try XCTUnwrap(mock.requests.last?.body)
+        let form = buffer.readString(length: buffer.readableBytes) ?? ""
+        XCTAssertTrue(form.contains("mode=setup"))
+        XCTAssertTrue(form.contains("customer=cus_fixture"))
+        XCTAssertFalse(form.contains("amount"))
+
+        var topUp = try checkoutRecord(teamID: team, userID: owner)
+        topUp.checkoutCustomerID = "cus_fixture"
+        var payload = try XCTUnwrap(JSONSerialization.jsonObject(with: checkoutData(topUp)) as? [String: Any])
+        payload["customer"] = "cus_fixture"
+        mock.setResponses(try JSONSerialization.data(withJSONObject: payload))
+        let session = try await stripe.createCheckout(topUp)
+        XCTAssertNoThrow(try session.validate(for: topUp))
+        buffer = try XCTUnwrap(mock.requests.last?.body)
+        let checkout = buffer.readString(length: buffer.readableBytes) ?? ""
+        XCTAssertTrue(checkout.contains("customer=cus_fixture"))
+        XCTAssertFalse(checkout.contains("customer_email="))
+        topUp.checkoutCustomerID = "cus_other"
+        XCTAssertThrowsError(try session.validate(for: topUp))
     }
 
     func testCheckoutConfigurationValidationAndLegacyRecordCompatibility() throws {

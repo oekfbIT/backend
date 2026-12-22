@@ -17,6 +17,9 @@ struct TeamPaymentController: RouteCollection {
         authed.get("top-ups", ":topUpID", use: status)
         authed.get("top-ups", ":topUpID", "confirmation", use: confirmation)
         authed.get("teams", ":teamID", "invoices", use: invoices)
+        authed.get("teams", ":teamID", "payment-methods", use: savedCards)
+        authed.post("teams", ":teamID", "payment-methods", "setup", use: setupCard)
+        authed.delete("teams", ":teamID", "payment-methods", ":methodID", use: removeCard)
     }
 
     static func authorize(team: Team, user: User) throws {
@@ -155,6 +158,52 @@ struct TeamPaymentController: RouteCollection {
         let team = try await Self.team(req.parameters.require("teamID", as: UUID.self), on: req)
         return try await TeamTopUpManager(application: req.application).create(team: team,
             user: req.auth.require(User.self), input: req.content.decode(TeamTopUpInput.self), flow: .checkout)
+    }
+
+    private func cardContext(_ req: Request) async throws -> (TeamStripeCardScope, TeamStripeClient, TeamStripeCardStore) {
+        let teamID = try req.parameters.require("teamID", as: UUID.self)
+        let team = try await Self.team(teamID, on: req)
+        let user = try req.auth.require(User.self)
+        guard user.type == .team, team.$user.id == user.id else { throw Abort(.forbidden) }
+        let configuration = try TeamStripeConfiguration()
+        guard configuration.permitsTopUp(teamID: teamID) else { throw Abort(.forbidden) }
+        let scope = TeamStripeCardScope(teamID: teamID, ownerID: try user.requireID(), livemode: configuration.livemode)
+        return (scope, TeamStripeClient(client: req.client, configuration: configuration),
+                TeamStripeCardStore(store: TeamTopUpStore(database: req.db)))
+    }
+
+    struct SavedCardResponse: Content {
+        let cards: [TeamSavedCard]
+        let livemode: Bool
+    }
+    struct CardSetupInput: Content {
+        let idempotencyKey: UUID
+        let livemode: Bool
+    }
+    struct CardSetupResponse: Content {
+        let checkoutUrl: String
+    }
+
+    func savedCards(req: Request) async throws -> SavedCardResponse {
+        let (scope, stripe, store) = try await cardContext(req)
+        guard let id = try await store.customerID(scope) else { return .init(cards: [], livemode: scope.livemode) }
+        return .init(cards: try await stripe.savedCards(customerID: id), livemode: scope.livemode)
+    }
+
+    func setupCard(req: Request) async throws -> CardSetupResponse {
+        try await Self.requirePaymentsEnabled(on: req)
+        let (scope, stripe, store) = try await cardContext(req)
+        let input = try req.content.decode(CardSetupInput.self)
+        guard input.livemode == scope.livemode else { throw Abort(.conflict, reason: "Stripe payment mode has changed.") }
+        let id = try await store.ensureCustomer(scope, stripe: stripe)
+        return .init(checkoutUrl: try await stripe.setupCard(customerID: id, key: input.idempotencyKey))
+    }
+
+    func removeCard(req: Request) async throws -> HTTPStatus {
+        let (scope, stripe, store) = try await cardContext(req)
+        guard let id = try await store.customerID(scope) else { throw Abort(.notFound) }
+        try await stripe.removeSavedCard(req.parameters.require("methodID"), customerID: id)
+        return .noContent
     }
     func confirmation(req: Request) async throws -> Response {
         let store = TeamTopUpStore(database: req.db)

@@ -8,6 +8,7 @@ struct TeamTopUpInput: Content {
     let amountMinor: Int
     let idempotencyKey: String
     var creditPolicy: TeamTopUpCreditPolicy? = nil
+    var expectedLiveMode: Bool? = nil
 
     func validate(maximum: Int) throws {
         let minimum = creditPolicy == .stripeNet ? 1000 : 50
@@ -57,6 +58,7 @@ struct TeamTopUp: Codable {
     var checkoutExpiresAt: Date?
     var checkoutSuccessURL: String?
     var checkoutCancelURL: String?
+    var checkoutCustomerID: String?
     var paymentFailed: Bool?
     var creditPolicy: TeamTopUpCreditPolicy?
     var feeMinor: Int?
@@ -103,7 +105,7 @@ struct TeamTopUp: Codable {
         case paymentIntentID, clientSecret, stripeStatus, chargeID, paidAt, creditedAt
         case balanceBefore, balanceAfter, emailSentAt, lastError, needsReview, nextAttemptAt, leaseUntil
         case paymentFlow, checkoutSessionID, checkoutURL, checkoutStatus, checkoutExpiresAt
-        case checkoutSuccessURL, checkoutCancelURL, paymentFailed
+        case checkoutSuccessURL, checkoutCancelURL, checkoutCustomerID, paymentFailed
         case creditPolicy, feeMinor, netAmountMinor, balanceTransactionID, paymentMethodDetails
     }
 
