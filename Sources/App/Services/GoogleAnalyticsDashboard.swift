@@ -154,7 +154,8 @@ extension GoogleAnalyticsService {
             .init(name: "sources", dimensions: ["sessionSource", "sessionMedium"], metrics: ["sessions", "totalUsers"]),
             .init(name: "devices", dimensions: ["deviceCategory"], metrics: ["sessions", "totalUsers"]),
             .init(name: "countries", dimensions: ["country"], metrics: ["sessions", "totalUsers"]),
-            .init(name: "events", dimensions: ["eventName"], metrics: ["eventCount", "totalUsers"])
+            .init(name: "events", dimensions: ["eventName"], metrics: ["eventCount", "totalUsers"]),
+            .init(name: "hosts", dimensions: ["hostName"], metrics: ["screenPageViews", "totalUsers"])
         ]
         var reports: [String: GA4Dashboard.Report] = [:]
         var totals: [String: String] = [:]
@@ -186,7 +187,7 @@ extension GoogleAnalyticsService {
               preset == "custom" || (from == nil && to == nil) else { throw Abort(.badRequest, reason: "Ungültige Zeitraumparameter.") }
         // Structural validation first; exact future-date validation follows in the property timezone.
         _ = try GA4DashboardRange.resolve(preset: preset, from: from, to: to, now: Date().addingTimeInterval(24 * 3600), zone: TimeZone(secondsFromGMT: 0)!)
-        let key = "\(configuration.key):dashboard:v1:\(preset):\(from ?? ""):\(to ?? "")"
+        let key = "\(configuration.key):dashboard:v2:\(preset):\(from ?? ""):\(to ?? "")"
         if let task = dashboardPending[key] { return try await task.value }
         guard dashboardPending.count < 3 else { throw Abort(.tooManyRequests, reason: "Analytics lädt bereits. Bitte kurz warten.") }
         let cacheKey = "\(configuration.key):dashboard:v1:\(preset)"

@@ -66,7 +66,8 @@ final class GoogleAnalyticsDashboardTests: XCTestCase {
         for preset in ["3h", "all"] {
             let range = try GA4DashboardRange.resolve(preset: preset, from: nil, to: nil, zone: zone)
             let payload = try await service.makeDashboard(client: app.client, range: range)
-            XCTAssertEqual(payload.reports.count, 9)
+            XCTAssertEqual(payload.reports.count, 10)
+            XCTAssertNotNil(payload.reports["hosts"])
             XCTAssertNotNil(payload.metrics["sessions"])
             let bson = try BSONEncoder().encode(GA4DashboardCache(_id: "test", savedAt: Date(), payload: payload))
             let decoded = try BSONDecoder().decode(GA4DashboardCache.self, from: bson)
