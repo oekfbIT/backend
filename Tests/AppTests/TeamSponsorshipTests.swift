@@ -16,6 +16,17 @@ final class TeamSponsorshipTests: XCTestCase {
         }
     }
 
+    func testSponsorshipWindowOutlastsLastScheduledFixture() throws {
+        let calendar = TransferCalendar.calendar
+        let start = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 8, day: 1)))
+        let lastFixture = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 12, day: 12)))
+        let season = Season(name: "2026/27", details: 0, primary: true, startDate: start, endDate: lastFixture)
+        let window = try XCTUnwrap(TeamSponsorship.sponsorshipWindow(for: season))
+        XCTAssertEqual(window.start, start)
+        XCTAssertEqual(window.end, calendar.date(from: DateComponents(year: 2027, month: 6, day: 1)))
+        XCTAssertGreaterThan(window.end, lastFixture)
+    }
+
     func testDefaultTariffAndValidation() throws {
         let tariff = TeamSponsorTariff()
         XCTAssertEqual(tariff.priceMinor, 10000)
@@ -88,6 +99,10 @@ final class TeamSponsorshipTests: XCTestCase {
         let visible = try await service.publicSlots(team)
         XCTAssertEqual(visible, [creative])
         season.endDate = Date().addingTimeInterval(-86400 * 2)
+        try await season.update(on: app.db)
+        let afterLastFixture = try await service.publicSlots(team)
+        XCTAssertEqual(afterLastFixture, [creative])
+        season.primary = false
         try await season.update(on: app.db)
         let expired = try await service.publicSlots(team)
         XCTAssertTrue(expired.isEmpty)

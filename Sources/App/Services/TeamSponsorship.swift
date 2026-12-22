@@ -115,10 +115,18 @@ struct TeamSponsorship {
         try await SeasonTransfers.primarySeason(for: team, on: db)
     }
 
+    /// The first scheduled match identifies the federation season. The last currently
+    /// scheduled fixture can be in December or move later as rounds are added; it is
+    /// not the end of the seasonal sponsorship entitlement.
+    static func sponsorshipWindow(for season: Season?) -> DateInterval? {
+        guard let firstMatch = season?.startDate else { return nil }
+        return DateInterval(start: TransferCalendar.calendar.startOfDay(for: firstMatch),
+                            end: TransferCalendar.season(containing: firstMatch).end)
+    }
+
     private func active(_ season: Season?, now: Date = Date()) -> Bool {
-        guard let start = season?.startDate, let end = season?.endDate else { return false }
-        let cal = TransferCalendar.calendar
-        return now >= cal.startOfDay(for: start) && now < (cal.date(byAdding: .day, value: 1, to: cal.startOfDay(for: end)) ?? end)
+        guard let window = Self.sponsorshipWindow(for: season) else { return false }
+        return now >= window.start && now < window.end
     }
 
     struct StoredSeasons: Codable { let teamSponsorSeasons: [TeamSponsorSeason]? }
@@ -148,8 +156,11 @@ struct TeamSponsorship {
         let history = try seasons(document)
         for season in history { for receipt in season.receipts { try await ensureInvoice(team, receipt) } }
         let season = try await currentSeason(team)
+        let window = Self.sponsorshipWindow(for: season)
+        // The API shows the last inclusive calendar day to match the purchase terms.
+        let endDay = window.flatMap { TransferCalendar.calendar.date(byAdding: .day, value: -1, to: $0.end) }
         return .init(tariff: try await tariff(), seasonID: season?.id, seasonName: season?.name,
-                     startsAt: season?.startDate, endsAt: season?.endDate, active: active(season),
+                     startsAt: window?.start, endsAt: endDay, active: active(season),
                      balance: try TeamBookingStore.balance(document), slots: history.first { $0.seasonID == season?.id }?.slots ?? [],
                      receipts: history.first { $0.seasonID == season?.id }?.receipts ?? [],
                      previous: history.filter { $0.seasonID != season?.id })
