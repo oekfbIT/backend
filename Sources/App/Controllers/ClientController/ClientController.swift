@@ -52,6 +52,8 @@ final class ClientController: RouteCollection {
         route.get("leaderboard", ":id", "yellowRedCard", "alltime", use: getYellowRedCardLeaderBoard)
 
         route.get("blocked", "league", ":code", use: blockedPlayers)
+        route.get("suspensions", "league", ":id", use: publicLeagueSuspensions)
+        route.get("suspensions", "team", ":id", use: publicTeamSuspensions)
         route.get("livescore",use: getLivescoreShort)
         route.get("team", ":id", "nextmatch", use: getTeamNextmatch)
 

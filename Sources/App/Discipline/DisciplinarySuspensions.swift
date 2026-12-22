@@ -86,6 +86,20 @@ struct DisciplinarySuspensions {
         try await player.update(on: db)
     }
 
+    func publicHistoryRecords(leagueID: UUID, playerIDs: [UUID], caseIDs: [UUID], includeFormerMembers: Bool) async throws -> [SuspensionRecord] {
+        var scopes: [Document] = [["playerId": ["$in": playerIDs.map(\.uuidString)] as Document]]
+        if includeFormerMembers {
+            scopes.append(["leagueId": leagueID.uuidString])
+            scopes.append(["caseId": ["$in": caseIDs.map(\.uuidString)] as Document])
+            // Old automatic records stored their source fixture in the record ID
+            // rather than a league/team ID. Project only those whose origin is
+            // in the requested public league.
+            scopes.append(["source": ["$in": ["yellowCard", "redCard", "yellowRedCard"]] as Document])
+        }
+        return try await collection(SuspensionRecord.collection)
+            .find(["cancelledAt": Null(), "$or": scopes], as: SuspensionRecord.self).allResults().get()
+    }
+
     func history(for playerId: UUID) async throws -> [SuspensionRecord] {
         let records = try await collection(SuspensionRecord.collection)
             .find(["playerId": playerId.uuidString], as: SuspensionRecord.self)
