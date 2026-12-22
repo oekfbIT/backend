@@ -327,7 +327,9 @@ final class ClientController: RouteCollection {
                                 status: match.status,
                                 bericht: match.bericht,
                                 firstHalfDate: match.firstHalfStartDate,
-                                secondHalfDate: match.secondHalfStartDate
+                                secondHalfDate: match.secondHalfStartDate,
+                                homeTeamId: match.$homeTeam.id,
+                                awayTeamId: match.$awayTeam.id
                                 
                             )
                         }

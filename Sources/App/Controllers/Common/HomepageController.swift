@@ -276,7 +276,9 @@ final class HomepageController: RouteCollection {
                         status: match.status,
                         bericht: match.bericht,
                         firstHalfDate: match.firstHalfStartDate,
-                        secondHalfDate: match.secondHalfStartDate
+                        secondHalfDate: match.secondHalfStartDate,
+                        homeTeamId: match.$homeTeam.id,
+                        awayTeamId: match.$awayTeam.id
                     )
                 }
             }
@@ -306,7 +308,9 @@ final class HomepageController: RouteCollection {
                         status: match.status,
                         bericht: match.bericht,
                         firstHalfDate: match.firstHalfStartDate,
-                        secondHalfDate: match.secondHalfStartDate
+                        secondHalfDate: match.secondHalfStartDate,
+                        homeTeamId: match.$homeTeam.id,
+                        awayTeamId: match.$awayTeam.id
                     )
                 }
             }
@@ -403,7 +407,9 @@ final class HomepageController: RouteCollection {
                                 status: match.status,
                                 bericht: match.bericht,
                                 firstHalfDate: match.firstHalfStartDate,
-                                secondHalfDate: match.secondHalfStartDate
+                                secondHalfDate: match.secondHalfStartDate,
+                                homeTeamId: match.$homeTeam.id,
+                                awayTeamId: match.$awayTeam.id
 
                             )
                         }
@@ -629,6 +635,8 @@ struct PublicMatch: Content, Codable {
     var bericht: String?
     var firstHalfDate: Date?
     var secondHalfDate: Date?
+    var homeTeamId: UUID? = nil
+    var awayTeamId: UUID? = nil
 }
 
 struct PublicTrainer: Content, Codable {

@@ -127,7 +127,7 @@ extension Stadium {
 
     private static var coordinateCache: [String: (Double, Double)] = [:]
 
-    func getWeatherForecast(on req: Request) async throws -> WeatherResponse {
+    func getWeatherForecast(on req: Request, at target: Date = Date()) async throws -> WeatherResponse {
         // 1️⃣ Determine coordinates
         let (latitude, longitude): (Double, Double)
         if let lat = self.lat, let lon = self.lon {
@@ -165,7 +165,7 @@ extension Stadium {
 
         // 2️⃣ Fetch hourly weather from Open-Meteo
         let urlString =
-        "https://api.open-meteo.com/v1/forecast?latitude=\(latitude)&longitude=\(longitude)&hourly=temperature_2m,precipitation,weathercode,windspeed_10m&timezone=auto"
+        "https://api.open-meteo.com/v1/forecast?latitude=\(latitude)&longitude=\(longitude)&hourly=temperature_2m,precipitation,weather_code,wind_speed_10m&timezone=GMT&timeformat=unixtime&forecast_days=16"
 
         let weatherResponse = try await req.client.get(URI(string: urlString))
         guard weatherResponse.status == .ok else {
@@ -176,11 +176,11 @@ extension Stadium {
         // 3️⃣ Decode JSON safely (literal underscore keys)
         struct RawWeather: Codable {
             struct Hourly: Codable {
-                let time: [String]
-                let temperature_2m: [Double]
-                let precipitation: [Double]
-                let weathercode: [Int]
-                let windspeed_10m: [Double]
+                let time: [Int]
+                let temperature_2m: [Double?]
+                let precipitation: [Double?]
+                let weather_code: [Int?]
+                let wind_speed_10m: [Double?]
             }
             let hourly: Hourly
         }
@@ -197,19 +197,21 @@ extension Stadium {
             throw Abort(.badRequest, reason: "Unexpected weather API format for \(name)")
         }
 
-        // 4️⃣ Find next forecast hour
+        // Select the actual requested forecast hour. Never use an unrelated final hour.
         let times = raw.hourly.time
-        guard let currentIndex = times.firstIndex(where: {
-            if let date = ISO8601DateFormatter().date(from: $0) {
-                return date >= Date()
-            }
-            return false
-        }) ?? times.indices.last else {
+        guard let currentIndex = Self.forecastIndex(times: times, at: target),
+              raw.hourly.temperature_2m.indices.contains(currentIndex),
+              raw.hourly.precipitation.indices.contains(currentIndex),
+              raw.hourly.weather_code.indices.contains(currentIndex),
+              raw.hourly.wind_speed_10m.indices.contains(currentIndex),
+              let temperature = raw.hourly.temperature_2m[currentIndex],
+              let precipitation = raw.hourly.precipitation[currentIndex],
+              let code = raw.hourly.weather_code[currentIndex],
+              let windSpeed = raw.hourly.wind_speed_10m[currentIndex] else {
             throw Abort(.notFound, reason: "No valid forecast data for \(name)")
         }
 
         // 5️⃣ Map weather code → readable description
-        let code = raw.hourly.weathercode[currentIndex]
         let condition: String
         switch code {
         case 0: condition = "Clear"
@@ -223,16 +225,25 @@ extension Stadium {
         }
 
         // ✅ Return structured response
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(identifier: "Europe/Vienna")
+        formatter.dateFormat = "yyyy-MM-dd'T'HH:mm"
         return WeatherResponse(
             stadiumName: name,
             address: address,
             bundesland: bundesland.rawValue,
-            temperature: raw.hourly.temperature_2m[currentIndex],
-            windSpeed: raw.hourly.windspeed_10m[currentIndex],
-            precipitation: raw.hourly.precipitation[currentIndex],
+            temperature: temperature,
+            windSpeed: windSpeed,
+            precipitation: precipitation,
             condition: condition,
-            time: times[currentIndex]
+            time: formatter.string(from: Date(timeIntervalSince1970: TimeInterval(times[currentIndex])))
         )
+    }
+
+    static func forecastIndex(times: [Int], at target: Date) -> Int? {
+        let hour = Int(floor(target.timeIntervalSince1970 / 3600)) * 3600
+        return times.firstIndex(of: hour)
     }
 }
 

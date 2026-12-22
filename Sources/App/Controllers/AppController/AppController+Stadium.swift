@@ -14,6 +14,7 @@ extension AppController {
 
     func setupPublicStadiumDetailRoute(on root: RoutesBuilder) {
         root.grouped("stadium").get(":id", use: getStadiumByID)
+        root.grouped("stadium").get(":id", "forecast", use: getStadiumForecast)
     }
     
     func setupStadiumRoutes(on root: RoutesBuilder) {
@@ -46,6 +47,33 @@ extension AppController {
 
         // 4️⃣ Combine both in a single response
         return AppStadiumWithForecast(stadium: stadium, forecast: forecast)
+    }
+
+    struct MatchStadiumForecast: Content {
+        let stadium: Stadium
+        let forecast: Stadium.WeatherResponse?
+        let currentForecast: Stadium.WeatherResponse?
+    }
+
+    func getStadiumForecast(req: Request) async throws -> MatchStadiumForecast {
+        let stadiumID = try req.parameters.require("id", as: UUID.self)
+        guard let stadium = try await Stadium.find(stadiumID, on: req.db) else { throw Abort(.notFound) }
+        let now = Date()
+        let requested: Date?
+        if let value = req.query[String.self, at: "at"] {
+            let formatter = ISO8601DateFormatter()
+            formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            guard let date = formatter.date(from: value) ?? ISO8601DateFormatter().date(from: value) else {
+                throw Abort(.badRequest, reason: "Invalid forecast timestamp.")
+            }
+            requested = date
+        } else { requested = nil }
+        let target = requested.flatMap { $0 >= now && $0.timeIntervalSince(now) < 16 * 86400 ? $0 : nil }
+        if let target, let forecast = try? await stadium.getWeatherForecast(on: req, at: target) {
+            return .init(stadium: stadium, forecast: forecast, currentForecast: nil)
+        }
+        let current = try? await stadium.getWeatherForecast(on: req, at: now)
+        return .init(stadium: stadium, forecast: nil, currentForecast: current)
     }
 
     // 3️⃣ GET /app/stadiums/bundesland/:bundesland
