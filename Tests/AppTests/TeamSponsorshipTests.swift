@@ -1,4 +1,5 @@
 import XCTest
+import XCTVapor
 import Vapor
 import MongoKitten
 import FluentMongoDriver
@@ -6,6 +7,15 @@ import Fluent
 @testable import App
 
 final class TeamSponsorshipTests: XCTestCase {
+    func testCompleteRouterRegistersSponsorRoutes() throws {
+        let app = Application(.testing)
+        defer { app.shutdown() }
+        try routes(app)
+        try app.test(.GET, "status") { response in
+            XCTAssertEqual(response.status, .ok)
+        }
+    }
+
     func testDefaultTariffAndValidation() throws {
         let tariff = TeamSponsorTariff()
         XCTAssertEqual(tariff.priceMinor, 10000)

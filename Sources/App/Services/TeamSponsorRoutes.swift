@@ -26,10 +26,10 @@ enum TeamSponsorRoutes {
         routes.grouped(PermissionMiddleware(.financesManage)).patch("fees", "team-sponsors") { req async throws -> TeamSponsorTariff in
             try await TeamSponsorship(db: req.db).updateTariff(req.content.decode(TeamSponsorTariff.self))
         }
-        routes.grouped(PermissionMiddleware(.teamsRead)).get("teams", ":teamID", "sponsors") { req async throws -> TeamSponsorView in
+        routes.grouped(PermissionMiddleware(.teamsRead)).get("teams", ":id", "sponsors") { req async throws -> TeamSponsorView in
             try await TeamSponsorship(db: req.db).view(team(req))
         }
-        let manage = routes.grouped(PermissionMiddleware(.teamsUpdate)).grouped("teams", ":teamID", "sponsors")
+        let manage = routes.grouped(PermissionMiddleware(.teamsUpdate)).grouped("teams", ":id", "sponsors")
         manage.post("grant") { req async throws -> TeamSponsorView in
             guard let admin = try req.auth.require(User.self).id else { throw Abort(.unauthorized) }
             return try await TeamSponsorship(db: req.db).purchase(team(req), input: req.content.decode(TeamSponsorPurchase.self), complimentaryBy: admin)
@@ -63,7 +63,7 @@ enum TeamSponsorRoutes {
     }
 
     static func team(_ req: Request) async throws -> Team {
-        guard let team = try await Team.find(req.parameters.require("teamID", as: UUID.self), on: req.db) else { throw Abort(.notFound) }
+        guard let team = try await Team.find(req.parameters.require("id", as: UUID.self), on: req.db) else { throw Abort(.notFound) }
         return team
     }
 
