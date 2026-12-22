@@ -2,7 +2,11 @@ import Foundation
 import Vapor
 import Fluent
 
-extension Score: Equatable {}
+extension Score: Equatable {
+    static func == (lhs: Score, rhs: Score) -> Bool {
+        lhs.home == rhs.home && lhs.away == rhs.away
+    }
+}
 
 /// Links Veo goals/cards to the referee's MatchEvents by match minute, and keeps clips in sync.
 ///
