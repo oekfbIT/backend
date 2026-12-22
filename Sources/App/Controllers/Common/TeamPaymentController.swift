@@ -12,8 +12,10 @@ struct TeamPaymentController: RouteCollection {
             ProtectedResponseMiddleware()
         )
         authed.get("config", use: config)
+        authed.get("pulse", "config", use: pulseConfig)
         authed.post("teams", ":teamID", "top-ups", use: create)
         authed.post("teams", ":teamID", "top-ups", "checkout", use: createCheckout)
+        authed.post("pulse", "teams", ":teamID", "top-ups", "checkout", use: createPulseCheckout)
         authed.get("top-ups", ":topUpID", use: status)
         authed.get("top-ups", ":topUpID", "confirmation", use: confirmation)
         authed.get("teams", ":teamID", "invoices", use: invoices)
@@ -48,17 +50,23 @@ struct TeamPaymentController: RouteCollection {
         let estimatedFeeBasisPoints: Int
         let estimatedFeeFixedMinor: Int
     }
-    static func paymentsEnabled(on req: Request) async throws -> Bool {
+    static func paymentsEnabled(on req: Request, pulse: Bool = false) async throws -> Bool {
         let settings = try await TransferSettings.query(on: req.db).first()
-        return settings?.paymentsEnabled ?? true
+        return pulse ? (settings?.pulsePaymentsEnabled ?? false) : (settings?.paymentsEnabled ?? true)
     }
-    static func requirePaymentsEnabled(on req: Request) async throws {
-        guard try await paymentsEnabled(on: req) else {
+    static func requirePaymentsEnabled(on req: Request, pulse: Bool = false) async throws {
+        guard try await paymentsEnabled(on: req, pulse: pulse) else {
             throw Abort(.forbidden, reason: "Stripe payments are currently disabled.")
         }
     }
     func config(req: Request) async throws -> ConfigurationResponse {
-        let globalEnabled = try await Self.paymentsEnabled(on: req)
+        try await configuration(req: req, pulse: false)
+    }
+    func pulseConfig(req: Request) async throws -> ConfigurationResponse {
+        try await configuration(req: req, pulse: true)
+    }
+    private func configuration(req: Request, pulse: Bool) async throws -> ConfigurationResponse {
+        let globalEnabled = try await Self.paymentsEnabled(on: req, pulse: pulse)
         let selectedTeamID = req.query[UUID.self, at: "team_id"]
         if let selectedTeamID { _ = try await Self.team(selectedTeamID, on: req) }
         guard globalEnabled else {
@@ -154,7 +162,13 @@ struct TeamPaymentController: RouteCollection {
         return TeamTopUpResponse(topUp, publishableKey: try TeamStripeConfiguration().publishableKey)
     }
     func createCheckout(req: Request) async throws -> TeamTopUpResponse {
-        try await Self.requirePaymentsEnabled(on: req)
+        try await checkout(req: req, pulse: false)
+    }
+    func createPulseCheckout(req: Request) async throws -> TeamTopUpResponse {
+        try await checkout(req: req, pulse: true)
+    }
+    private func checkout(req: Request, pulse: Bool) async throws -> TeamTopUpResponse {
+        try await Self.requirePaymentsEnabled(on: req, pulse: pulse)
         let team = try await Self.team(req.parameters.require("teamID", as: UUID.self), on: req)
         return try await TeamTopUpManager(application: req.application).create(team: team,
             user: req.auth.require(User.self), input: req.content.decode(TeamTopUpInput.self), flow: .checkout)
@@ -191,7 +205,7 @@ struct TeamPaymentController: RouteCollection {
     }
 
     func setupCard(req: Request) async throws -> CardSetupResponse {
-        try await Self.requirePaymentsEnabled(on: req)
+        try await Self.requirePaymentsEnabled(on: req, pulse: true)
         let (scope, stripe, store) = try await cardContext(req)
         let input = try req.content.decode(CardSetupInput.self)
         guard input.livemode == scope.livemode else { throw Abort(.conflict, reason: "Stripe payment mode has changed.") }

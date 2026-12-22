@@ -98,7 +98,7 @@ final class TeamTopUpTests: XCTestCase {
         let app = Application(.testing)
         defer { app.shutdown() }
         try app.register(collection: TeamPaymentController())
-        for (method, path) in [(HTTPMethod.GET, "payments/config"), (.POST, "payments/teams/\(UUID())/top-ups"),
+        for (method, path) in [(HTTPMethod.GET, "payments/config"), (.GET, "payments/pulse/config"), (.POST, "payments/pulse/teams/\(UUID())/top-ups/checkout"), (.POST, "payments/teams/\(UUID())/top-ups"),
                                (.POST, "payments/teams/\(UUID())/top-ups/checkout"), (.GET, "payments/top-ups/example/confirmation"),
                                (.GET, "payments/top-ups/example"), (.GET, "payments/teams/\(UUID())/invoices"),
                                (.GET, "payments/teams/\(UUID())/payment-methods"),

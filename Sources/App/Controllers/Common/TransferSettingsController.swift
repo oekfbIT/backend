@@ -72,6 +72,7 @@ final class TransferSettingsController: RouteCollection {
         let isPostponePossible: Bool?
         let showSponsors: Bool?
         let paymentsEnabled: Bool?
+        let pulsePaymentsEnabled: Bool?
         let fromDate: String?
         let to: String?
         let name: String?
@@ -92,6 +93,7 @@ final class TransferSettingsController: RouteCollection {
         if let value = update.isPostponePossible { settings.isPostponePossible = value }
         if let value = update.showSponsors { settings.showSponsors = value }
         if let value = update.paymentsEnabled { settings.paymentsEnabled = value }
+        if let value = update.pulsePaymentsEnabled { settings.pulsePaymentsEnabled = value }
         if let value = update.fromDate { settings.fromDate = value }
         if let value = update.to { settings.to = value }
         if let value = update.name { settings.name = value }

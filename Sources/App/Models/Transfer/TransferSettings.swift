@@ -13,6 +13,7 @@ final class TransferSettings: Model, Content, Codable {
     @OptionalField(key: FieldKeys.isPostponePossible) var isPostponePossible: Bool?
     @Field(key: FieldKeys.showSponsors) var showSponsors: Bool
     @OptionalField(key: FieldKeys.paymentsEnabled) var paymentsEnabled: Bool?
+    @OptionalField(key: "pulsePaymentsEnabled") var pulsePaymentsEnabled: Bool?
     @Field(key: FieldKeys.fromDate) var fromDate: String
     @OptionalField(key: FieldKeys.minAppVersion) var minAppVersion: String?
     @Field(key: FieldKeys.to) var to: String
@@ -75,6 +76,7 @@ extension TransferSettings: Mergeable {
         merged.isPostponePossible = other.isPostponePossible
         merged.showSponsors = other.showSponsors
         merged.paymentsEnabled = other.paymentsEnabled
+        merged.pulsePaymentsEnabled = other.pulsePaymentsEnabled ?? self.pulsePaymentsEnabled
         merged.fromDate = other.fromDate
         merged.to = other.to
         merged.created = other.created
