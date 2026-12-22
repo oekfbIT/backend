@@ -13,6 +13,8 @@ final class PeopleEventPublicRegistrationTests: XCTestCase {
         XCTAssertEqual(hidden.registrationState(reserved: 0), "open")
         hidden.maxCapacity = 2
         XCTAssertEqual(hidden.registrationState(reserved: 2), "full")
+        hidden.registrationDeadline = Date().addingTimeInterval(300)
+        XCTAssertEqual(hidden.registrationState(reserved: 0), "open")
         hidden.registrationDeadline = .distantPast
         XCTAssertEqual(hidden.registrationState(reserved: 0), "deadline")
         hidden.isRegistrationOpen = false

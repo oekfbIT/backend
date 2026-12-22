@@ -12,9 +12,9 @@ extension PeopleEvent {
         publicRegistrationEnabled ?? (id == Self.legacyGalaID)
     }
 
-    func registrationState(reserved: Int, now: Date = .viennaNow) -> String {
-        if isRegistrationOpen != true { return "closed" }
+    func registrationState(reserved: Int, now: Date = Date()) -> String {
         if let end = endDate ?? startDate, end <= now { return "ended" }
+        if isRegistrationOpen == false { return "closed" }
         if let deadline = registrationDeadline, deadline < now { return "deadline" }
         if let capacity = maxCapacity, reserved >= capacity { return "full" }
         return "open"

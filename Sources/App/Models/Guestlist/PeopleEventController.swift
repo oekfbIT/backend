@@ -346,7 +346,7 @@ final class PeopleEventController: RouteCollection {
         }
 
         if let registrationDeadline = event.registrationDeadline,
-           Date.viennaNow > registrationDeadline {
+           Date() > registrationDeadline {
             throw Abort(.badRequest, reason: "Registration deadline has passed.")
         }
     }
