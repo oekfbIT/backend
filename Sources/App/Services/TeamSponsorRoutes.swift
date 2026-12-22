@@ -8,7 +8,8 @@ enum TeamSponsorRoutes {
             try await TeamSponsorship(db: req.db).view(ownedTeam(req))
         }
         root.post("purchase") { req async throws -> TeamSponsorView in
-            try await TeamSponsorship(db: req.db).purchase(ownedTeam(req), input: req.content.decode(TeamSponsorPurchase.self))
+            try await TeamSponsorship(db: req.db).purchase(ownedTeam(req), input: req.content.decode(TeamSponsorPurchase.self),
+                purchaserUserID: req.auth.require(User.self).requireID())
         }
         root.on(.POST, ":slotID", "logo", body: .collect(maxSize: "6mb")) { req async throws -> LogoResponse in
             try await uploadLogo(req, team: ownedTeam(req))

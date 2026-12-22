@@ -48,6 +48,8 @@ struct TeamSponsorReceipt: Content {
     let tariffVersion: Int
     let previousBalance: Double
     let createdAt: Date
+    var purchaserUserID: UUID? = nil
+    var slotIDs: [UUID]? = nil
 }
 
 struct TeamSponsorSeason: Content {
@@ -65,6 +67,7 @@ struct TeamSponsorView: Content {
     let active: Bool
     let balance: Double
     let slots: [TeamSponsorSlot]
+    let receipts: [TeamSponsorReceipt]
     let previous: [TeamSponsorSeason]
 }
 
@@ -148,6 +151,7 @@ struct TeamSponsorship {
         return .init(tariff: try await tariff(), seasonID: season?.id, seasonName: season?.name,
                      startsAt: season?.startDate, endsAt: season?.endDate, active: active(season),
                      balance: try TeamBookingStore.balance(document), slots: history.first { $0.seasonID == season?.id }?.slots ?? [],
+                     receipts: history.first { $0.seasonID == season?.id }?.receipts ?? [],
                      previous: history.filter { $0.seasonID != season?.id })
     }
 
@@ -157,7 +161,7 @@ struct TeamSponsorship {
         return try seasons(await teamDocument(team)).first { $0.seasonID == id }?.slots.compactMap(\.creative) ?? []
     }
 
-    func purchase(_ team: Team, input: TeamSponsorPurchase, complimentaryBy admin: UUID? = nil) async throws -> TeamSponsorView {
+    func purchase(_ team: Team, input: TeamSponsorPurchase, purchaserUserID: UUID? = nil, complimentaryBy admin: UUID? = nil) async throws -> TeamSponsorView {
         guard (1...30).contains(input.count) else { throw Abort(.badRequest) }
         let tariff = try await tariff()
         let season = try await currentSeason(team)
@@ -173,12 +177,14 @@ struct TeamSponsorship {
             let balance = try TeamBookingStore.balance(stored)
             let total = admin == nil ? Double(tariff.priceMinor * input.count) / 100 : 0
             guard admin != nil || balance >= total else { throw Abort(.paymentRequired, reason: "Nicht genügend Guthaben.") }
-            for _ in 0..<input.count {
-                history[index].slots.append(.init(id: UUID(), complimentary: admin != nil, invoiceID: admin == nil ? invoiceID : nil, grantedBy: admin, creative: nil))
+            let slotIDs = (0..<input.count).map { _ in UUID() }
+            for id in slotIDs {
+                history[index].slots.append(.init(id: id, complimentary: admin != nil, invoiceID: admin == nil ? invoiceID : nil, grantedBy: admin, creative: nil))
             }
             if admin == nil {
                 history[index].receipts.append(.init(id: invoiceID, count: input.count, unitPriceMinor: tariff.priceMinor,
-                    tariffVersion: tariff.version, previousBalance: balance, createdAt: Date()))
+                    tariffVersion: tariff.version, previousBalance: balance, createdAt: Date(),
+                    purchaserUserID: purchaserUserID, slotIDs: slotIDs))
             }
             var changes: Document = [field: try encodeSeasons(history), "_season": input.seasonID.uuidString, "_count": input.count, "_complimentary": admin != nil]
             if admin == nil { changes["balance"] = balance - total }
