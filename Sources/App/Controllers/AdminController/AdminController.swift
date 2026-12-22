@@ -36,6 +36,11 @@ final class AdminController: RouteCollection {
         setupSeasonRoutes(on: competitions)
         setupMatchRoutes(on: competitions)
         setupVeoRoutes(on: competitions)
+        admin.get("veo-visibility", use: VeoVisibilityStore.readResponse)
+        admin.patch("veo-visibility") { req async throws -> Response in
+            let updated = try await VeoVisibilityStore(database: req.db).update(req.content.decode(VeoVisibilityUpdate.self))
+            return try VeoVisibilityStore.response(updated)
+        }
         setupPlayerRoutes(on: admin)
         setupRefereeRoutes(on: admin.grouped(PermissionMiddleware(.refereesManage)))
         setupNewsRoutes(on: content)

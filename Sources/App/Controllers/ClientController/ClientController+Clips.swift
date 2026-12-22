@@ -60,6 +60,14 @@ struct LeagueVideosResponse: Content {
 }
 
 extension ClientController {
+    func setupVideoRoutes(on route: RoutesBuilder) {
+        route.get("match", ":matchId", "clips", use: fetchMatchClips)
+        route.get("match", ":matchId", "videos", use: fetchMatchVideos)
+        route.get("player", ":playerId", "clips", use: fetchPlayerClips)
+        route.get("team", ":id", "clips", use: fetchTeamClips)
+        route.get("videos", "league", ":code", use: fetchLeagueVideos)
+    }
+
     func fetchMatchClips(req: Request) async throws -> [MatchClipResponse] {
         let matchID = try req.parameters.require("matchId", as: UUID.self)
         return try await MatchClip.query(on: req.db).filter(\.$matchID == matchID)

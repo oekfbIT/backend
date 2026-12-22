@@ -33,11 +33,9 @@ final class ClientController: RouteCollection {
         route.get("matches", "league", ":code", use: fetchFirstSeasonMatches)
         // First, define a route that fetches a single match by its ID and includes the events:
         route.get("match", "detail", ":id", use: fetchMatch)
-        route.get("match", ":matchId", "clips", use: fetchMatchClips)
-        route.get("match", ":matchId", "videos", use: fetchMatchVideos)
-        route.get("player", ":playerId", "clips", use: fetchPlayerClips)
-        route.get("team", ":id", "clips", use: fetchTeamClips)
-        route.get("videos", "league", ":code", use: fetchLeagueVideos)
+        route.get("veo-visibility", use: VeoVisibilityStore.readResponse)
+        setupVideoRoutes(on: route.grouped(VeoVisibilityMiddleware(newDashboard: false)))
+        setupVideoRoutes(on: route.grouped("base44").grouped(VeoVisibilityMiddleware(newDashboard: true)))
         route.get("player", "detail", ":id", use: fetchPlayer)
         route.get("search", use: search)
         
