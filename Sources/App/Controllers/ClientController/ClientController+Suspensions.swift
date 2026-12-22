@@ -115,7 +115,7 @@ extension ClientController {
             projected.append(.init(id: publicID, playerId: record.playerId, playerName: player.name,
                                    playerImage: player.image, teamId: teamID, teamName: team.teamName,
                                    teamImage: team.logo, status: status, startsAt: record.startsAt,
-                                   endsAt: record.endsAt, matchCount: record.matchCount, remainingMatches: remaining,
+                                   endsAt: Self.publicSuspensionEnd(record), matchCount: record.matchCount, remainingMatches: remaining,
                                    fixtures: fixtures.compactMap { match in
                 guard let id = match.id else { return nil }
                 return .init(id: id, gameday: match.details.gameday, date: match.details.date,
@@ -130,6 +130,18 @@ extension ClientController {
             if left != right { return left > right }
             return lhs.id < rhs.id
         }
+    }
+
+    /// Automatic and legacy suspensions store their end as Vienna wall time.
+    /// Disciplinary decisions already store an absolute instant.
+    static func publicSuspensionEnd(_ record: SuspensionRecord) -> Date? {
+        guard let end = record.endsAt, record.source != "strafsenat" else { return record.endsAt }
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = TimeZone(secondsFromGMT: 0)!
+        var vienna = Calendar(identifier: .gregorian)
+        vienna.timeZone = TimeZone(identifier: "Europe/Vienna")!
+        let components = utc.dateComponents([.year, .month, .day, .hour, .minute, .second, .nanosecond], from: end)
+        return vienna.date(from: components)
     }
 
     private static func automaticSuspensionOrigin(_ record: SuspensionRecord) -> UUID? {

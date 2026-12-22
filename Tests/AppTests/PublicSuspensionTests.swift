@@ -58,4 +58,16 @@ final class PublicSuspensionTests: XCTestCase {
         XCTAssertEqual(ClientController.publicBlockedFixtures(dated, matches: [before, inside, after], now: end).compactMap(\.id), [inside.id!])
         XCTAssertTrue(ClientController.publicBlockedFixtures(legacy, matches: [before, inside, after], now: end).isEmpty)
     }
+
+    func testPublicSuspensionEndNormalizesLegacyViennaWallTime() throws {
+        let formatter = ISO8601DateFormatter()
+        let summer = try XCTUnwrap(formatter.date(from: "2027-06-30T23:00:00Z"))
+        let winter = try XCTUnwrap(formatter.date(from: "2027-01-31T23:00:00Z"))
+        let legacy = SuspensionRecord(id: "old", playerId: player, caseId: nil, source: "legacy", startsAt: nil, endsAt: summer)
+        let automatic = SuspensionRecord(id: "card", playerId: player, caseId: nil, source: "yellowCard", startsAt: base, endsAt: winter)
+        let decision = SuspensionRecord(id: "case", playerId: player, caseId: nil, source: "strafsenat", startsAt: base, endsAt: summer)
+        XCTAssertEqual(ClientController.publicSuspensionEnd(legacy), summer.addingTimeInterval(-7200))
+        XCTAssertEqual(ClientController.publicSuspensionEnd(automatic), winter.addingTimeInterval(-3600))
+        XCTAssertEqual(ClientController.publicSuspensionEnd(decision), summer)
+    }
 }
