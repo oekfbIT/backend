@@ -70,4 +70,17 @@ final class PublicSuspensionTests: XCTestCase {
         XCTAssertEqual(ClientController.publicSuspensionEnd(automatic), winter.addingTimeInterval(-3600))
         XCTAssertEqual(ClientController.publicSuspensionEnd(decision), summer)
     }
+
+    func testTeamHistoryClassifiesAutomaticAndUpcomingSuspensions() {
+        let legacy = SuspensionRecord(id: "card", playerId: player, caseId: nil, source: "yellowCard",
+                                     startsAt: base.addingTimeInterval(-3600), endsAt: base)
+        XCTAssertEqual(DisciplineRoutes.suspensionHistoryStatus(legacy, remaining: nil, eligibility: .Spielberechtigt,
+                                                               now: base, legacyNow: base), .past)
+        let planned = SuspensionRecord(id: "future", playerId: player, caseId: nil, source: "strafsenat",
+                                      startsAt: base.addingTimeInterval(3600), endsAt: nil, matchCount: 2)
+        XCTAssertEqual(DisciplineRoutes.suspensionHistoryStatus(planned, remaining: 2, eligibility: .Spielberechtigt,
+                                                               now: base, legacyNow: base), .upcoming)
+        XCTAssertEqual(DisciplineRoutes.suspensionHistoryStatus(planned, remaining: 0, eligibility: .Spielberechtigt,
+                                                               now: base, legacyNow: base), .past)
+    }
 }

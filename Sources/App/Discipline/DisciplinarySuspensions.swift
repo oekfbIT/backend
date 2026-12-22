@@ -112,6 +112,13 @@ struct DisciplinarySuspensions {
         return history
     }
 
+    func rosterHistoryRecords(playerIDs: [UUID]) async throws -> [SuspensionRecord] {
+        guard !playerIDs.isEmpty else { return [] }
+        return try await collection(SuspensionRecord.collection)
+            .find(["playerId": ["$in": playerIDs.map(\.uuidString)] as Document,
+                   "cancelledAt": Null()], as: SuspensionRecord.self).allResults().get()
+    }
+
     func remaining(caseId: UUID, playerId: UUID) async throws -> Int? {
         let id = "case:\(caseId):\(playerId)"
         guard let record = try await collection(SuspensionRecord.collection)

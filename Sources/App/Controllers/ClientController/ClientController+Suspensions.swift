@@ -144,7 +144,7 @@ extension ClientController {
         return vienna.date(from: components)
     }
 
-    private static func automaticSuspensionOrigin(_ record: SuspensionRecord) -> UUID? {
+    static func automaticSuspensionOrigin(_ record: SuspensionRecord) -> UUID? {
         guard ["yellowCard", "redCard", "yellowRedCard"].contains(record.source) else { return nil }
         let parts = record.id.split(separator: ":")
         return parts.count > 1 ? UUID(uuidString: String(parts[1])) : nil

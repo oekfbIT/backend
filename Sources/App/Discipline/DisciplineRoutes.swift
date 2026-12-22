@@ -69,6 +69,7 @@ enum DisciplineRoutes {
         team.get(use: inbox)
         team.get("cases", use: teamCases)
         team.get("suspensions", use: teamSuspensions)
+        team.get("suspension-history", use: teamSuspensionHistory)
         team.post(":caseId", "players", ":playerId", "reply", use: reply)
     }
 
