@@ -8,6 +8,7 @@ struct TeamStripeConfiguration {
     let publishableKey: String
     let webhookSecret: String
     let maximumMinor: Int
+    let sandboxTeamIDs: Set<UUID>?
     let checkoutSuccessURL: String?
     let checkoutCancelURL: String?
     var livemode: Bool { secretKey.hasPrefix("sk_live_") }
@@ -22,6 +23,16 @@ struct TeamStripeConfiguration {
         publishableKey = environment("\(prefix)_PUBLISHABLE_KEY") ?? ""
         webhookSecret = environment("\(prefix)_WEBHOOK_SECRET") ?? ""
         maximumMinor = Int(environment("STRIPE_TOPUP_MAX_MINOR") ?? "500000") ?? 0
+        if mode == "sandbox", let rawIDs = environment("STRIPE_SANDBOX_TEAM_IDS") {
+            let entries = rawIDs.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            let ids = entries.compactMap(UUID.init(uuidString:))
+            guard entries.count == ids.count else {
+                throw Abort(.serviceUnavailable, reason: "STRIPE_SANDBOX_TEAM_IDS must contain comma-separated team UUIDs.")
+            }
+            sandboxTeamIDs = Set(ids)
+        } else {
+            sandboxTeamIDs = nil
+        }
         // A built-in neutral return page makes hosted Checkout usable without a separate website.
         func configuredReturn(_ key: String) -> String? {
             guard let value = environment(key)?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty else { return nil }
@@ -35,6 +46,10 @@ struct TeamStripeConfiguration {
               webhookSecret.hasPrefix("whsec_"), (50...99_999_999).contains(maximumMinor) else {
             throw Abort(.serviceUnavailable, reason: "Stripe top-ups are not configured for \(mode). Check \(prefix)_SECRET_KEY, \(prefix)_PUBLISHABLE_KEY and \(prefix)_WEBHOOK_SECRET.")
         }
+    }
+
+    func permitsTopUp(teamID: UUID) -> Bool {
+        sandboxTeamIDs?.contains(teamID) ?? true
     }
 
     func checkoutReturnURLs(topUpID: String) throws -> (success: String, cancel: String) {

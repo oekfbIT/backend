@@ -128,6 +128,20 @@ final class TeamTopUpTests: XCTestCase {
         XCTAssertNil(decoded.paymentFlow); XCTAssertEqual(decoded.flow, .sdk)
     }
 
+    func testSandboxTeamAllowlistRestrictsOnlySandbox() throws {
+        let first = UUID(), second = UUID(), other = UUID()
+        let config = try config(overrides: ["STRIPE_SANDBOX_TEAM_IDS": "\(first.uuidString.lowercased()), \(second.uuidString)"])
+        XCTAssertTrue(config.permitsTopUp(teamID: first))
+        XCTAssertTrue(config.permitsTopUp(teamID: second))
+        XCTAssertFalse(config.permitsTopUp(teamID: other))
+        XCTAssertFalse(try self.config(overrides: ["STRIPE_SANDBOX_TEAM_IDS": ""]).permitsTopUp(teamID: first))
+        XCTAssertThrowsError(try self.config(overrides: ["STRIPE_SANDBOX_TEAM_IDS": "invalid"]))
+        let live = try self.config(overrides: ["STRIPE_MODE": "production", "STRIPE_PRODUCTION_SECRET_KEY": "sk_live_fixture",
+            "STRIPE_PRODUCTION_PUBLISHABLE_KEY": "pk_live_fixture", "STRIPE_PRODUCTION_WEBHOOK_SECRET": "whsec_fixture",
+            "STRIPE_SANDBOX_TEAM_IDS": first.uuidString])
+        XCTAssertTrue(live.permitsTopUp(teamID: other))
+    }
+
     func testStripeModeSelectsOnlyMatchingCredentialsAndFailsClosed() throws {
         var values = ["STRIPE_SANDBOX_SECRET_KEY": "sk_test_fixture", "STRIPE_SANDBOX_PUBLISHABLE_KEY": "pk_test_fixture",
             "STRIPE_SANDBOX_WEBHOOK_SECRET": "whsec_sandbox", "STRIPE_PRODUCTION_SECRET_KEY": "sk_live_fixture",
