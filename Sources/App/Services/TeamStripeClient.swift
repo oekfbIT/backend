@@ -88,18 +88,34 @@ struct TeamStripeIntent: Decodable {
         let id: String
         let created: Double?
         let balance_transaction: BalanceTransaction?
+        let payment_method_details: PaymentMethodDetails?
+        struct PaymentMethodDetails: Decodable {
+            let type: String
+            let card: Card?
+            struct Card: Decodable {
+                let brand: String?
+                let last4: String?
+                let wallet: Wallet?
+                struct Wallet: Decodable { let type: String }
+            }
+            var receipt: StripeReceiptPaymentMethod {
+                let last4 = card?.last4.flatMap { $0.range(of: "^[0-9]{4}$", options: .regularExpression) == nil ? nil : $0 }
+                return .init(type: type, cardBrand: card?.brand, cardLast4: last4, walletType: card?.wallet?.type)
+            }
+        }
         init(from decoder: Decoder) throws {
             let value = try decoder.singleValueContainer()
-            if let id = try? value.decode(String.self) { self.id = id; created = nil; balance_transaction = nil }
+            if let id = try? value.decode(String.self) { self.id = id; created = nil; balance_transaction = nil; payment_method_details = nil }
             else {
                 let object = try decoder.container(keyedBy: CodingKeys.self)
                 id = try object.decode(String.self, forKey: .id)
                 created = try object.decodeIfPresent(Double.self, forKey: .created)
                 // An unexpanded ID or a not-yet-created transaction means fees are still pending.
                 balance_transaction = try? object.decode(BalanceTransaction.self, forKey: .balance_transaction)
+                payment_method_details = try? object.decode(PaymentMethodDetails.self, forKey: .payment_method_details)
             }
         }
-        enum CodingKeys: String, CodingKey { case id, created, balance_transaction }
+        enum CodingKeys: String, CodingKey { case id, created, balance_transaction, payment_method_details }
     }
 
     struct BalanceTransaction: Decodable {

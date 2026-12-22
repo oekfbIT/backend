@@ -125,6 +125,7 @@ extension Rechnung {
         let dueDate: String?
         let created: Date?
         let paymentSource: String?
+        let stripeDeposit: StripeDepositDetails.Receipt?
         let appliedFee: AppliedFee?
     }
 
@@ -142,6 +143,7 @@ extension Rechnung {
             dueDate: dueDate,
             created: created,
             paymentSource: paymentSource,
+            stripeDeposit: stripeDeposit?.receipt,
             appliedFee: appliedFee
         )
     }

@@ -129,7 +129,10 @@ struct TeamTopUpStore {
             invoice.stripeDeposit = StripeDepositDetails(topUpId: topUp.id, paymentIntentId: intentID,
                 chargeId: topUp.chargeID, amountMinor: topUp.amountMinor, currency: "eur", paidAt: paidAt,
                 balanceAfter: pending.after, livemode: topUp.livemode,
-                feeMinor: topUp.feeMinor, creditedAmountMinor: try topUp.creditAmountMinor)
+                feeMinor: topUp.feeMinor, creditedAmountMinor: try topUp.creditAmountMinor,
+                creditedAt: pending.creditedAt, paymentMethod: topUp.paymentMethodDetails,
+                paymentFlow: topUp.flow, balanceTransactionId: topUp.balanceTransactionID,
+                checkoutSessionId: topUp.checkoutSessionID)
             invoice.allowsStripeCreation = true
             do { try await invoice.create(on: database) }
             catch {

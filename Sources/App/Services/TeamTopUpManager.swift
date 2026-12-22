@@ -189,7 +189,12 @@ struct TeamTopUpManager {
         if let secret = intent.client_secret { fields["clientSecret"] = secret }
         if intent.status == "succeeded" {
             fields["paidAt"] = topUp.paidAt ?? intent.latest_charge?.created.map(Date.init(timeIntervalSince1970:)) ?? Date()
-            if let charge = intent.latest_charge { fields["chargeID"] = charge.id }
+            if let charge = intent.latest_charge {
+                fields["chargeID"] = charge.id
+                if let method = charge.payment_method_details?.receipt {
+                    fields["paymentMethodDetails"] = try BSONEncoder().encode(method)
+                }
+            }
             if topUp.effectiveCreditPolicy == .stripeNet, let transaction = intent.latest_charge?.balance_transaction {
                 try transaction.validate(amountMinor: topUp.amountMinor)
                 // Save the first verified fee once; stale workers cannot change a credit in progress.

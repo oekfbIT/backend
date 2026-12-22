@@ -62,6 +62,7 @@ struct TeamTopUp: Codable {
     var feeMinor: Int?
     var netAmountMinor: Int?
     var balanceTransactionID: String?
+    var paymentMethodDetails: StripeReceiptPaymentMethod?
 
     // Legacy attempts keep the amount their users were promised when they started Checkout.
     var effectiveCreditPolicy: TeamTopUpCreditPolicy { creditPolicy ?? .gross }
@@ -103,7 +104,7 @@ struct TeamTopUp: Codable {
         case balanceBefore, balanceAfter, emailSentAt, lastError, needsReview, nextAttemptAt, leaseUntil
         case paymentFlow, checkoutSessionID, checkoutURL, checkoutStatus, checkoutExpiresAt
         case checkoutSuccessURL, checkoutCancelURL, paymentFailed
-        case creditPolicy, feeMinor, netAmountMinor, balanceTransactionID
+        case creditPolicy, feeMinor, netAmountMinor, balanceTransactionID, paymentMethodDetails
     }
 
     init(teamID: UUID, userID: UUID, teamName: String, recipient: String, input: TeamTopUpInput, livemode: Bool, now: Date = Date()) {
@@ -174,6 +175,14 @@ struct TeamTopUpResponse: Content {
     }
 }
 
+/// Only non-sensitive payment method descriptors supplied by the confirmed Stripe charge.
+struct StripeReceiptPaymentMethod: Codable, Equatable {
+    let type: String
+    let cardBrand: String?
+    let cardLast4: String?
+    let walletType: String?
+}
+
 struct StripeDepositDetails: Content {
     let topUpId: String
     let paymentIntentId: String
@@ -185,4 +194,28 @@ struct StripeDepositDetails: Content {
     let livemode: Bool
     var feeMinor: Int? = nil
     var creditedAmountMinor: Int? = nil
+    var creditedAt: Date? = nil
+    var paymentMethod: StripeReceiptPaymentMethod? = nil
+    var paymentFlow: TeamTopUpPaymentFlow? = nil
+    var balanceTransactionId: String? = nil
+    var checkoutSessionId: String? = nil
+
+    struct Receipt: Content {
+        let amountMinor: Int
+        let currency: String
+        let paidAt: Date
+        let creditedAt: Date?
+        let balanceAfter: Double
+        let livemode: Bool
+        let feeMinor: Int?
+        let creditedAmountMinor: Int?
+        let paymentMethod: StripeReceiptPaymentMethod?
+        let paymentFlow: TeamTopUpPaymentFlow?
+    }
+
+    var receipt: Receipt {
+        .init(amountMinor: amountMinor, currency: currency, paidAt: paidAt, creditedAt: creditedAt,
+              balanceAfter: balanceAfter, livemode: livemode, feeMinor: feeMinor,
+              creditedAmountMinor: creditedAmountMinor, paymentMethod: paymentMethod, paymentFlow: paymentFlow)
+    }
 }

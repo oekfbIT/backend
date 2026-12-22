@@ -279,7 +279,8 @@ final class TeamTopUpTests: XCTestCase {
             XCTAssertEqual(before?.balance, -50)
             var json = try JSONSerialization.jsonObject(with: self.intentData(topUp)) as! [String: Any]
             json["latest_charge"] = ["id": "ch_fixture", "created": 1789480800,
-                "balance_transaction": ["id": "txn_fixture", "amount": 2000, "currency": "eur", "fee": 55, "net": 1945]] as [String: Any]
+                "balance_transaction": ["id": "txn_fixture", "amount": 2000, "currency": "eur", "fee": 55, "net": 1945],
+                "payment_method_details": ["type": "card", "card": ["brand": "visa", "last4": "4242", "wallet": ["type": "apple_pay"], "fingerprint": "private-fixture"]]] as [String: Any]
             let finalized = try JSONDecoder().decode(TeamStripeIntent.self, from: JSONSerialization.data(withJSONObject: json))
             let succeeded = try await store.get(topUp.id)
             try await manager.recordVerified(finalized, for: succeeded)
@@ -290,6 +291,16 @@ final class TeamTopUpTests: XCTestCase {
             let invoice = try await Rechnung.find(topUp.invoiceID, on: app.db)
             XCTAssertEqual(invoice?.summ, 19.45)
             XCTAssertEqual(invoice?.stripeDeposit?.feeMinor, 55)
+            XCTAssertEqual(invoice?.stripeDeposit?.paymentMethod?.cardBrand, "visa")
+            XCTAssertEqual(invoice?.stripeDeposit?.paymentMethod?.cardLast4, "4242")
+            XCTAssertEqual(invoice?.stripeDeposit?.paymentMethod?.walletType, "apple_pay")
+            XCTAssertNotNil(invoice?.stripeDeposit?.creditedAt)
+            let receipt = try XCTUnwrap(invoice?.asPublic().stripeDeposit)
+            XCTAssertEqual(receipt.paymentMethod?.cardLast4, "4242")
+            let publicJSON = String(decoding: try JSONEncoder().encode(receipt), as: UTF8.self)
+            XCTAssertFalse(publicJSON.contains("private-fixture"))
+            XCTAssertFalse(publicJSON.contains("ch_fixture"))
+            XCTAssertFalse(publicJSON.contains("pi_fixture"))
             let credited = try await store.get(topUp.id)
             let email = try EmailController.teamTopUpBody(credited)
             XCTAssertTrue(email.contains("Stripe-Gebühren")); XCTAssertTrue(email.contains("19,45"))
