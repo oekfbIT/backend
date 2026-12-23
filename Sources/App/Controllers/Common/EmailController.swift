@@ -151,10 +151,16 @@ final class EmailController {
 
     }
     
-    func sendRegistrationNotice(req: Request, recipient: String, event: String, values: [String: String]) throws -> EventLoopFuture<HTTPStatus> {
+    func sendRegistrationNotice(req: Request, recipient: String, event: String, registration: TeamRegistration, values: [String: String]) throws -> EventLoopFuture<HTTPStatus> {
         if let transport = req.application.storage[RegistrationMailTransportKey.self] { return transport(req, "sendRegistrationNotice") }
         try applySMTPConfig(req)
-        return sendTemplate(req: req, recipient: recipient, key: "registration." + event, values: values)
+        return req.eventLoop.makeFutureWithTask {
+            var mailValues = values
+            if ["documentsReceived", "paymentReceived", "approved", "rejected", "statusLink"].contains(event) {
+                mailValues["statusUrl"] = try await RegistrationFlow.prepareStatusLink(registration, req: req)
+            }
+            return try await self.sendTemplate(req: req, recipient: recipient, key: "registration." + event, values: mailValues).get()
+        }
     }
 
     private func sendTemplate(req: Request, recipient: String, key: String, values: [String: String]) -> EventLoopFuture<HTTPStatus> {
@@ -198,7 +204,10 @@ final class EmailController {
 
         req.logger.debug("SMTP configuration applied")
 
-        return sendTemplate(req: req, recipient: recipient, key: "sendPaymentMail", values: ["amount": String(format: "%.2f", amount), "deposit": String(describing: String(format: "%.2f", registration.kaution ?? 0)), "teamName": String(describing: registration.teamName.uppercased())])
+        return req.eventLoop.makeFutureWithTask {
+            let statusUrl = try await RegistrationFlow.prepareStatusLink(registration, req: req)
+            return try await self.sendTemplate(req: req, recipient: recipient, key: "sendPaymentMail", values: ["amount": String(format: "%.2f", amount), "deposit": String(format: "%.2f", registration.kaution ?? 0), "teamName": registration.teamName.uppercased(), "statusUrl": statusUrl]).get()
+        }
 
     }
 
@@ -220,13 +229,16 @@ final class EmailController {
 
     }
 
-    func sendTeamLogin(req: Request, recipient: String, email: String, password: String) throws -> EventLoopFuture<HTTPStatus> {
+    func sendTeamLogin(req: Request, recipient: String, email: String, password: String, registration: TeamRegistration) throws -> EventLoopFuture<HTTPStatus> {
         if let transport = req.application.storage[RegistrationMailTransportKey.self] { return transport(req, "sendTeamLogin") }
         try applySMTPConfig(req)
 
         req.logger.debug("SMTP configuration applied")
 
-        return sendTemplate(req: req, recipient: recipient, key: "sendTeamLogin", values: ["email": String(describing: email), "password": String(describing: password)])
+        return req.eventLoop.makeFutureWithTask {
+            let statusUrl = try await RegistrationFlow.prepareStatusLink(registration, req: req)
+            return try await self.sendTemplate(req: req, recipient: recipient, key: "sendTeamLogin", values: ["email": email, "password": password, "statusUrl": statusUrl]).get()
+        }
 
     }
 

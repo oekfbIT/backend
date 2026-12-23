@@ -54,7 +54,7 @@ enum EmailTemplateService {
             }
         }
         // Action links and credentials must survive a copy edit.
-        var required = definition.variables.filter { ["verificationUrl", "uploadUrl", "contractUrl", "actionUrl", "password"].contains($0) }
+        var required = definition.variables.filter { ["verificationUrl", "uploadUrl", "contractUrl", "actionUrl", "password", "statusUrl"].contains($0) }
         if definition.key == "sendPaymentMail" { required += ["amount", "deposit", "teamName"] }
         if definition.key == "sendTeamLogin" { required += ["email"] }
         let matches = expression.matches(in: edit.html, range: NSRange(edit.html.startIndex..., in: edit.html))
@@ -81,7 +81,13 @@ enum EmailTemplateService {
     static func content(key: String, on db: Database) async throws -> MailTemplateEdit {
         let definition = try EmailTemplateCatalog.definition(key)
         if let saved = try await StoredMailTemplate.find(key, on: db) {
-            let edit = MailTemplateEdit(subject: saved.subject, html: saved.html)
+            var edit = MailTemplateEdit(subject: saved.subject, html: saved.html)
+            // Preserve edited email text while upgrading older registration templates with the status button.
+            if definition.variables.contains("statusUrl"), !edit.html.contains("statusUrl") {
+                let link = #"<p><a href="{{statusUrl}}">Status Ihrer Anmeldung ansehen</a> (persönlicher Link, 30 Tage gültig)</p>"#
+                let html = edit.html.replacingOccurrences(of: "</body>", with: link + "</body>", options: .caseInsensitive)
+                edit = MailTemplateEdit(subject: edit.subject, html: html == edit.html ? html + link : html)
+            }
             // Older saved welcome templates predate the mandatory upload links.
             // Use the current default until the administrator updates that override.
             if ["sendWelcomeMail", "sendPaymentMail", "sendTeamLogin"].contains(key), (try? validate(edit, definition: definition)) == nil {

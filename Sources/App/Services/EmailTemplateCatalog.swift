@@ -41,19 +41,26 @@ enum EmailTemplateCatalog {
         """#, variables: ["registrationId"]),
         .init(key: "registration.approved", subject: "ÖKFB – Mannschaft freigegeben", html: #"""
         <p>Ihre Mannschaft wurde freigegeben. Melden Sie sich mit Ihren bestehenden Zugangsdaten in der ÖKFB App an.</p>
-        """#, variables: []),
+        <p><a href="{{statusUrl}}">Status Ihrer Anmeldung ansehen</a> (persönlicher Link, 30 Tage gültig)</p>
+        """#, variables: ["statusUrl"]),
         .init(key: "registration.documentsReceived", subject: "ÖKFB – Unterlagen eingegangen", html: #"""
         <p>Ihre Unterlagen wurden gespeichert und werden von der Administration geprüft. Eine Mannschaft wird erst nach Freigabe angelegt.</p>
-        """#, variables: []),
+        <p><a href="{{statusUrl}}">Status Ihrer Anmeldung ansehen</a> (persönlicher Link, 30 Tage gültig)</p>
+        """#, variables: ["statusUrl"]),
         .init(key: "registration.documentsRequested", subject: "ÖKFB – Bitte Anmeldeunterlagen hochladen", html: #"""
-        <p>Bitte laden Sie den unterschriebenen Vertrag und die Ausweise beider Kontaktpersonen hoch und prüfen Sie deren Namen und Kontaktdaten.</p><p><a href="{{contractUrl}}">Vertrag herunterladen</a></p><p><a href="{{uploadUrl}}">Unterlagen sicher hochladen</a> (30 Tage gültig)</p><p>Dieser persönliche Link darf nicht weitergegeben werden. Die Mannschaft wird erst nach Prüfung und Freigabe durch die Administration angelegt.</p>
+        <p>Bitte laden Sie den unterschriebenen Vertrag und die Ausweise beider Kontaktpersonen hoch und prüfen Sie deren Namen und Kontaktdaten.</p><p><a href="{{contractUrl}}">Vertrag herunterladen</a></p><p><a href="{{uploadUrl}}">Unterlagen hochladen und Anmeldestatus ansehen</a> (30 Tage gültig)</p><p>Dieser persönliche Link darf nicht weitergegeben werden. Die Mannschaft wird erst nach Prüfung und Freigabe durch die Administration angelegt.</p>
         """#, variables: ["contractUrl", "uploadUrl"]),
         .init(key: "registration.paymentReceived", subject: "ÖKFB – Zahlung verbucht", html: #"""
         <p>Ihre Zahlung wurde verbucht. Aktueller Saldo: {{balance}} EUR. Die Administration prüft die Freigabe Ihrer Mannschaft.</p>
-        """#, variables: ["balance"]),
+        <p><a href="{{statusUrl}}">Status Ihrer Anmeldung ansehen</a> (persönlicher Link, 30 Tage gültig)</p>
+        """#, variables: ["balance", "statusUrl"]),
+        .init(key: "registration.statusLink", subject: "ÖKFB – Persönlicher Link zu Ihrer Mannschaftsanmeldung", html: #"""
+        <p>Hier können Sie den aktuellen Stand Ihrer Mannschaftsanmeldung einsehen, den Vertrag herunterladen und erforderliche Unterlagen ergänzen, solange die Anmeldung offen ist.</p><p><a href="{{statusUrl}}">Meine Anmeldung öffnen</a> (30 Tage gültig)</p><p>Dieser persönliche Link darf nicht weitergegeben werden.</p>
+        """#, variables: ["statusUrl"]),
         .init(key: "registration.rejected", subject: "ÖKFB – Entscheidung zu Ihrer Anmeldung", html: #"""
         <p>Ihre Mannschaftsanmeldung wurde abgelehnt. Bei Fragen wenden Sie sich bitte an office@oekfb.eu.</p>
-        """#, variables: []),
+        <p><a href="{{statusUrl}}">Status Ihrer Anmeldung ansehen</a> (persönlicher Link, 30 Tage gültig)</p>
+        """#, variables: ["statusUrl"]),
         .init(key: "sendCancellationNotification", subject: "OEKFB Absage - Absagen Benachrichtigung", html: #"""
         <html>
         <head>
@@ -173,9 +180,10 @@ enum EmailTemplateCatalog {
             <p>Mit freundlichen Grüßen,<br>
             Österreichischer Kleinfeld Fußball Bund</p>
             <p>Dies ist eine automatisch generierte E-Mail. Sollten Sie Fragen haben oder Unterstützung benötigen, zögern Sie bitte nicht, uns unter support@oekfb.eu zu kontaktieren. Wir stehen Ihnen gerne zur Verfügung.</p>
+        <p><a href="{{statusUrl}}">Status Ihrer Anmeldung ansehen</a> (persönlicher Link, 30 Tage gültig)</p>
         </body>
         </html>
-        """#, variables: ["amount", "deposit", "teamName"]),
+        """#, variables: ["amount", "deposit", "teamName", "statusUrl"]),
         .init(key: "playerApproved", subject: "OEKFB Spieleranmeldung genehmigt", html: #"""
         <html>
         <body style="font-family: Arial, sans-serif; font-size: 14px; line-height: 1.6; color: #333;">
@@ -251,8 +259,8 @@ enum EmailTemplateCatalog {
         
         Ihre Mannschaft wurde freigegeben. Sie können sich in der ÖKFB App oder unter https://team.oekfb.eu anmelden.
         
-        Dies ist eine automatisch generierte E-Mail. Sollten Sie Fragen haben oder Unterstützung benötigen, zögern Sie bitte nicht, uns unter support@oekfb.eu zu kontaktieren. Wir stehen Ihnen gerne zur Verfügung.</div>
-        """#, variables: ["email", "password"]),
+        Dies ist eine automatisch generierte E-Mail. Sollten Sie Fragen haben oder Unterstützung benötigen, zögern Sie bitte nicht, uns unter support@oekfb.eu zu kontaktieren. Wir stehen Ihnen gerne zur Verfügung.<p><a href="{{statusUrl}}">Status Ihrer Anmeldung ansehen</a> (persönlicher Link, 30 Tage gültig)</p></div>
+        """#, variables: ["email", "password", "statusUrl"]),
         .init(key: "sendTestEmail", subject: "Test Email", html: #"""
         <div style="font-family:Arial,sans-serif;line-height:1.6;white-space:pre-wrap">This is a test email sent from Vapor application.</div>
         """#, variables: []),
@@ -341,7 +349,7 @@ enum EmailTemplateCatalog {
         <p>Bitte laden Sie den Vertrag herunter und reichen Sie die folgenden Unterlagen über Ihre persönliche Uploadseite oder die App ein:</p>
         <ul><li>Ausgefüllter und unterschriebener Vertrag</li><li>Ausweiskopien beider Personen am Vertrag</li><li>Vollständige Namen und Kontaktdaten beider Vertragspartner</li></ul>
         <p><a href="{{contractUrl}}">Vertrag herunterladen</a></p>
-        <p><a href="{{uploadUrl}}" style="display:inline-block;padding:12px 18px;background:#087f5b;color:#fff;text-decoration:none;border-radius:6px">Unterlagen sicher hochladen</a></p>
+        <p><a href="{{uploadUrl}}" style="display:inline-block;padding:12px 18px;background:#087f5b;color:#fff;text-decoration:none;border-radius:6px">Unterlagen hochladen und Anmeldestatus ansehen</a></p>
         <p>Ihr persönlicher Upload-Link ist 30 Tage gültig. Sie können Unterlagen ergänzen oder ersetzen, solange Ihre Anmeldung noch offen ist. Bitte geben Sie den Link nicht weiter.</p>
         <p>Ihr Teamlogo können Sie optional auf der Uploadseite ergänzen. Bilder der Heim- und Auswärtstrikots inklusive Stutzen senden Sie bitte an office@oekfb.eu. Falls Sie noch Trikots benötigen: <a href="https://erima.shop/oekfb">Angebote für ÖKFB-Mannschaften</a>.</p>
         <p>Alternativ können Sie Unterlagen an office@oekfb.eu senden. Diese müssen anschließend durch die Administration Ihrer Anmeldung zugeordnet werden.</p>
