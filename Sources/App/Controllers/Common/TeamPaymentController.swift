@@ -1,4 +1,5 @@
 import Fluent
+import MongoKitten
 import Vapor
 
 struct TeamPaymentController: RouteCollection {
@@ -13,6 +14,7 @@ struct TeamPaymentController: RouteCollection {
         )
         authed.get("config", use: config)
         authed.get("pulse", "config", use: pulseConfig)
+        authed.get("admin", "finance", use: financeSummary)
         authed.post("teams", ":teamID", "top-ups", use: create)
         authed.post("teams", ":teamID", "top-ups", "checkout", use: createCheckout)
         authed.post("pulse", "teams", ":teamID", "top-ups", "checkout", use: createPulseCheckout)
@@ -73,7 +75,7 @@ struct TeamPaymentController: RouteCollection {
             return ConfigurationResponse(publishableKey: "", currency: "eur",
                 minimumAmountMinor: 1000, maximumAmountMinor: 0, livemode: false, stripeMode: "disabled",
                 checkoutEnabled: false, paymentsEnabled: false,
-                creditPolicy: .stripeNet, estimatedFeeBasisPoints: 150, estimatedFeeFixedMinor: 25)
+                creditPolicy: pulse ? .gross : .stripeNet, estimatedFeeBasisPoints: 150, estimatedFeeFixedMinor: 25)
         }
         let config = try TeamStripeConfiguration()
         let allowed: Bool
@@ -91,9 +93,9 @@ struct TeamPaymentController: RouteCollection {
         } else { allowed = true }
         return ConfigurationResponse(publishableKey: allowed ? config.publishableKey : "", currency: "eur",
             minimumAmountMinor: 1000, maximumAmountMinor: config.maximumMinor, livemode: config.livemode, stripeMode: config.mode,
-            checkoutEnabled: allowed && (try? config.checkoutReturnURLs(topUpID: "configuration")) != nil,
+            checkoutEnabled: allowed && (try? config.checkoutReturnURLs(topUpID: "configuration", pulse: pulse)) != nil,
             paymentsEnabled: allowed,
-            creditPolicy: .stripeNet, estimatedFeeBasisPoints: 150, estimatedFeeFixedMinor: 25)
+            creditPolicy: pulse ? .gross : .stripeNet, estimatedFeeBasisPoints: 150, estimatedFeeFixedMinor: 25)
     }
     // The redirect is informational only. No payment or personal data is exposed here.
     func checkoutReturn(req: Request) -> Response {
@@ -101,6 +103,10 @@ struct TeamPaymentController: RouteCollection {
         response.headers.contentType = .html
         response.headers.replaceOrAdd(name: .cacheControl, value: "no-store")
         response.headers.replaceOrAdd(name: "Referrer-Policy", value: "no-referrer")
+        let pulseLink: String
+        if let id = req.query[String.self, at: "top_up_id"], id.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil {
+            pulseLink = "<p><a href=\"https://pitch-pulse-pro-little.base44.app/mannschaft/finanzen/zahlung-rueckkehr?top_up_id=\(id)\">Zurück zu Pulse</a></p>"
+        } else { pulseLink = "" }
         response.body = .init(string: """
         <!doctype html>
         <html lang="de">
@@ -138,6 +144,7 @@ struct TeamPaymentController: RouteCollection {
           <p>Bitte warte einen Moment. Die ÖKFB App prüft deine Zahlung und aktualisiert
           dein Guthaben, sobald die Zahlung und die Stripe-Gebühren bestätigt sind.</p>
           <p class="note">Bitte nicht erneut bezahlen. Die Rückkehr von Stripe allein ist noch keine Zahlungsbestätigung.</p>
+          \(pulseLink)
           <details class="note">
             <summary>Dieses Fenster bleibt geöffnet?</summary>
             <p>Schließe es über das Häkchen oder „Fertig“ oben links. Auf Android verwende die Zurück-Taste.
@@ -170,8 +177,53 @@ struct TeamPaymentController: RouteCollection {
     private func checkout(req: Request, pulse: Bool) async throws -> TeamTopUpResponse {
         try await Self.requirePaymentsEnabled(on: req, pulse: pulse)
         let team = try await Self.team(req.parameters.require("teamID", as: UUID.self), on: req)
+        var input = try req.content.decode(TeamTopUpInput.self)
+        if pulse {
+            guard input.amountMinor >= 1000 else { throw Abort(.badRequest, reason: "Minimum deposit is €10.") }
+            input.creditPolicy = .gross
+        }
         return try await TeamTopUpManager(application: req.application).create(team: team,
-            user: req.auth.require(User.self), input: req.content.decode(TeamTopUpInput.self), flow: .checkout)
+            user: req.auth.require(User.self), input: input, flow: .checkout, pulse: pulse)
+    }
+
+    struct FinanceSummary: Content {
+        var grossMinor = 0
+        var creditedMinor = 0
+        var feeMinor = 0
+        var netMinor = 0
+        var reconciledCreditedMinor = 0
+        var reconciledGrossMinor = 0
+        var count = 0
+        var missingFeeCount = 0
+        var bankPayouts30DaysMinor: Int? = nil
+    }
+
+    func financeSummary(req: Request) async throws -> FinanceSummary {
+        guard try req.auth.require(User.self).type == .admin else { throw Abort(.forbidden) }
+        let livemode = req.query[Bool.self, at: "livemode"] ?? true
+        let store = TeamTopUpStore(database: req.db)
+        let records = try await store.collection(TeamTopUp.schema)
+            .find(["livemode": livemode, "creditedAt": ["$ne": Null()] as Document])
+            .decode(TeamTopUp.self).allResults().get()
+        var summary = FinanceSummary()
+        for record in records where record.creditedAt != nil {
+            let credited = try record.creditAmountMinor
+            summary.count += 1
+            summary.grossMinor += record.amountMinor
+            summary.creditedMinor += credited
+            if let fee = record.feeMinor, let net = record.netAmountMinor {
+                summary.feeMinor += fee
+                summary.netMinor += net
+                summary.reconciledGrossMinor += record.amountMinor
+                summary.reconciledCreditedMinor += credited
+            } else {
+                summary.missingFeeCount += 1
+            }
+        }
+        if let configuration = try? TeamStripeConfiguration(), configuration.livemode == livemode {
+            summary.bankPayouts30DaysMinor = try? await TeamStripeClient(client: req.client, configuration: configuration).recentBankPayouts()
+        }
+        return summary
     }
 
     private func cardContext(_ req: Request) async throws -> (TeamStripeCardScope, TeamStripeClient, TeamStripeCardStore) {

@@ -214,11 +214,22 @@ def render(meta, directory, output, local_video=None):
         images = {name: future.result() for name, future in futures.items()}
     seek = 0.0
     offset = meta.get('goalOffset')
-    if local_video or meta.get('clipURL'):
-        source = Path(local_video) if local_video else directory / 'source.mp4'
-        if not local_video:
-            download(meta['clipURL'], source, MAX_VIDEO_BYTES)
+    source = None
+    if local_video:
+        source = Path(local_video)
         available = probe_duration(source)
+    elif meta.get('clipURL'):
+        candidate = directory / 'source.mp4'
+        try:
+            download(meta['clipURL'], candidate, MAX_VIDEO_BYTES)
+            available = probe_duration(candidate)
+            source = candidate
+        except (OSError, ValueError, subprocess.SubprocessError):
+            # A stale or oversized individual clip can still be exported from its original recording.
+            if not meta.get('recordingURL') or not meta.get('duration', 0) > 0:
+                raise
+            candidate.unlink(missing_ok=True)
+    if source is not None:
         if offset is not None and available > MAX_CLIP_SECONDS:
             seek = max(0, min(offset - 25, available - MAX_CLIP_SECONDS))
             offset -= seek

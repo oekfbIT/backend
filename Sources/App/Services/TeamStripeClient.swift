@@ -54,7 +54,7 @@ struct TeamStripeConfiguration {
         sandboxTeamIDs?.contains(teamID) ?? true
     }
 
-    func checkoutReturnURLs(topUpID: String) throws -> (success: String, cancel: String) {
+    func checkoutReturnURLs(topUpID: String, pulse: Bool = false) throws -> (success: String, cancel: String) {
         func validated(_ value: String?) throws -> String {
             guard let value = value,
                   var url = URLComponents(string: value), let host = url.host, !host.isEmpty,
@@ -67,6 +67,10 @@ struct TeamStripeConfiguration {
             query.append(URLQueryItem(name: "top_up_id", value: topUpID))
             url.queryItems = query
             return url.string!
+        }
+        if pulse {
+            let pulseReturn = "https://pitch-pulse-pro-little.base44.app/mannschaft/finanzen/zahlung-rueckkehr"
+            return try (validated(pulseReturn), validated(pulseReturn))
         }
         return try (validated(checkoutSuccessURL), validated(checkoutCancelURL))
     }
@@ -251,6 +255,39 @@ struct TeamStripeClient {
             headers(&req.headers)
         }.get()
         return try decode(response)
+    }
+
+    /// Account-wide bank payouts created over the last 30 days, in EUR cents.
+    func recentBankPayouts() async throws -> Int {
+        struct Payout: Decodable {
+            let id: String
+            let amount: Int
+            let currency: String
+            let type: String
+            let status: String
+        }
+        struct PayoutPage: Decodable {
+            let data: [Payout]
+            let has_more: Bool
+        }
+        let since = Int(Date().addingTimeInterval(-30 * 24 * 3600).timeIntervalSince1970)
+        var cursor: String?
+        var total = 0
+        repeat {
+            var parameters = [("limit", "100"), ("status", "paid"), ("created[gte]", String(since))]
+            if let cursor { parameters.append(("starting_after", cursor)) }
+            let uri = URI(string: "https://api.stripe.com/v1/payouts?\(Self.form(parameters))")
+            let response = try await client.get(uri) { req in headers(&req.headers) }.get()
+            let page: PayoutPage = try decode(response)
+            for payout in page.data where payout.currency == "eur" && payout.type == "bank_account" && payout.status == "paid" {
+                total += payout.amount
+            }
+            if page.has_more {
+                guard let last = page.data.last?.id, last != cursor else { throw Abort(.badGateway) }
+                cursor = last
+            } else { cursor = nil }
+        } while cursor != nil
+        return total
     }
 
     func headers(_ headers: inout HTTPHeaders) {

@@ -17,7 +17,7 @@ struct TeamTopUpManager {
         clientOverride = client; emailOverride = sendEmail
     }
 
-    func create(team: Team, user: User, input: TeamTopUpInput, flow: TeamTopUpPaymentFlow = .sdk) async throws -> TeamTopUpResponse {
+    func create(team: Team, user: User, input: TeamTopUpInput, flow: TeamTopUpPaymentFlow = .sdk, pulse: Bool = false) async throws -> TeamTopUpResponse {
         let configuration = try self.configuration
         guard input.expectedLiveMode == nil || input.expectedLiveMode == configuration.livemode else {
             throw Abort(.conflict, reason: "Stripe payment mode has changed. Reload the payment configuration.")
@@ -34,7 +34,7 @@ struct TeamTopUpManager {
             teamName: team.teamName, recipient: recipient, input: input, livemode: configuration.livemode)
         proposed.paymentFlow = flow
         if flow == .checkout {
-            let urls = try configuration.checkoutReturnURLs(topUpID: proposed.id)
+            let urls = try configuration.checkoutReturnURLs(topUpID: proposed.id, pulse: pulse)
             // Snapshot request parameters so recovery uses the identical Stripe idempotency request.
             proposed.checkoutSuccessURL = urls.success; proposed.checkoutCancelURL = urls.cancel
             // Only a signed-in team owner may reuse their saved cards. Admin deposits use a fresh Checkout.
@@ -44,7 +44,7 @@ struct TeamTopUpManager {
             }
         }
         let existing = try await store.insertOrGet(proposed)
-        guard existing.livemode == configuration.livemode, existing.amountMinor == input.amountMinor, existing.flow == flow, existing.effectiveCreditPolicy == proposed.effectiveCreditPolicy else {
+        guard existing.livemode == configuration.livemode, existing.amountMinor == input.amountMinor, existing.flow == flow, (existing.effectiveCreditPolicy == proposed.effectiveCreditPolicy || (pulse && existing.effectiveCreditPolicy == .stripeNet)) else {
             throw Abort(.conflict, reason: "This idempotency key was already used for a different amount, payment flow or credit policy.")
         }
         // Return a usable PaymentIntent or Checkout URL. Lost responses recover with the same key.
@@ -167,6 +167,10 @@ struct TeamTopUpManager {
                 }
                 topUp = try await store.get(id)
             }
+            if topUp.creditedAt != nil, topUp.balanceTransactionID == nil, let paymentID = topUp.paymentIntentID {
+                let stripe = TeamStripeClient(client: clientOverride ?? application.client, configuration: config)
+                try await recordVerified(stripe.retrieve(paymentID), for: topUp)
+            }
             if topUp.stripeStatus == "succeeded" { try await store.credit(id) }
             topUp = try await store.get(id)
             if sendEmail, topUp.creditedAt != nil, topUp.emailSentAt == nil {
@@ -176,7 +180,7 @@ struct TeamTopUpManager {
                 try await store.set(id, ["emailSentAt": Date()])
             }
             topUp = try await store.get(id)
-            let finished = (topUp.creditedAt != nil && topUp.emailSentAt != nil) ||
+            let finished = (topUp.creditedAt != nil && topUp.emailSentAt != nil && topUp.balanceTransactionID != nil) ||
                 topUp.stripeStatus == "canceled" || topUp.status == "expired"
             let delay: TimeInterval = topUp.creditedAt != nil ? 60 : min(3600, max(60, Date().timeIntervalSince(topUp.createdAt) / 4))
             try await store.set(id, ["nextAttemptAt": finished ? Date.distantFuture : Date().addingTimeInterval(delay), "lastError": Null()])
@@ -203,11 +207,11 @@ struct TeamTopUpManager {
                     fields["paymentMethodDetails"] = try BSONEncoder().encode(method)
                 }
             }
-            if topUp.effectiveCreditPolicy == .stripeNet, let transaction = intent.latest_charge?.balance_transaction {
+            if let transaction = intent.latest_charge?.balance_transaction {
                 try transaction.validate(amountMinor: topUp.amountMinor)
                 // Save the first verified fee once; stale workers cannot change a credit in progress.
                 _ = try await store.collection(TeamTopUp.schema).stripeUpdate(where: ["_id": topUp.id,
-                    "creditedAt": Null(), "balanceTransactionID": Null(),
+                    "balanceTransactionID": Null(),
                     "$or": [["paymentIntentID": Null()] as Document, ["paymentIntentID": intent.id] as Document]],
                     to: ["$set": ["paymentIntentID": intent.id, "feeMinor": transaction.fee,
                         "netAmountMinor": transaction.net, "balanceTransactionID": transaction.id] as Document]).get()

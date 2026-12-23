@@ -98,7 +98,7 @@ final class TeamTopUpTests: XCTestCase {
         let app = Application(.testing)
         defer { app.shutdown() }
         try app.register(collection: TeamPaymentController())
-        for (method, path) in [(HTTPMethod.GET, "payments/config"), (.GET, "payments/pulse/config"), (.POST, "payments/pulse/teams/\(UUID())/top-ups/checkout"), (.POST, "payments/teams/\(UUID())/top-ups"),
+        for (method, path) in [(HTTPMethod.GET, "payments/config"), (.GET, "payments/pulse/config"), (.GET, "payments/admin/finance"), (.POST, "payments/pulse/teams/\(UUID())/top-ups/checkout"), (.POST, "payments/teams/\(UUID())/top-ups"),
                                (.POST, "payments/teams/\(UUID())/top-ups/checkout"), (.GET, "payments/top-ups/example/confirmation"),
                                (.GET, "payments/top-ups/example"), (.GET, "payments/teams/\(UUID())/invoices"),
                                (.GET, "payments/teams/\(UUID())/payment-methods"),
@@ -273,6 +273,20 @@ final class TeamTopUpTests: XCTestCase {
         input.creditPolicy = .stripeNet
         XCTAssertThrowsError(try input.validate(maximum: 500000))
         XCTAssertThrowsError(try input.validate(maximum: 50))
+    }
+
+    func testPulseReturnURLAndGrossCredit() throws {
+        let urls = try config().checkoutReturnURLs(topUpID: "pulse-test", pulse: true)
+        XCTAssertEqual(urls.success, "https://pitch-pulse-pro-little.base44.app/mannschaft/finanzen/zahlung-rueckkehr?top_up_id=pulse-test")
+        XCTAssertEqual(urls.cancel, urls.success)
+        var topUp = record(amount: 1000)
+        topUp.creditPolicy = .gross
+        XCTAssertEqual(try topUp.creditAmountMinor, 1000)
+        topUp.feeMinor = 40
+        topUp.netAmountMinor = 960
+        topUp.balanceTransactionID = "txn_fixture"
+        XCTAssertEqual(try topUp.creditAmountMinor, 1000)
+        XCTAssertEqual(TeamTopUpResponse(topUp, publishableKey: "pk_test_fixture").feeMinor, 40)
     }
 
     func testFeeTransactionMustMatchGrossCurrencyAndNet() throws {
