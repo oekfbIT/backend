@@ -100,7 +100,7 @@ def crest(canvas, image, team, cx):
         initials = ''.join(word[0] for word in team.split() if word)[:3].upper() or '–'
         draw.text((cx, y + size // 2), initials, font=fit_font(draw, initials, 105, 'Bold', 46), fill='#111114', anchor='mm')
     team = team.upper()
-    draw.text((cx, 437), team, font=fit_font(draw, team, 295, 'Bold', 38, 21), fill=WHITE, anchor='mm')
+    draw.text((cx, 437), team, font=fit_font(draw, team, 295, 'Bold', 38, 21), fill=WHITE, anchor='mm', stroke_width=2, stroke_fill='#171719')
 
 
 def name_lines(draw, name, width):
@@ -123,10 +123,11 @@ def draw_gradient(canvas, layout):
     for y in range(H):
         top = max(0.0, 1 - y / 570)
         bottom = max(0.0, (y - 1080) / 840)
+        score_band = max(0.0, 1 - abs(y - 330) / 230)
         if layout == 'wide':
-            alpha = int(max(top * 225, bottom * 238, 30 if y < 510 or y > 1220 else 0))
+            alpha = int(max(top * 85, score_band * 62, bottom * 232))
         else:
-            alpha = int(max(top * 232, bottom * 240))
+            alpha = int(max(top * 110, score_band * 65, bottom * 235))
         layer.putpixel((0, y), (9, 9, 11, alpha))
     canvas.alpha_composite(layer.resize((W, H)))
 
@@ -161,14 +162,14 @@ def overlay(meta, images, score, changed):
     before = meta.get('scoreBefore') or score
     left = str(score['home'])
     right = str(score['away'])
-    draw.text((447, 340), left, font=fit_font(draw, left, 170, 'Black', 145), fill=RED if changed and score['home'] != before['home'] else WHITE, anchor='mm')
-    draw.text((540, 340), ':', font=font('Black', 85), fill=WHITE, anchor='mm')
-    draw.text((633, 340), right, font=fit_font(draw, right, 170, 'Black', 145), fill=RED if changed and score['away'] != before['away'] else WHITE, anchor='mm')
+    draw.text((447, 340), left, font=fit_font(draw, left, 170, 'Black', 145), fill=RED if changed and score['home'] != before['home'] else WHITE, anchor='mm', stroke_width=2, stroke_fill='#171719')
+    draw.text((540, 340), ':', font=font('Black', 85), fill=WHITE, anchor='mm', stroke_width=2, stroke_fill='#171719')
+    draw.text((633, 340), right, font=fit_font(draw, right, 170, 'Black', 145), fill=RED if changed and score['away'] != before['away'] else WHITE, anchor='mm', stroke_width=2, stroke_fill='#171719')
     draw.rectangle((490, 419, 590, 426), fill=RED)
 
-    if meta.get('watermark', True):
-        with Image.open(ASSETS / 'oekfb-white.png') as brand:
-            contain(canvas, brand.convert('RGBA'), (766, 127, 220, 82))
+    # Mandatory federation mark, aligned with the Veo mark along the footage's lower edge.
+    with Image.open(ASSETS / 'oekfb-white.png') as brand:
+        contain(canvas, brand.convert('RGBA'), (45, 1082, 180, 66))
 
     # Put the scorer above Instagram's caption area, with the portrait to the right.
     portrait = images['player']
@@ -255,7 +256,7 @@ def render(meta, directory, output, local_video=None):
         command += ['-loop', '1', '-framerate', '30', '-i', str(last_overlay)]
     if meta['layout'] == 'wide':
         graph = ('[0:v]fps=30,setsar=1,split=2[wide][fill];'
-                 '[fill]scale=270:480:force_original_aspect_ratio=increase,crop=270:480,gblur=sigma=12,eq=brightness=-0.16:saturation=0.65,scale=1080:1920[back];'
+                 '[fill]scale=270:480:force_original_aspect_ratio=increase,crop=270:480,gblur=sigma=12,eq=brightness=-0.03:saturation=0.85,scale=1080:1920[back];'
                  '[wide]scale=1080:800:force_original_aspect_ratio=decrease:force_divisible_by=2[front];'
                  '[back][front]overlay=(W-w)/2:(H-h)/2-100:shortest=1[base]')
     else:

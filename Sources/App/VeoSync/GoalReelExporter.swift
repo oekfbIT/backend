@@ -5,7 +5,6 @@ import Vapor
 struct GoalReelRequest: Content {
     enum Layout: String, Codable { case wide, fill }
     let layout: Layout?
-    let watermark: Bool?
     let language: String?
 }
 
@@ -31,7 +30,6 @@ struct GoalReelMetadata: Encodable {
     let minute: Int?
     let ownGoal: Bool
     let layout: GoalReelRequest.Layout
-    let watermark: Bool
     let language: String
 
     /// Use a known immediately preceding score when possible. A normal goal adds exactly one.
@@ -173,7 +171,7 @@ extension ClientController {
                                         home: home, away: away, playerName: player?.name ?? clip.playerName ?? linkedEvent?.playerName,
                                         playerImage: player?.image, teamName: playerSide == .home ? home.name : playerSide == .away ? away.name : nil,
                                         minute: minute, ownGoal: ownGoal, layout: options.layout ?? .wide,
-                                        watermark: options.watermark ?? true, language: options.language == "en" ? "en" : "de")
+                                        language: options.language == "en" ? "en" : "de")
         let bytes = try await GoalReelExporter.render(metadata, logger: req.logger)
         var headers = HTTPHeaders()
         headers.replaceOrAdd(name: .contentType, value: "video/mp4")
