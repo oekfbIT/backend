@@ -344,3 +344,38 @@ extension EmailController {
 
     }
 }
+
+extension EmailController {
+    struct PlayerMailTransport: StorageKey {
+        typealias Value = (String, String) throws -> Void
+    }
+
+    func sendPlayerLink(_ req: Request, to recipient: String, token: String, change: Bool) async throws {
+        if let deliver = req.application.storage[PlayerMailTransport.self] {
+            return try deliver(recipient, token)
+        }
+        try applySMTPConfig(req)
+        let home = Environment.get("REGISTRATION_WEB_BASE_URL") ?? "https://www.oekfb.eu"
+        let pulse = Environment.get("PLAYER_PULSE_URL") ?? "https://pitch-pulse-pro-little.base44.app"
+        let action = change ? "E-Mail-Adresse bestätigen" : "Spielerprofil erstellen"
+        let body = """
+        \(action)
+
+        Öffne einen der beiden Links innerhalb von 48 Stunden.
+
+        ÖKFB
+        \(home)/#/spielerkonto?token=\(token)
+
+        Pulse
+        \(pulse)/spielerkonto#token=\(token)
+
+        Dieser Link ist persönlich und nur einmal gültig. Falls du diese Nachricht nicht erwartet hast, ignoriere sie bitte.
+        """
+        // A bearer link must never be copied to the office mailbox.
+        let mail = try Email(from: senderEmail(), to: [EmailAddress(address: recipient)],
+                             subject: "ÖKFB – \(action)", body: body)
+        if case .failure = try await req.smtp.send(mail).get() {
+            throw Abort(.badGateway, reason: "E-Mail konnte nicht gesendet werden.")
+        }
+    }
+}

@@ -1,0 +1,255 @@
+import Crypto
+import Fluent
+import MongoKitten
+import Vapor
+
+// Legacy application routes include team and referee tools.
+struct ExcludePlayerAccounts: AsyncMiddleware {
+    func respond(to req: Request, chainingTo next: AsyncResponder) async throws -> Response {
+        guard try req.auth.require(User.self).type != .player else { throw Abort(.forbidden) }
+        return try await next.respond(to: req)
+    }
+}
+
+enum PlayerAccounts {
+    static func register(_ app: Application, protected: RoutesBuilder) {
+        let open = app.grouped("player-account").grouped(ProtectedResponseMiddleware())
+        open.post("preview", use: preview)
+        open.post("activate", use: activate)
+        let account = protected.grouped("player-account")
+        account.post(":id", "invite", use: invite)
+        account.get("me", use: profile)
+        account.patch("me", use: update)
+        account.post("logout", use: logout)
+    }
+
+    static let links = "player_accounts"
+    struct Link: Decodable {
+        let _id: UUID
+        let userId: UUID
+        let address: String
+        let expires: Date
+        let change: Bool
+        let teamId: UUID?
+    }
+    struct Contact: Content { let email: String; let phone: String? }
+    struct Activation: Content {
+        let token: String
+        let first: String?
+        let last: String?
+        let phone: String?
+        let password: String?
+    }
+    struct Preview: Content { let name: String; let email: String; let change: Bool }
+    static var invalid: Abort { Abort(.gone, reason: "Link ungültig oder abgelaufen. Bitte einen neuen Link anfordern.") }
+
+    static func address(_ raw: String) throws -> String {
+        let value = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard value.count <= 254, !Validator<String>.email.validate(value).isFailure,
+              !value.contains(where: { $0.isWhitespace || $0 == ":" }) else {
+            throw Abort(.badRequest, reason: "Bitte eine gültige E-Mail-Adresse eingeben.")
+        }
+        return value
+    }
+
+    static func phone(_ raw: String?) throws -> String {
+        let value = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard value.range(of: #"^\+?[0-9 ()/-]{6,30}$"#, options: .regularExpression) != nil,
+              (6...15).contains(value.filter(\.isNumber).count) else {
+            throw Abort(.badRequest, reason: "Bitte eine gültige Telefonnummer eingeben.")
+        }
+        return value
+    }
+
+    static func available(_ email: String, req: Request) async throws {
+        guard try await User.query(on: req.db).filter(\.$email == email).first() == nil else {
+            throw Abort(.conflict, reason: "Diese E-Mail-Adresse ist bereits vergeben.")
+        }
+    }
+
+    static func digest(_ token: String) -> String {
+        SHA256.hash(data: Data(token.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    static func send(_ req: Request, player: Player, email: String, change: Bool) async throws {
+        let store = DisciplineService(db: req.db)
+        let id = try player.requireID()
+        try await available(email, req: req)
+        // Keep the same randomly allocated User primary key across resends and concurrent claims.
+        try await store.insertOnce(links, id: id, fields: ["userId": UUID().uuidString])
+        let records = try store.collection(links)
+        guard let row = try await records.findOne(["_id": id.uuidString]).get(),
+              let key = row["userId"] as? String, let uid = UUID(uuidString: key) else { throw Abort(.internalServerError) }
+        if !change, try await User.find(uid, on: req.db) != nil {
+            throw Abort(.conflict, reason: "Spielerprofil bereits aktiviert.")
+        }
+        let token = UUID().uuidString + UUID().uuidString
+        let user = try req.auth.require(User.self)
+        var fields: Document = ["digest": digest(token), "address": email, "change": change,
+                                "expires": Date().addingTimeInterval(48 * 3600), "sent": Date()]
+        if user.type == .team { fields["teamId"] = player.$team.id?.uuidString }
+        else { fields["teamId"] = Null() }
+        let filter: Document = ["_id": id.uuidString, "$or": [
+            ["sent": ["$lt": Date().addingTimeInterval(-60)] as Document] as Document,
+            ["sent": Null()] as Document
+        ] as [Document]]
+        guard try await store.set(links, where: filter, changes: ["$set": fields]) else {
+            throw Abort(.tooManyRequests, reason: "Bitte eine Minute warten.")
+        }
+        do {
+            try await EmailController().sendPlayerLink(req, to: email, token: token, change: change)
+        } catch {
+            _ = try? await store.set(links, where: ["digest": digest(token)], changes: ["$unset": ["digest": 1, "sent": 1] as Document])
+            throw error
+        }
+    }
+
+    @Sendable
+    static func invite(_ req: Request) async throws -> HTTPStatus {
+        let user = try req.auth.require(User.self)
+        let id = try req.parameters.require("id", as: UUID.self)
+        let player: Player
+        if user.hasPermission(.playersUpdate) {
+            guard let found = try await Player.find(id, on: req.db) else { throw Abort(.notFound) }
+            player = found
+        } else {
+            guard user.type == .team else { throw Abort(.forbidden) }
+            player = try await ApplicationAccess.requirePlayer(id, req: req)
+        }
+        let email = try address(req.content.decode(Contact.self).email)
+        try await send(req, player: player, email: email, change: false)
+        return .noContent
+    }
+
+    static func pending(_ req: Request, token: String) async throws -> (Link, Player) {
+        guard token.count == 72 else { throw invalid }
+        let records = try DisciplineService(db: req.db).collection(links)
+        guard let row = try await records.findOne(["digest": digest(token)]).get() else { throw invalid }
+        let link = try BSONDecoder().decode(Link.self, from: row)
+        guard link.expires > Date(), let player = try await Player.find(link._id, on: req.db),
+              link.teamId == nil || link.teamId == player.$team.id else { throw invalid }
+        return (link, player)
+    }
+
+    @Sendable
+    static func preview(_ req: Request) async throws -> Preview {
+        let (link, player) = try await pending(req, token: req.content.decode(Activation.self).token)
+        return Preview(name: player.name, email: link.address, change: link.change)
+    }
+
+    @Sendable
+    static func activate(_ req: Request) async throws -> HTTPStatus {
+        let input = try req.content.decode(Activation.self)
+        let (link, player) = try await pending(req, token: input.token)
+        try await available(link.address, req: req)
+        let user: User
+        if link.change {
+            guard let existing = try await User.find(link.userId, on: req.db), existing.type == .player else { throw invalid }
+            user = existing
+            user.email = link.address
+            user.verified = true
+        } else {
+            let first = input.first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let last = input.last?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard (1...80).contains(first.count), (1...80).contains(last.count),
+                  let password = input.password, password.count >= 10, password.utf8.count <= 72 else {
+                throw Abort(.badRequest, reason: "Vorname, Nachname und Passwort (mindestens 10 Zeichen, maximal 72 Bytes) erforderlich.")
+            }
+            user = User(id: link.userId, userID: String.randomString(length: 10), type: .player,
+                        firstName: first, lastName: last, verified: true, email: link.address,
+                        tel: try phone(input.phone), passwordHash: try await req.password.async.hash(password))
+        }
+        let store = DisciplineService(db: req.db)
+        guard try await store.set(links, where: ["_id": link._id.uuidString, "digest": digest(input.token),
+            "expires": ["$gt": Date()] as Document], changes: ["$unset": ["digest": 1] as Document]) else { throw invalid }
+        if link.change { try await user.update(on: req.db) }
+        else { try await user.create(on: req.db) }
+        player.email = user.email
+        try await player.update(on: req.db)
+        return .noContent
+    }
+
+    static func owner(_ req: Request) async throws -> (User, Player) {
+        let user = try req.auth.require(User.self)
+        let uid = try user.requireID()
+        guard user.type == .player, let row = try await DisciplineService(db: req.db).collection(links)
+            .findOne(["userId": uid.uuidString]).get(), let key = row["_id"] as? String,
+            let id = UUID(uuidString: key), let player = try await Player.find(id, on: req.db) else { throw Abort(.forbidden) }
+        return (user, player)
+    }
+
+    @Sendable
+    static func update(_ req: Request) async throws -> HTTPStatus {
+        let (user, player) = try await owner(req)
+        let input = try req.content.decode(Contact.self)
+        let email = try address(input.email)
+        user.tel = try phone(input.phone)
+        if email != user.email { try await send(req, player: player, email: email, change: true) }
+        try await user.update(on: req.db)
+        return .noContent
+    }
+
+    @Sendable
+    static func logout(_ req: Request) async throws -> HTTPStatus {
+        guard try req.auth.require(User.self).type == .player, let bearer = req.headers.bearerAuthorization else { throw Abort(.forbidden) }
+        try await Token.query(on: req.db).filter(\.$value == bearer.token).delete()
+        return .noContent
+    }
+}
+
+extension PlayerAccounts {
+    struct Decision: Content {
+        let issuedAt: Date
+        let final: Bool
+        let verdict: DisciplinaryVerdict
+    }
+    struct Notice: Content { let title: String; let body: String; let sentAt: Date }
+    struct Suspension: Content {
+        let status: PublicSuspension.Status
+        let startsAt: Date?
+        let endsAt: Date?
+        let remaining: Int?
+    }
+    struct Account: Content {
+        let suspensions: [Suspension]
+        let name: String
+        let email: String
+        let phone: String
+        let eligibility: PlayerEligibility
+        let blockedUntil: Date?
+        let decisions: [Decision]
+        let inbox: [Notice]
+    }
+    static func decisions(_ review: DisciplinaryReview, for id: UUID) -> [Decision] {
+        review.subjects.compactMap { subject in
+            guard subject.playerId == id, let provisional = subject.provisional else { return nil }
+            let decision = subject.final ?? provisional
+            return Decision(issuedAt: decision.issuedAt, final: subject.final != nil || subject.closedOnReplyExpiryAt != nil,
+                            verdict: decision.verdict)
+        }
+    }
+
+    @Sendable
+    static func profile(_ req: Request) async throws -> Account {
+        struct Entry: Decodable { let review: DisciplinaryReview }
+        let (user, player) = try await owner(req)
+        let id = try player.requireID()
+        let store = DisciplineService(db: req.db)
+        let entries = try await store.collection(Strafsenat.schema)
+            .find(["review.subjects.playerId": id.uuidString], as: Entry.self).sort(["created": -1]).allResults().get()
+        let inbox = try await store.collection("player_inbox").find(["playerId": id.uuidString], as: Notice.self)
+            .sort(["sentAt": -1]).limit(100).allResults().get()
+        let history = DisciplinarySuspensions(db: req.db)
+        let records = try await history.rosterHistoryRecords(playerIDs: [id])
+        var suspensions: [Suspension] = []
+        for record in records.sorted(by: { ($0.startsAt ?? .distantPast) > ($1.startsAt ?? .distantPast) }) {
+            let remaining = try await history.remaining(for: record)
+            let status = DisciplineRoutes.suspensionHistoryStatus(record, remaining: remaining,
+                eligibility: player.eligibility, now: Date(), legacyNow: .viennaNow)
+            suspensions.append(.init(status: status, startsAt: record.startsAt,
+                                     endsAt: ClientController.publicSuspensionEnd(record), remaining: remaining))
+        }
+        return Account(suspensions: suspensions, name: player.name, email: user.email, phone: user.tel ?? "", eligibility: player.eligibility,
+                       blockedUntil: player.effectiveBlockdate, decisions: entries.flatMap { decisions($0.review, for: id) }, inbox: inbox)
+    }
+}

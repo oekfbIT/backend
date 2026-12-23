@@ -101,6 +101,7 @@ public func configure(_ app: Application) throws {
 
         // OEKFB API
         "https://api.oekfb.eu",
+        "https://pitch-pulse-pro-little.base44.app",
         "http://api.oekfb.eu",
 
         // Admin OEKFB

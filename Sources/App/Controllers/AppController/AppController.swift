@@ -38,6 +38,7 @@ final class AppController: RouteCollection {
         let authenticated = route.grouped(
             Token.authenticator(),
             User.guardMiddleware(),
+            ExcludePlayerAccounts(),
             ProtectedResponseMiddleware()
         )
 

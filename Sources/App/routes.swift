@@ -66,6 +66,7 @@ func routes(_ app: Application) throws {
         User.guardMiddleware(),
         ProtectedResponseMiddleware()
     )
+    PlayerAccounts.register(app, protected: protected)
     let adminOnly = protected.grouped(AdminOnlyMiddleware())
 
     try StrafsenatController(path: "strafsenat").boot(routes: adminOnly.grouped(PermissionMiddleware(.disciplineManage)))
@@ -80,6 +81,6 @@ func routes(_ app: Application) throws {
 
     try publicRoutes.forEach { try app.register(collection: $0) }
     PeopleEventController(path: "people-events").setupPublicRoutes(on: app)
-    try authenticatedRoutes.forEach { try $0.boot(routes: protected) }
+    try authenticatedRoutes.forEach { try $0.boot(routes: protected.grouped(ExcludePlayerAccounts())) }
     try adminOnlyRoutes.forEach { try $0.boot(routes: adminOnly) }
 }

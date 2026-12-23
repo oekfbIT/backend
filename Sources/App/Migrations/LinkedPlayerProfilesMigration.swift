@@ -25,3 +25,15 @@ struct FrozenPlayerHistoryIndexMigration: AsyncMigration {
 
     func revert(on database: Database) async throws {}
 }
+
+struct PlayerAccountIndexes: AsyncMigration {
+    func prepare(on database: Database) async throws {
+        guard let mongo = database as? MongoDatabaseRepresentable else { return }
+        let accounts = mongo.raw[PlayerAccounts.links]
+        try await accounts.createIndex(named: "account_user", keys: ["userId": 1]).get()
+        try await accounts.createIndex(named: "account_token", keys: ["digest": 1]).get()
+        try await mongo.raw["player_inbox"].createIndex(named: "player_messages", keys: ["playerId": 1, "sentAt": -1]).get()
+        try await mongo.raw[Strafsenat.schema].createIndex(named: "player_decisions", keys: ["review.subjects.playerId": 1]).get()
+    }
+    func revert(on database: Database) async throws {}
+}

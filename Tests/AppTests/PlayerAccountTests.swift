@@ -1,0 +1,128 @@
+@testable import App
+import Fluent
+import FluentMongoDriver
+import MongoKitten
+import XCTVapor
+
+final class PlayerAccountTests: XCTestCase {
+    func testValidationAndPrivateDecisions() throws {
+        XCTAssertEqual(try PlayerAccounts.address(" User@Example.org "), "user@example.org")
+        XCTAssertThrowsError(try PlayerAccounts.address("a@b.c\nBcc: other@example.org"))
+        XCTAssertThrowsError(try PlayerAccounts.phone("----()"))
+        XCTAssertEqual(try PlayerAccounts.phone("+43 660 1234567"), "+43 660 1234567")
+        let id = UUID()
+        let verdict = DisciplinaryVerdict(kind: .warning, reason: "Test", amountCents: nil, startsAt: nil, endsAt: nil)
+        let decision = DisciplinaryDecision(verdict: verdict, issuedAt: Date(), authorId: UUID())
+        var subject = DisciplinarySubject(playerId: id, teamId: UUID(), name: "One", number: 1, side: .home)
+        var review = DisciplinaryReview(recordingId: nil, incidentType: nil, minute: nil, subjects: [subject])
+        XCTAssertTrue(PlayerAccounts.decisions(review, for: id).isEmpty)
+        subject.provisional = decision
+        review.subjects = [subject]
+        XCTAssertTrue(PlayerAccounts.decisions(review, for: UUID()).isEmpty)
+        XCTAssertEqual(PlayerAccounts.decisions(review, for: id).first?.final, false)
+    }
+
+    func testInvitationAndAccount() async throws {
+        guard let port = Environment.get("PLAYER_TEST_PORT").flatMap(Int.init) else { throw XCTSkip("Requires local MongoDB") }
+        let app = Application(.testing)
+        let dbName = "player_test_" + UUID().uuidString
+        try app.databases.use(.mongo(connectionString: "mongodb://127.0.0.1:\(port)/\(dbName)"), as: .mongo)
+        let db = try XCTUnwrap(app.db as? MongoDatabaseRepresentable).raw
+        defer { try? db.drop().wait(); app.shutdown() }
+        app.passwords.use(.bcrypt)
+        app.middleware.use(ErrorMiddleware.default(environment: .testing))
+        try await PlayerAccountIndexes().prepare(on: app.db)
+        PlayerAccounts.register(app, protected: app.grouped(Token.authenticator(), User.guardMiddleware()))
+        try AppController(path: "app").setupAuthRoutes(on: app.grouped("app"))
+        let id = UUID()
+        let player = Player(id: id, sid: "1", image: nil, team_oeid: nil, email: nil, name: "Ada Test",
+                            number: "9", birthday: "", teamID: nil, nationality: "", position: "", eligibility: .Spielberechtigt,
+                            registerDate: "", identification: nil, status: true)
+        try await player.create(on: app.db)
+        let admin = User(id: UUID(), userID: "test", type: .admin, firstName: "Admin", lastName: "Test",
+                         email: "office@example.org", passwordHash: "")
+        admin.permissions = [.playersUpdate]
+        try await admin.create(on: app.db)
+        let session = try admin.createToken(source: .login)
+        try await session.create(on: app.db)
+        let headers: HTTPHeaders = ["Authorization": "Bearer " + session.value]
+        var token = ""
+        app.storage[EmailController.PlayerMailTransport.self] = { _, value in token = value }
+        let invite = "player-account/\(id)/invite"
+        let email = "ada@example.org"
+        try await app.test(.POST, invite, headers: headers, beforeRequest: { try $0.content.encode(["email": email]) }) {
+            XCTAssertEqual($0.status, .noContent)
+        }
+        XCTAssertEqual(token.count, 72)
+        let original = token
+        let user = User(id: UUID(), userID: "team", type: .team, firstName: "Team", lastName: "Test",
+                        email: "team@example.org", passwordHash: "")
+        try await user.create(on: app.db)
+        let team = Team(id: UUID(), sid: "TEST", userId: user.id, leagueId: nil, leagueCode: nil, points: 0,
+            coverimg: "", logo: "", teamName: "Test Team", foundationYear: nil, membershipSince: nil,
+            averageAge: "0", coach: nil, captain: nil, trikot: Trikot(home: "", away: ""), balance: 0,
+            usremail: user.email, usrpass: nil, usrtel: nil)
+        try await team.create(on: app.db)
+        let teamSession = try user.createToken(source: .login)
+        try await teamSession.create(on: app.db)
+        let teamHeaders: HTTPHeaders = ["Authorization": "Bearer " + teamSession.value]
+        let links = db[PlayerAccounts.links]
+        _ = try await links.updateOne(where: ["_id": id.uuidString], to: ["$unset": ["sent": 1] as Document]).get()
+        for expected in [HTTPStatus.forbidden, .noContent] {
+            try await app.test(.POST, invite, headers: teamHeaders, beforeRequest: { try $0.content.encode(["email": email]) }) {
+                XCTAssertEqual($0.status, expected)
+            }
+            player.$team.id = team.id
+            try await player.update(on: app.db)
+        }
+        try await app.test(.POST, "player-account/preview", beforeRequest: { try $0.content.encode(["token": original]) }) {
+            XCTAssertEqual($0.status, .gone)
+        }
+        let input = ["token": token, "phone": "+43123456789", "first": "Ada", "last": "Test", "password": "test-password"]
+        try await app.test(.POST, "player-account/preview", beforeRequest: { try $0.content.encode(input) }) {
+            XCTAssertEqual($0.status, .ok)
+        }
+        for expected in [HTTPStatus.noContent, .gone] {
+            try await app.test(.POST, "player-account/activate", beforeRequest: { try $0.content.encode(input) }) {
+                XCTAssertEqual($0.status, expected)
+            }
+        }
+        let saved = try await Player.find(id, on: app.db)
+        XCTAssertEqual(saved?.email, email)
+        var auth = HTTPHeaders()
+        auth.basicAuthorization = .init(username: email, password: "test-password")
+        try await app.test(.POST, "app/auth/login", headers: auth) {
+            let login = try $0.content.decode(AppSession.self)
+            XCTAssertEqual(login.user.type, .player)
+            auth = ["Authorization": "Bearer " + login.token]
+        }
+        try await app.test(.GET, "player-account/me", headers: auth) {
+            let account = try $0.content.decode(PlayerAccounts.Account.self)
+            XCTAssertEqual(account.phone, input["phone"])
+            XCTAssertTrue(account.inbox.isEmpty)
+        }
+        try await app.test(.POST, invite, headers: auth) { XCTAssertEqual($0.status, .forbidden) }
+        _ = try await links.updateOne(where: ["_id": id.uuidString], to: ["$unset": ["sent": 1] as Document]).get()
+        try await app.test(.PATCH, "player-account/me", headers: auth, beforeRequest: {
+            try $0.content.encode(["email":"new@example.org", "phone":"0123456789"])
+        }) { XCTAssertEqual($0.status, .noContent) }
+        XCTAssertNotEqual(input["token"], token)
+        _ = try await links.updateOne(where: ["_id": id.uuidString], to: ["$set": ["expires": Date.distantPast] as Document]).get()
+        try await app.test(.POST, "player-account/activate", beforeRequest: { try $0.content.encode(["token":token]) }) {
+            XCTAssertEqual($0.status, .gone)
+        }
+        _ = try await links.updateOne(where: ["_id": id.uuidString], to: ["$set": ["expires": Date().addingTimeInterval(60)] as Document]).get()
+        try await app.test(.POST, "player-account/activate", beforeRequest: { try $0.content.encode(["token":token]) }) {
+            XCTAssertEqual($0.status, .noContent)
+        }
+        let updated = try await Player.find(id, on: app.db)
+        XCTAssertEqual(updated?.email, "new@example.org")
+        try await app.test(.GET, "player-account/me", headers: auth) {
+            let account = try $0.content.decode(PlayerAccounts.Account.self)
+            XCTAssertEqual(account.phone, "0123456789")
+            XCTAssertEqual(account.email, updated?.email)
+        }
+        try await app.test(.POST, "player-account/logout", headers: auth) { XCTAssertEqual($0.status, .noContent) }
+        try await app.test(.GET, "player-account/me", headers: auth) { XCTAssertEqual($0.status, .unauthorized) }
+    }
+}
