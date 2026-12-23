@@ -77,7 +77,7 @@ enum RegistrationFlow {
                        recipient: String? = nil, values: [String: String] = [:]) async throws {
         try await trackDelivery(registration, event: event, req: req) {
             _ = try await EmailController().sendRegistrationNotice(req: req,
-                recipient: recipient ?? registration.primary?.email ?? "", event: event,
+                recipient: recipient ?? registration.primary?.email ?? "", event: event, registration: registration,
                 values: values.merging(["registrationId": registration.id?.uuidString ?? "", "balance": String(registration.paidAmount ?? 0)]) { provided, _ in provided }).get()
         }
     }
@@ -150,12 +150,19 @@ extension RegistrationFlow {
     static func prepareDocumentInvitation(_ registration: TeamRegistration, req: Request) async throws -> [String: String] {
         try requireEditable(registration)
         let contract = try contractURL()
+        let link = try await prepareStatusLink(registration, req: req)
+        return ["contractUrl": contract.absoluteString, "uploadUrl": link]
+    }
+
+    /// Renew the signed personal registration link when communicating a new status.
+    /// A closed registration remains read-only in RegistrationDocumentsController.
+    static func prepareStatusLink(_ registration: TeamRegistration, req: Request) async throws -> String {
         let id = try registration.requireID()
         let token = try EmailActionLink.token(kind: "registration", id: id)
         let link = "\(try homepageURL())/#/registration/\(id)?token=\(token)"
         registration.documentsRequestedAt = Date.viennaNow
         try await registration.save(on: req.db)
-        return ["contractUrl": contract.absoluteString, "uploadUrl": link]
+        return link
     }
 
     static func homepageURL() throws -> String {

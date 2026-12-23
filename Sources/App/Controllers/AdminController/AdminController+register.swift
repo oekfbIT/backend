@@ -397,9 +397,9 @@ extension AdminController {
                 guard let password = reg.initialPassword, try Bcrypt.verify(password, created: user.passwordHash) else {
                     throw Abort(.conflict, reason: "Das Startpasswort ist nicht mehr gültig. Bitte das Passwort in der Mannschaftsverwaltung zurücksetzen.")
                 }
-                _ = try await EmailController().sendTeamLogin(req: req, recipient: user.email, email: user.email, password: password).get()
+                _ = try await EmailController().sendTeamLogin(req: req, recipient: user.email, email: user.email, password: password, registration: reg).get()
             } else {
-                _ = try await EmailController().sendRegistrationNotice(req: req, recipient: user.email, event: "approved", values: [:]).get()
+                _ = try await EmailController().sendRegistrationNotice(req: req, recipient: user.email, event: "approved", registration: reg, values: [:]).get()
             }
         }
     }
@@ -463,8 +463,8 @@ extension AdminController {
         let reg = try await requireRegistration(req: req, param: "id")
         try RegistrationFlow.requireEditable(reg)
         let paymentRequest = try req.content.decode(UpdatePaymentRequest.self)
-        guard reg.assignedLeague != nil, paymentRequest.paidAmount.isFinite, paymentRequest.paidAmount != 0 else {
-            throw Abort(.badRequest, reason: "Liga und gültiger Zahlungsbetrag erforderlich.")
+        guard RegistrationFlow.documentsComplete(reg), reg.assignedLeague != nil, paymentRequest.paidAmount.isFinite, paymentRequest.paidAmount != 0 else {
+            throw Abort(.badRequest, reason: "Vollständige Unterlagen, Liga und gültiger Zahlungsbetrag erforderlich.")
         }
 
         let updated = try await RegistrationFlow.recordPayment(reg, amount: paymentRequest.paidAmount,
@@ -573,7 +573,9 @@ extension AdminController {
     func resendRegistrationPayment(req: Request) async throws -> HTTPStatus {
         let registration = try await requireRegistration(req: req, param: "id")
         try RegistrationFlow.requireEditable(registration)
-        guard registration.assignedLeague != nil else { throw Abort(.badRequest) }
+        guard RegistrationFlow.documentsComplete(registration), registration.assignedLeague != nil else {
+            throw Abort(.badRequest, reason: "Vollständige Unterlagen und Ligazuweisung erforderlich.")
+        }
         try await sendRegistrationPayment(registration, req: req)
         return .ok
     }
@@ -591,6 +593,7 @@ extension AdminController {
         let event = try req.parameters.require("event")
         switch event {
         case "documentsRequested": return try await requestRegistrationDocuments(req: req)
+        case "statusLink": try await RegistrationFlow.notify(registration, event: event, req: req)
         case "paymentRequested": return try await resendRegistrationPayment(req: req)
         case "rejected":
             guard registration.status == .rejected else { throw Abort(.conflict) }

@@ -21,6 +21,25 @@ final class RegistrationFlowTests: XCTestCase {
         XCTAssertThrowsError(try RegistrationFlow.requireEditable(registration))
     }
 
+    func testSignedRegistrationProgressReflectsDocumentsPaymentAndApproval() throws {
+        let registration = TeamRegistration(teamName: "Test", status: .draft, bundesland: .wien, initialPassword: nil, teamLogo: nil)
+        XCTAssertEqual(RegistrationDocumentDetail(registration).stage, "documents")
+        registration.primary = ContactPerson(first: "A", last: "B", phone: "123", email: "a@example.test", identification: "primary")
+        registration.secondary = ContactPerson(first: "C", last: "D", phone: "456", email: "c@example.test", identification: "secondary")
+        registration.customerSignedContract = "contract"
+        XCTAssertEqual(RegistrationDocumentDetail(registration).stage, "review")
+        registration.assignedLeague = UUID()
+        registration.paidAmount = -120
+        XCTAssertEqual(RegistrationDocumentDetail(registration).stage, "payment")
+        XCTAssertEqual(RegistrationDocumentDetail(registration).outstandingAmount, 120)
+        registration.paidAmount = 0
+        XCTAssertEqual(RegistrationDocumentDetail(registration).stage, "approval")
+        registration.status = .approved
+        XCTAssertEqual(RegistrationDocumentDetail(registration).stage, "approved")
+        registration.status = .rejected
+        XCTAssertEqual(RegistrationDocumentDetail(registration).stage, "rejected")
+    }
+
     func testUploadValidationRejectsDisguisedFiles() throws {
         let pdf = File(data: ByteBuffer(string: "%PDF-1.7 test"), filename: "contract.pdf")
         XCTAssertNoThrow(try RegistrationFlow.validateFile(pdf))

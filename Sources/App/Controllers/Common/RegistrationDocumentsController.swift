@@ -18,6 +18,9 @@ struct RegistrationDocumentDetail: Content {
     let id: UUID?
     let teamName: String
     let status: TeamRegistrationStatus
+    let stage: String
+    let outstandingAmount: Double?
+    let loginDataSent: Bool
     let primary: Contact
     let secondary: Contact
     let customerSignedContractUploaded: Bool
@@ -31,6 +34,21 @@ struct RegistrationDocumentDetail: Content {
         customerSignedContractUploaded = registration.customerSignedContract?.isEmpty == false
         teamLogoUploaded = registration.teamLogo?.isEmpty == false
         editable = (try? RegistrationFlow.requireEditable(registration)) != nil
+        loginDataSent = registration.isLoginDataSent == true
+        outstandingAmount = registration.assignedLeague == nil ? nil : registration.paidAmount.flatMap { $0.isFinite ? max(0, -$0) : nil }
+        if registration.status == .rejected {
+            stage = "rejected"
+        } else if [.approved, .completed, .teamCustomization].contains(registration.status) || registration.team != nil {
+            stage = "approved"
+        } else if !RegistrationFlow.documentsComplete(registration) {
+            stage = "documents"
+        } else if registration.assignedLeague == nil {
+            stage = "review"
+        } else if let balance = registration.paidAmount, balance.isFinite, balance >= 0 {
+            stage = "approval"
+        } else {
+            stage = "payment"
+        }
     }
 }
 
