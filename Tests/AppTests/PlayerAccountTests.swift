@@ -70,6 +70,7 @@ final class PlayerAccountTests: XCTestCase {
         let teamSession = try user.createToken(source: .login)
         try await teamSession.create(on: app.db)
         let teamHeaders: HTTPHeaders = ["Authorization": "Bearer " + teamSession.value]
+        try app.test(.GET, invite, headers: teamHeaders) { XCTAssertEqual($0.status, .forbidden) }
         let initialToken = token
         try await FeeService(database: app.db).seed()
         app.storage[PlayerAccounts.UploadTransport.self] = { _, path in "https://example.org/" + path }
@@ -83,6 +84,13 @@ final class PlayerAccountTests: XCTestCase {
             }) { XCTAssertEqual($0.status, status, $0.body.string) }
         }
         XCTAssertNotEqual(initialToken, token)
+        let rosterEntry = try await Player.query(on: app.db).filter(\.$email == "rookie@example.org").first()
+        let statusPath = "player-account/" + (try XCTUnwrap(rosterEntry?.id)).uuidString + "/invite"
+        try app.test(.GET, statusPath, headers: teamHeaders) {
+            let state = try $0.content.decode(PlayerAccounts.InvitationStatus.self)
+            XCTAssertFalse(state.active)
+            XCTAssertTrue(state.pending)
+        }
         let termsForSignup = try await PlayerAccounts.SignupTerms.current(on: app.db)
         var activation = PlayerAccounts.Activation(token: token, first: "New", last: "Player", phone: "0123456789",
             password: "example-12345", accepted: true, revision: termsForSignup.revision)
@@ -99,6 +107,14 @@ final class PlayerAccountTests: XCTestCase {
         XCTAssertEqual(registered?.eligibility, .Warten)
         XCTAssertEqual(registered?.hasCompleteEligibilityApplication, true)
         XCTAssertEqual(registered?.number, "8")
+        try app.test(.GET, statusPath, headers: teamHeaders) {
+            let state = try $0.content.decode(PlayerAccounts.InvitationStatus.self)
+            XCTAssertTrue(state.active)
+            XCTAssertFalse(state.pending)
+        }
+        try app.test(.POST, statusPath, headers: teamHeaders, beforeRequest: {
+            try $0.content.encode(["email": "other@example.org"])
+        }) { XCTAssertEqual($0.status, .conflict) }
         let invoices = try await Rechnung.query(on: app.db).count()
         XCTAssertEqual(invoices, 1)
         let links = db[PlayerAccounts.links]

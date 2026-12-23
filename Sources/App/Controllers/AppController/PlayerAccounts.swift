@@ -17,6 +17,7 @@ enum PlayerAccounts {
         open.post("preview", use: preview)
         open.on(.POST, "activate", body: .collect(maxSize: "11mb"), use: activate)
         let account = protected.grouped("player-account")
+        account.get(":id", "invite", use: invitationStatus)
         account.post(":id", "invite", use: invite)
         account.get("me", use: profile)
         account.get("dashboard", use: dashboard)
@@ -161,8 +162,7 @@ enum PlayerAccounts {
         }
     }
 
-    @Sendable
-    static func invite(_ req: Request) async throws -> HTTPStatus {
+    private static func invitationPlayer(_ req: Request) async throws -> Player {
         let user = try req.auth.require(User.self)
         let id = try req.parameters.require("id", as: UUID.self)
         let player: Player
@@ -173,6 +173,37 @@ enum PlayerAccounts {
             guard user.type == .team else { throw Abort(.forbidden) }
             player = try await ApplicationAccess.requirePlayer(id, req: req)
         }
+        return player
+    }
+
+    struct InvitationStatus: Content {
+        let active: Bool
+        let pending: Bool
+    }
+
+    @Sendable
+    static func invitationStatus(_ req: Request) async throws -> InvitationStatus {
+        let player = try await invitationPlayer(req)
+        let id = try player.requireID()
+        let links = try DisciplineService(db: req.db).collection(Self.links)
+        guard let row = try await links.findOne(["_id": id.uuidString]).get() else {
+            return InvitationStatus(active: false, pending: false)
+        }
+        guard let key = row["userId"] as? String, let uid = UUID(uuidString: key) else {
+            throw Abort(.internalServerError)
+        }
+        if try await User.find(uid, on: req.db) != nil {
+            return InvitationStatus(active: true, pending: false)
+        }
+        guard row["digest"] != nil else { return InvitationStatus(active: false, pending: false) }
+        let link = try BSONDecoder().decode(Link.self, from: row)
+        let valid = !link.change && link.expires > Date() && (link.teamId == nil || link.teamId == player.$team.id)
+        return InvitationStatus(active: false, pending: valid)
+    }
+
+    @Sendable
+    static func invite(_ req: Request) async throws -> HTTPStatus {
+        let player = try await invitationPlayer(req)
         let email = try address(req.content.decode(Contact.self).email)
         try await send(req, player: player, email: email, change: false)
         return .noContent
