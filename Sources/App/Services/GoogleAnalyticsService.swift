@@ -10,6 +10,15 @@ struct GA4Configuration {
     let propertyID: String
     let streamID: String
     let credential: GA4Credential
+    var additionalStreamIDs: [String] = []
+
+    var streamIDs: [String] { [streamID] + additionalStreamIDs }
+    var streamFilter: [String: Any] {
+        if streamIDs.count == 1 {
+            return ["filter": ["fieldName": "streamId", "stringFilter": ["matchType": "EXACT", "value": streamID]]]
+        }
+        return ["filter": ["fieldName": "streamId", "inListFilter": ["values": streamIDs]]]
+    }
 
     static func load(environment: (String) -> String? = Environment.get) throws -> GA4Configuration? {
         guard environment("GA4_ENABLED") == "true" else { return nil }
@@ -31,7 +40,7 @@ struct GA4Configuration {
     static func validID(_ value: String) -> Bool {
         !value.isEmpty && value.utf8.allSatisfy { (48...57).contains($0) }
     }
-    var key: String { "ga4:\(propertyID):\(streamID)" }
+    var key: String { "ga4:\(propertyID):\(streamIDs.joined(separator: ","))" }
     static func day(_ date: Date, daysAgo: Int = 0) -> String {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(identifier: "Europe/Vienna")!
@@ -96,7 +105,7 @@ struct GA4Report {
             "dateRanges": [["startDate": day, "endDate": day]],
             "dimensions": dimensions.map { ["name": $0] },
             "metrics": metrics.map { ["name": $0] },
-            "dimensionFilter": ["filter": ["fieldName": "streamId", "stringFilter": ["matchType": "EXACT", "value": configuration.streamID]]],
+            "dimensionFilter": configuration.streamFilter,
             "orderBys": dimensions.map { ["dimension": ["dimensionName": $0]] },
             "offset": offset, "limit": 10000, "returnPropertyQuota": true
         ])
@@ -323,6 +332,7 @@ actor GoogleAnalyticsService {
 }
 
 struct GA4ServiceKey: StorageKey { typealias Value = GoogleAnalyticsService }
+struct GA4AppServicesKey: StorageKey { typealias Value = [String: GoogleAnalyticsService] }
 struct GA4ConfigurationErrorKey: StorageKey { typealias Value = Bool }
 
 struct GoogleAnalyticsJob: AsyncScheduledJob {
@@ -349,6 +359,26 @@ func configureGoogleAnalytics(_ app: Application) {
             return
         }
         app.storage[GA4ServiceKey.self] = try GoogleAnalyticsService(configuration: config)
+        // The two native Firebase streams belong to the same existing Google Analytics property.
+        // Query them together for deduplicated overall app counts or independently by platform.
+        let ios = Environment.get("GA4_IOS_STREAM_ID") ?? "13405660807"
+        let android = Environment.get("GA4_ANDROID_STREAM_ID") ?? "13405645757"
+        if GA4Configuration.validID(ios), GA4Configuration.validID(android), ios != android,
+           ios != config.streamID, android != config.streamID {
+            var combined = GA4Configuration(propertyID: config.propertyID, streamID: ios, credential: config.credential)
+            combined.additionalStreamIDs = [android]
+            app.storage[GA4AppServicesKey.self] = [
+                "app": try GoogleAnalyticsService(configuration: combined),
+                "ios": try GoogleAnalyticsService(configuration: .init(propertyID: config.propertyID, streamID: ios, credential: config.credential)),
+                "android": try GoogleAnalyticsService(configuration: .init(propertyID: config.propertyID, streamID: android, credential: config.credential))
+            ]
+        }
+        let pulse = Environment.get("GA4_PULSE_STREAM_ID") ?? "16614608090"
+        if GA4Configuration.validID(pulse), ![ios, android, config.streamID].contains(pulse) {
+            var channels = app.storage[GA4AppServicesKey.self] ?? [:]
+            channels["pulse"] = try GoogleAnalyticsService(configuration: .init(propertyID: config.propertyID, streamID: pulse, credential: config.credential))
+            app.storage[GA4AppServicesKey.self] = channels
+        }
         app.queues.schedule(GoogleAnalyticsJob()).hourly().at(5)
         app.lifecycle.use(GoogleAnalyticsLifecycle())
         app.logger.info("GA4 importer configured: property \(config.propertyID), stream \(config.streamID); startup + hourly")
@@ -359,11 +389,26 @@ func configureGoogleAnalytics(_ app: Application) {
 }
 
 extension AdminController {
-    func setupAnalyticsRoutes(on routes: RoutesBuilder) {
-        routes.get("analytics", "realtime") { req async throws -> Response in
+    private func analyticsService(for req: Request) throws -> GoogleAnalyticsService {
+        let channel = req.query[String.self, at: "channel"] ?? "homepage"
+        if channel == "homepage" {
             guard let service = req.application.storage[GA4ServiceKey.self] else {
                 throw Abort(.serviceUnavailable, reason: "Analytics ist im Backend nicht konfiguriert.")
             }
+            return service
+        }
+        guard ["app", "ios", "android", "pulse"].contains(channel) else {
+            throw Abort(.badRequest, reason: "Unbekannter Analytics-Kanal.")
+        }
+        guard let service = req.application.storage[GA4AppServicesKey.self]?[channel] else {
+            throw Abort(.serviceUnavailable, reason: "App-Analytics ist im Backend nicht konfiguriert.")
+        }
+        return service
+    }
+
+    func setupAnalyticsRoutes(on routes: RoutesBuilder) {
+        routes.get("analytics", "realtime") { req async throws -> Response in
+            let service = try self.analyticsService(for: req)
             do {
                 let payload = try await service.realtime(client: req.client)
                 let response = try await payload.encodeResponse(for: req)
@@ -376,11 +421,9 @@ extension AdminController {
             }
         }
         routes.get("analytics", "dashboard") { req async throws -> Response in
-            guard let service = req.application.storage[GA4ServiceKey.self] else {
-                throw Abort(.serviceUnavailable, reason: "Analytics ist nicht konfiguriert. GA4_ENABLED und Zugangsdaten im Backend prüfen.")
-            }
+            let service = try self.analyticsService(for: req)
             do {
-                let payload = try await service.dashboard(app: req.application, preset: req.query[String.self, at: "range"] ?? "7d", from: req.query[String.self, at: "from"], to: req.query[String.self, at: "to"])
+                let payload = try await service.dashboard(app: req.application, preset: req.query[String.self, at: "range"] ?? "7d", from: req.query[String.self, at: "from"], to: req.query[String.self, at: "to"], extended: req.query[String.self, at: "channel"] != nil)
                 let response = try await payload.encodeResponse(for: req)
                 response.headers.replaceOrAdd(name: .cacheControl, value: "no-store")
                 return response
