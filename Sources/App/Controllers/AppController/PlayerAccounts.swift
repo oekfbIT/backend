@@ -19,6 +19,9 @@ enum PlayerAccounts {
         let account = protected.grouped("player-account")
         account.post(":id", "invite", use: invite)
         account.get("me", use: profile)
+        account.get("dashboard", use: dashboard)
+        account.put("lineup", ":id", use: setNumber)
+        account.delete("lineup", ":id", use: withdraw)
         account.patch("me", use: update)
         account.post("logout", use: logout)
     }

@@ -37,7 +37,7 @@ final class PlayerAccountTests: XCTestCase {
         let id = UUID()
         let player = Player(id: id, sid: "1", image: nil, team_oeid: nil, email: nil, name: "Ada Test",
                             number: "9", birthday: "", teamID: nil, nationality: "", position: "", eligibility: .Spielberechtigt,
-                            registerDate: "", identification: nil, status: true)
+                            registerDate: "", identification: nil, status: true, bank: false)
         try await player.create(on: app.db)
         let admin = User(id: UUID(), userID: "test", type: .admin, firstName: "Admin", lastName: "Test",
                          email: "office@example.org", passwordHash: "")
@@ -121,6 +121,36 @@ final class PlayerAccountTests: XCTestCase {
             let account = try $0.content.decode(PlayerAccounts.Account.self)
             XCTAssertEqual(account.phone, "0123456789")
             XCTAssertEqual(account.email, updated?.email)
+        }
+        let opponent = Team(id: UUID(), sid: "OTHER", userId: nil, leagueId: nil, leagueCode: nil, points: 0,
+            coverimg: "", logo: "", teamName: "Opponent", foundationYear: nil, membershipSince: nil,
+            averageAge: "0", coach: nil, captain: nil, trikot: Trikot(home: "", away: ""), balance: 0,
+            usremail: nil, usrpass: nil, usrtel: nil)
+        try await opponent.create(on: app.db)
+        let game = try Match(id: UUID(), details: .init(gameday: 3, date: Date().addingTimeInterval(3600)),
+            homeTeamId: opponent.requireID(), awayTeamId: team.requireID(), homeBlanket: nil, awayBlanket: nil,
+            score: .init(home: 0, away: 0), status: .pending)
+        try await game.create(on: app.db)
+        let path = "player-account/lineup/" + (try game.requireID()).uuidString
+        for n in [0, 9, 17] {
+            try app.test(.PUT, path, headers: auth, beforeRequest: { try $0.content.encode(["number": n]) }) {
+                XCTAssertEqual($0.status, n == 0 ? .badRequest : .noContent, $0.body.string)
+            }
+        }
+        try app.test(.GET, "player-account/dashboard", headers: auth) {
+            XCTAssertEqual($0.status, .ok, $0.body.string)
+            let dashboard = try $0.content.decode(PlayerAccounts.Dashboard.self)
+            XCTAssertEqual(dashboard.fixture?.number, 17)
+            XCTAssertEqual(dashboard.fixture?.away.id, team.id)
+        }
+        try app.test(.DELETE, path, headers: auth) { XCTAssertEqual($0.status, .noContent) }
+        let result = try await Match.find(game.id, on: app.db)
+        XCTAssertEqual(result?.awayBlanket?.players.count, 0)
+        XCTAssertNil(result?.homeBlanket)
+        game.status = .first
+        try await game.update(on: app.db)
+        try app.test(.PUT, path, headers: auth, beforeRequest: { try $0.content.encode(["number": 7]) }) {
+            XCTAssertEqual($0.status, .conflict)
         }
         try await app.test(.POST, "player-account/logout", headers: auth) { XCTAssertEqual($0.status, .noContent) }
         try await app.test(.GET, "player-account/me", headers: auth) { XCTAssertEqual($0.status, .unauthorized) }

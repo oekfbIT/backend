@@ -1,0 +1,123 @@
+import Vapor
+import Fluent
+import MongoKitten
+
+extension PlayerAccounts {
+    struct Club: Content {
+        let id: UUID
+        let name: String
+        let logo: String
+        init(_ team: Team) throws {
+            id = try team.requireID()
+            name = team.teamName
+            logo = team.logo
+        }
+    }
+    struct Fixture: Content {
+        let id: UUID
+        let date: Date
+        let location: String?
+        let home: Club
+        let away: Club
+        let number: Int?
+        let taken: [Int]
+        let restriction: String?
+    }
+    struct Dashboard: Content {
+        let id: UUID
+        let name: String
+        let image: String?
+        let position: String
+        let number: String
+        let team: Club?
+        let stats: PlayerStats
+        let fixture: Fixture?
+    }
+
+    static func validateEntry(_ player: Player, match: Match, date: Date, db: Database) async throws {
+        guard player.bank != true, [.Spielberechtigt, .Gesperrt].contains(player.eligibility) else {
+            throw Abort(.forbidden, reason: "Du bist für die Aufstellung nicht freigegeben.")
+        }
+        try YellowCardSuspension.requireEligible(player, for: match, at: date)
+        try await DisciplinarySuspensions(db: db).requireEligible([player.requireID()], for: match, at: date)
+    }
+
+    @Sendable static func dashboard(_ req: Request) async throws -> Dashboard {
+        let (_, player) = try await owner(req)
+        let id = try player.requireID()
+        var club: Club?
+        var fixture: Fixture?
+        if let team = try await player.$team.get(on: req.db) {
+            club = try Club(team)
+            if let match = try await DisciplinarySuspensions(db: req.db).nextFixture(for: team.requireID()),
+               let date = match.details.date {
+                let home = try await match.$homeTeam.get(on: req.db)
+                let away = try await match.$awayTeam.get(on: req.db)
+                let roster = (home.id == team.id ? match.homeBlanket : match.awayBlanket)?.players ?? []
+                let number = roster.first { $0.id == id }?.number
+                var restriction: String?
+                do { try await validateEntry(player, match: match, date: date, db: req.db) }
+                catch let error as Abort where error.status == .forbidden { restriction = error.reason }
+                if number == nil && roster.count >= 12 { restriction = "Die Aufstellung ist voll." }
+                fixture = try Fixture(id: match.requireID(), date: date, location: match.details.location,
+                    home: Club(home), away: Club(away), number: number,
+                    taken: roster.filter { $0.id != id }.map(\.number), restriction: restriction)
+            }
+        }
+        return try await Dashboard(id: id, name: player.name, image: player.image, position: player.position,
+            number: player.number, team: club, stats: player.getStats(on: req.db).get(), fixture: fixture)
+    }
+
+    struct Jersey: Content { let number: Int }
+    @Sendable static func setNumber(_ req: Request) async throws -> HTTPStatus {
+        try await edit(req, number: req.content.decode(Jersey.self).number)
+    }
+    @Sendable static func withdraw(_ req: Request) async throws -> HTTPStatus {
+        try await edit(req, number: nil)
+    }
+
+    static func edit(_ req: Request, number: Int?) async throws -> HTTPStatus {
+        let (_, player) = try await owner(req)
+        let id = try player.requireID()
+        let matchID = try req.parameters.require("id", as: UUID.self)
+        let store = DisciplineService(db: req.db)
+        let conflict = Abort(.conflict, reason: "Spiel oder Aufstellung geändert. Bitte aktualisieren.")
+        // Compare the original BSON side on write so simultaneous edits cannot overwrite teammates.
+        guard let teamID = player.$team.id,
+              let snapshot = try await store.collection(Match.schema).findOne(["_id": matchID.uuidString]).get(),
+              let match = try await DisciplinarySuspensions(db: req.db).nextFixture(for: teamID),
+              match.id == matchID, let date = match.details.date, date > Date(),
+              let team = try await Team.find(teamID, on: req.db) else { throw conflict }
+        let home = match.$homeTeam.id == teamID
+        let side = home ? "homeBlanket" : "awayBlanket"
+        var sheet = (home ? match.homeBlanket : match.awayBlanket) ??
+            Blankett(name: team.teamName, dress: home ? team.trikot.home : team.trikot.away, logo: team.logo, players: [])
+        let index = sheet.players.firstIndex { $0.id == id }
+        if let number {
+            guard (1...99).contains(number) else { throw Abort(.badRequest, reason: "Nummer von 1 bis 99 eingeben.") }
+            try await validateEntry(player, match: match, date: date, db: req.db)
+            guard !sheet.players.contains(where: { $0.id != id && $0.number == number }) else {
+                throw Abort(.conflict, reason: "Diese Nummer ist bereits vergeben.")
+            }
+            if let index { sheet.players[index].number = number }
+            else {
+                guard sheet.players.count < 12 else { throw Abort(.conflict, reason: "Die Aufstellung ist voll.") }
+                sheet.players.append(.init(id: id, sid: player.sid, name: player.name, number: number,
+                    image: player.image, yellowCard: 0, redYellowCard: 0, redCard: 0))
+            }
+        } else {
+            guard let index else { throw conflict }
+            sheet.players.remove(at: index)
+        }
+        var filter: Document = ["_id": matchID.uuidString, "status": GameStatus.pending.rawValue,
+                                "details.date": ["$gt": Date(), "$eq": date] as Document]
+        filter[home ? "homeTeam" : "awayTeam"] = teamID.uuidString
+        filter[side] = snapshot[side] ?? Null()
+        var fields = Document()
+        fields[side] = try BSONEncoder().encode(sheet)
+        guard try await store.set(Match.schema, where: filter, changes: ["$set": fields]) else { throw conflict }
+        do { try await StatsCacheManager.invalidatePlayerStats(for: [id], on: req.db).get() }
+        catch { req.logger.warning("Player lineup cache invalidation failed: \(error)") }
+        return .noContent
+    }
+}
