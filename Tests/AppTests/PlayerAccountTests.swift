@@ -54,6 +54,10 @@ final class PlayerAccountTests: XCTestCase {
             XCTAssertEqual($0.status, .noContent)
         }
         XCTAssertEqual(token.count, 72)
+        for type in [LegalDocumentType.privacy, .regeln, .ligaordnung] {
+            let section = LegalSection(id: UUID(), documentType: type, heading: "Titel", content: "Text", position: 1)
+            try await section.create(on: app.db)
+        }
         let original = token
         let user = User(id: UUID(), userID: "team", type: .team, firstName: "Team", lastName: "Test",
                         email: "team@example.org", passwordHash: "")
@@ -82,11 +86,18 @@ final class PlayerAccountTests: XCTestCase {
         try await app.test(.POST, "player-account/preview", beforeRequest: { try $0.content.encode(input) }) {
             XCTAssertEqual($0.status, .ok)
         }
-        for expected in [HTTPStatus.noContent, .gone] {
+        let terms = try await PlayerAccounts.SignupTerms.current(on: app.db)
+        for expected in [HTTPStatus.badRequest, .conflict, .noContent, .gone] {
+            let input = PlayerAccounts.Activation(token: token, first: "Ada", last: "Test", phone: input["phone"],
+                password: input["password"], accepted: expected != .badRequest,
+                revision: expected == .conflict ? "outdated" : terms.revision)
             try await app.test(.POST, "player-account/activate", beforeRequest: { try $0.content.encode(input) }) {
                 XCTAssertEqual($0.status, expected)
             }
         }
+        let receipt = try await links.findOne(["_id": id.uuidString]).get()
+        XCTAssertEqual(receipt?["legalRevision"] as? String, terms.revision)
+        XCTAssertNotNil(receipt?["legalAcceptedAt"])
         let saved = try await Player.find(id, on: app.db)
         XCTAssertEqual(saved?.email, email)
         var auth = HTTPHeaders()

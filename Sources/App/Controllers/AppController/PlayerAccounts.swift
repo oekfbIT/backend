@@ -42,8 +42,34 @@ enum PlayerAccounts {
         let last: String?
         let phone: String?
         let password: String?
+        let accepted: Bool?
+        let revision: String?
     }
-    struct Preview: Content { let name: String; let email: String; let change: Bool }
+    struct Preview: Content { let name: String; let email: String; let change: Bool; let legal: SignupTerms? }
+
+    struct SignupTerms: Content {
+        struct Section: Content {
+            let title: String
+            let content: String
+        }
+        let revision: String
+        let documents: [String: [Section]]
+
+        static func current(on db: Database) async throws -> SignupTerms {
+            var documents: [String: [Section]] = [:]
+            for type in [LegalDocumentType.privacy, .ligaordnung, .regeln] {
+                let response = try await LegalDocumentSupport.response(for: type, on: db)
+                guard response.sections.contains(where: { !$0.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) else {
+                    throw Abort(.serviceUnavailable, reason: "Die Dokumente sind derzeit nicht verfügbar. Bitte später erneut versuchen.")
+                }
+                documents[type.rawValue] = response.sections.map { Section(title: $0.title, content: $0.content) }
+            }
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+            let data = try encoder.encode(documents)
+            return SignupTerms(revision: PlayerAccounts.digest(String(decoding: data, as: UTF8.self)), documents: documents)
+        }
+    }
     static var invalid: Abort { Abort(.gone, reason: "Link ungültig oder abgelaufen. Bitte einen neuen Link anfordern.") }
 
     static func address(_ raw: String) throws -> String {
@@ -137,7 +163,8 @@ enum PlayerAccounts {
     @Sendable
     static func preview(_ req: Request) async throws -> Preview {
         let (link, player) = try await pending(req, token: req.content.decode(Activation.self).token)
-        return Preview(name: player.name, email: link.address, change: link.change)
+        let legal = link.change ? nil : try await SignupTerms.current(on: req.db)
+        return Preview(name: player.name, email: link.address, change: link.change, legal: legal)
     }
 
     @Sendable
@@ -146,12 +173,25 @@ enum PlayerAccounts {
         let (link, player) = try await pending(req, token: input.token)
         try await available(link.address, req: req)
         let user: User
+        var claim: Document = ["$unset": ["digest": 1] as Document]
         if link.change {
             guard let existing = try await User.find(link.userId, on: req.db), existing.type == .player else { throw invalid }
             user = existing
             user.email = link.address
             user.verified = true
         } else {
+            guard input.accepted == true else {
+                throw Abort(.badRequest, reason: "Bitte Datenschutz, Ligaordnung und Spielregeln bestätigen.")
+            }
+            let terms = try await SignupTerms.current(on: req.db)
+            guard input.revision == terms.revision else {
+                throw Abort(.conflict, reason: "Die Dokumente wurden aktualisiert. Bitte die Seite neu laden und erneut prüfen.")
+            }
+            // Archive each distinct set once, even when many players accept the same text.
+            let archive = try DisciplineService(db: req.db).collection("player_signup_terms")
+            let snapshot = try BSONEncoder().encode(terms)
+            try MongoCommentaryStore.check(try await archive.upsert(["$setOnInsert": snapshot], where: ["_id": terms.revision]).get())
+            claim["$set"] = ["legalRevision": terms.revision, "legalAcceptedAt": Date()] as Document
             let first = input.first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             let last = input.last?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             guard (1...80).contains(first.count), (1...80).contains(last.count),
@@ -164,7 +204,7 @@ enum PlayerAccounts {
         }
         let store = DisciplineService(db: req.db)
         guard try await store.set(links, where: ["_id": link._id.uuidString, "digest": digest(input.token),
-            "expires": ["$gt": Date()] as Document], changes: ["$unset": ["digest": 1] as Document]) else { throw invalid }
+            "expires": ["$gt": Date()] as Document], changes: claim) else { throw invalid }
         if link.change { try await user.update(on: req.db) }
         else { try await user.create(on: req.db) }
         player.email = user.email

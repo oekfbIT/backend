@@ -355,18 +355,13 @@ extension EmailController {
             return try deliver(recipient, token)
         }
         try applySMTPConfig(req)
-        let home = Environment.get("REGISTRATION_WEB_BASE_URL") ?? "https://www.oekfb.eu"
         let pulse = Environment.get("PLAYER_PULSE_URL") ?? "https://pitch-pulse-pro-little.base44.app"
         let action = change ? "E-Mail-Adresse bestätigen" : "Spielerprofil erstellen"
         let body = """
         \(action)
 
-        Öffne einen der beiden Links innerhalb von 48 Stunden.
+        Öffne diesen persönlichen Link innerhalb von 48 Stunden.
 
-        ÖKFB
-        \(home)/#/spielerkonto?token=\(token)
-
-        Pulse
         \(pulse)/spielerkonto#token=\(token)
 
         Dieser Link ist persönlich und nur einmal gültig. Falls du diese Nachricht nicht erwartet hast, ignoriere sie bitte.
