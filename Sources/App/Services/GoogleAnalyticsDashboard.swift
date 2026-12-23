@@ -71,7 +71,7 @@ struct GA4DashboardRange: Content {
 
     func request(configuration: GA4Configuration, report: GA4Report, limit: Int, chronological: Bool = false) throws -> Data {
         let filters: [[String: Any]] = [
-            ["filter": ["fieldName": "streamId", "stringFilter": ["matchType": "EXACT", "value": configuration.streamID]]],
+            configuration.streamFilter,
             ["filter": ["fieldName": "dateHourMinute", "numericFilter": ["operation": "GREATER_THAN_OR_EQUAL", "value": ["int64Value": startMinute]]]],
             ["filter": ["fieldName": "dateHourMinute", "numericFilter": ["operation": "LESS_THAN", "value": ["int64Value": endMinute]]]]
         ]
@@ -84,6 +84,24 @@ struct GA4DashboardRange: Content {
             "dimensionFilter": ["andGroup": ["expressions": filters]], "orderBys": order,
             "limit": limit, "returnPropertyQuota": true
         ])
+    }
+
+    func previous() -> Self? {
+        guard preset != "all", let zone = TimeZone(identifier: timeZone) else { return nil }
+        let iso = ISO8601DateFormatter()
+        guard let currentStart = iso.date(from: start), let currentEnd = iso.date(from: end) else { return nil }
+        let previousStart = currentStart.addingTimeInterval(-currentEnd.timeIntervalSince(currentStart))
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = zone
+        formatter.dateFormat = "yyyy-MM-dd"
+        let first = formatter.string(from: previousStart)
+        let last = formatter.string(from: currentStart.addingTimeInterval(-60))
+        formatter.dateFormat = "yyyyMMddHHmm"
+        return .init(preset: preset, start: iso.string(from: previousStart), end: start,
+                     timeZone: timeZone, granularity: granularity, provisional: provisional,
+                     startDate: first, endDate: last, startMinute: formatter.string(from: previousStart),
+                     endMinute: formatter.string(from: currentStart))
     }
 }
 
@@ -144,8 +162,8 @@ extension GoogleAnalyticsService {
         return zone
     }
 
-    func makeDashboard(client: Client, range: GA4DashboardRange) async throws -> GA4Dashboard {
-        let specs: [GA4Report] = [
+    func makeDashboard(client: Client, range: GA4DashboardRange, extended: Bool = false) async throws -> GA4Dashboard {
+        var specs: [GA4Report] = [
             GA4Dashboard.overview,
             .init(name: "visitors", dimensions: ["newVsReturning"], metrics: ["totalUsers"]),
             .init(name: "trend", dimensions: [range.granularity], metrics: ["activeUsers", "sessions", "screenPageViews"]),
@@ -157,11 +175,34 @@ extension GoogleAnalyticsService {
             .init(name: "events", dimensions: ["eventName"], metrics: ["eventCount", "totalUsers"]),
             .init(name: "hosts", dimensions: ["hostName"], metrics: ["screenPageViews", "totalUsers"])
         ]
+        if extended {
+            specs += [
+                .init(name: "screens", dimensions: ["unifiedScreenName"], metrics: ["screenPageViews", "activeUsers", "userEngagementDuration"]),
+                .init(name: "weekdays", dimensions: ["dayOfWeek"], metrics: ["screenPageViews", "eventCount", "activeUsers", "userEngagementDuration"]),
+                .init(name: "activity_hours", dimensions: ["dayOfWeek", "hour"], metrics: ["screenPageViews", "eventCount", "userEngagementDuration"]),
+                .init(name: "platforms", dimensions: ["platform"], metrics: ["activeUsers", "sessions", "screenPageViews"]),
+                .init(name: "versions", dimensions: ["platform", "appVersion"], metrics: ["activeUsers", "sessions"]),
+                .init(name: "cities", dimensions: ["country", "city"], metrics: ["activeUsers", "sessions"]),
+                .init(name: "operating_systems", dimensions: ["operatingSystem"], metrics: ["activeUsers", "sessions"])
+            ]
+            if range.previous() != nil {
+                specs.append(.init(name: "previous_overview", dimensions: [], metrics: GA4Dashboard.overview.metrics))
+            }
+        }
         var reports: [String: GA4Dashboard.Report] = [:]
         var totals: [String: String] = [:]
         for report in specs {
-            let limit = report.name == "trend" ? 500 : report.name == "overview" ? 1 : 20
-            let body = try range.request(configuration: configuration, report: report, limit: limit, chronological: report.name == "trend")
+            let limit: Int
+            switch report.name {
+            case "trend": limit = 500
+            case "overview", "previous_overview": limit = 1
+            case "activity_hours": limit = 168
+            case "weekdays": limit = 7
+            case "events", "screens": limit = extended ? 100 : 20
+            default: limit = 20
+            }
+            let reportRange = report.name == "previous_overview" ? (range.previous() ?? range) : range
+            let body = try reportRange.request(configuration: configuration, report: report, limit: limit, chronological: report.name == "trend")
             let response = try await fetchReport(client: client, report: report, body: body)
             guard response.metadata?.timeZone == range.timeZone else { dashboardTimeZone = nil; throw GA4Error.invalidResponse }
             var rows: [GA4Snapshot.Row] = []
@@ -178,26 +219,27 @@ extension GoogleAnalyticsService {
             reports[report.name] = .init(rows: rows, rowCount: count, limited: count > rows.count,
                 thresholded: response.metadata?.subjectToThresholding == true, sampled: !(response.metadata?.samplingMetadatas ?? []).isEmpty, dataLoss: response.metadata?.dataLossFromOtherRow == true)
         }
-        return .init(schemaVersion: 1, propertyID: configuration.propertyID, streamID: configuration.streamID, range: range,
+        return .init(schemaVersion: extended ? 2 : 1, propertyID: configuration.propertyID, streamID: configuration.streamIDs.joined(separator: ","), range: range,
                      fetchedAt: ISO8601DateFormatter().string(from: Date()), metrics: GA4Dashboard.metrics(totals), reports: reports, cached: false)
     }
 
-    func dashboard(app: Application, preset: String, from: String?, to: String?) async throws -> GA4Dashboard {
+    func dashboard(app: Application, preset: String, from: String?, to: String?, extended: Bool = false) async throws -> GA4Dashboard {
         guard [from, to].compactMap({ $0 }).allSatisfy({ $0.count <= 10 }), preset.count <= 10,
               preset == "custom" || (from == nil && to == nil) else { throw Abort(.badRequest, reason: "Ungültige Zeitraumparameter.") }
         // Structural validation first; exact future-date validation follows in the property timezone.
         _ = try GA4DashboardRange.resolve(preset: preset, from: from, to: to, now: Date().addingTimeInterval(24 * 3600), zone: TimeZone(secondsFromGMT: 0)!)
-        let key = "\(configuration.key):dashboard:v2:\(preset):\(from ?? ""):\(to ?? "")"
+        let version = extended ? "v3" : "v2"
+        let key = "\(configuration.key):dashboard:\(version):\(preset):\(from ?? ""):\(to ?? "")"
         if let task = dashboardPending[key] { return try await task.value }
         guard dashboardPending.count < 3 else { throw Abort(.tooManyRequests, reason: "Analytics lädt bereits. Bitte kurz warten.") }
-        let cacheKey = "\(configuration.key):dashboard:v1:\(preset)"
+        let cacheKey = "\(configuration.key):dashboard:\(extended ? "v3" : "v1"):\(preset)"
         let task = Task<GA4Dashboard, Error> {
             let database = try self.mongo(app)
             if let cached = try await database["analytics_dashboard_cache"].findOne(["_id": cacheKey], as: GA4DashboardCache.self).get(),
                cached.requestedFrom == from, cached.requestedTo == to, cached.savedAt > Date().addingTimeInterval(-300) { return cached.payload.fromCache() }
             let zone = try await self.dashboardZone(client: app.client)
             let range = try GA4DashboardRange.resolve(preset: preset, from: from, to: to, zone: zone)
-            let payload = try await self.makeDashboard(client: app.client, range: range)
+            let payload = try await self.makeDashboard(client: app.client, range: range, extended: extended)
             let write = try await database["analytics_dashboard_cache"].upsertEncoded(GA4DashboardCache(_id: cacheKey, savedAt: Date(), payload: payload, requestedFrom: from, requestedTo: to), where: ["_id": cacheKey]).get()
             try Self.checkWrite(write)
             return payload

@@ -3,6 +3,7 @@ import Vapor
 
 struct GA4Realtime: Content {
     let schemaVersion: Int
+    let streamID: String
     let fetchedAt: String
     let activeUsers30: Double
     let activeUsers5: Double
@@ -12,7 +13,7 @@ struct GA4Realtime: Content {
     let events: [GA4Snapshot.Row]
 
     static func request(configuration: GA4Configuration, report: GA4Report, lastFive: Bool = false) throws -> Data {
-        var filters: [[String: Any]] = [["filter": ["fieldName": "streamId", "stringFilter": ["matchType": "EXACT", "value": configuration.streamID]]]]
+        var filters: [[String: Any]] = [configuration.streamFilter]
         if lastFive { filters.append(["filter": ["fieldName": "minutesAgo", "numericFilter": ["operation": "LESS_THAN_OR_EQUAL", "value": ["int64Value": "4"]]]]) }
         return try JSONSerialization.data(withJSONObject: [
             "dimensions": report.dimensions.map { ["name": $0] }, "metrics": report.metrics.map { ["name": $0] },
@@ -41,7 +42,7 @@ extension GoogleAnalyticsService {
         func value(_ name: String, _ metric: String) -> Double {
             Double(results[name]?.first?.metrics[metric] ?? "0") ?? 0
         }
-        return .init(schemaVersion: 1, fetchedAt: ISO8601DateFormatter().string(from: Date()), activeUsers30: value("totals", "activeUsers"), activeUsers5: value("five", "activeUsers"), pageViews30: value("totals", "screenPageViews"), eventCount30: value("totals", "eventCount"), minutes: results["minutes"] ?? [], events: results["events"] ?? [])
+        return .init(schemaVersion: 2, streamID: configuration.streamIDs.joined(separator: ","), fetchedAt: ISO8601DateFormatter().string(from: Date()), activeUsers30: value("totals", "activeUsers"), activeUsers5: value("five", "activeUsers"), pageViews30: value("totals", "screenPageViews"), eventCount30: value("totals", "eventCount"), minutes: results["minutes"] ?? [], events: results["events"] ?? [])
     }
     func realtime(client: Client) async throws -> GA4Realtime {
         if let cached = realtimeCache, cached.expires > Date() { return cached.payload }

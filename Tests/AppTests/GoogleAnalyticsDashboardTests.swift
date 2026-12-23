@@ -54,6 +54,41 @@ final class GoogleAnalyticsDashboardTests: XCTestCase {
         try AdminController(path: "admin").boot(routes: app.routes)
         try app.test(.GET, "/admin/analytics/dashboard?range=7d") { response in XCTAssertEqual(response.status, .unauthorized) }
     }
+    func testCombinedAppFilterAndPriorPeriod() throws {
+        let original = try GoogleAnalyticsTests().config()
+        var app = GA4Configuration(propertyID: original.propertyID, streamID: "13405660807", credential: original.credential)
+        app.additionalStreamIDs = ["13405645757"]
+        let range = try GA4DashboardRange.resolve(preset: "7d", from: nil, to: nil, now: now, zone: zone)
+        let previous = try XCTUnwrap(range.previous())
+        XCTAssertEqual(previous.end, range.start)
+        XCTAssertEqual(previous.start, "2026-09-01T12:30:00Z")
+        let request = try range.request(configuration: app, report: GA4Dashboard.overview, limit: 1)
+        let raw = String(decoding: request, as: UTF8.self)
+        XCTAssertTrue(raw.contains("inListFilter"))
+        XCTAssertTrue(raw.contains("13405660807"))
+        XCTAssertTrue(raw.contains("13405645757"))
+        XCTAssertFalse(raw.contains(original.streamID))
+        XCTAssertNotEqual(app.key, original.key)
+    }
+
+    func testLiveExtendedAppDashboardWhenRequested() async throws {
+        guard let path = Environment.get("GA4_LIVE_CREDENTIALS_PATH") else { throw XCTSkip("Opt-in live test") }
+        let json = try String(contentsOfFile: path)
+        let original = try XCTUnwrap(GA4Configuration.load { ["GA4_ENABLED": "true", "GA4_SERVICE_ACCOUNT_JSON": json][$0] })
+        var config = GA4Configuration(propertyID: original.propertyID, streamID: "13405660807", credential: original.credential)
+        config.additionalStreamIDs = ["13405645757"]
+        let app = Application(.testing)
+        defer { app.shutdown() }
+        let service = try GoogleAnalyticsService(configuration: config)
+        let zone = try await service.dashboardZone(client: app.client)
+        let range = try GA4DashboardRange.resolve(preset: "7d", from: nil, to: nil, zone: zone)
+        let payload = try await service.makeDashboard(client: app.client, range: range, extended: true)
+        XCTAssertEqual(payload.streamID, "13405660807,13405645757")
+        XCTAssertNotNil(payload.reports["activity_hours"])
+        XCTAssertNotNil(payload.reports["previous_overview"])
+        let realtime = try await service.fetchRealtime(client: app.client)
+        XCTAssertEqual(realtime.streamID, payload.streamID)
+    }
     func testLiveDashboardWhenRequested() async throws {
         guard let path = Environment.get("GA4_LIVE_CREDENTIALS_PATH") else { throw XCTSkip("Opt-in live test") }
         let json = try String(contentsOfFile: path)
