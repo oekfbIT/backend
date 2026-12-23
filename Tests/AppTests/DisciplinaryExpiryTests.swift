@@ -5,6 +5,27 @@ import MongoKitten
 import XCTVapor
 
 final class DisciplinaryExpiryTests: XCTestCase {
+    func testSubjectNoticeIncludesRecordedDates() {
+        let issued = Date(timeIntervalSince1970: 1_800_000_000)
+        let deadline = issued.addingTimeInterval(3600)
+        let received = issued.addingTimeInterval(1800)
+        let closed = deadline.addingTimeInterval(15)
+        let author = UUID(), team = UUID()
+        let verdict = DisciplinaryVerdict(kind: .warning, reason: "Test", amountCents: nil, startsAt: nil, endsAt: nil)
+        let subject = DisciplinarySubject(playerId: UUID(), teamId: team, name: "Player", number: 9, side: .home,
+                                          provisional: .init(verdict: verdict, issuedAt: issued, authorId: author),
+                                          replyBy: deadline,
+                                          reply: .init(text: "Response", receivedAt: received, authorId: team),
+                                          final: .init(verdict: verdict, issuedAt: closed, authorId: author),
+                                          closedOnReplyExpiryAt: closed)
+        let notice = DisciplineRoutes.SubjectNotice(subject)
+        XCTAssertEqual(notice.provisionalIssuedAt, issued)
+        XCTAssertEqual(notice.replyBy, deadline)
+        XCTAssertEqual(notice.replyReceivedAt, received)
+        XCTAssertEqual(notice.finalIssuedAt, closed)
+        XCTAssertEqual(notice.closedOnReplyExpiryAt, closed)
+    }
+
     func testClosesExpiredDecisionsAndKeepsOriginalTermsAndReplies() async throws {
         guard let uri = Environment.get("DISCIPLINE_TEST_MONGO_URI"),
               var connection = URLComponents(string: uri),

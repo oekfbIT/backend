@@ -19,6 +19,10 @@ enum DisciplineRoutes {
         let matchId: UUID
         let homeName: String?
         let awayName: String?
+        let homeLogo: String?
+        let awayLogo: String?
+        let matchDate: Date?
+        let gameday: Int?
         let created: Date?
         let subjects: [SubjectNotice]
     }
@@ -30,8 +34,11 @@ enum DisciplineRoutes {
         let replyBy: Date?
         let closedOnReplyExpiryAt: Date?
         let provisional: DisciplinaryVerdict?
+        let provisionalIssuedAt: Date?
         let reply: String?
+        let replyReceivedAt: Date?
         let final: DisciplinaryVerdict?
+        let finalIssuedAt: Date?
         let remainingMatches: Int?
         var selectedFixtures: [FixtureOption]? = nil
 
@@ -43,8 +50,11 @@ enum DisciplineRoutes {
             replyBy = subject.replyBy
             closedOnReplyExpiryAt = subject.closedOnReplyExpiryAt
             provisional = subject.provisional?.verdict
+            provisionalIssuedAt = subject.provisional?.issuedAt
             reply = subject.reply?.text
+            replyReceivedAt = subject.reply?.receivedAt
             final = subject.final?.verdict
+            finalIssuedAt = subject.final?.issuedAt
             self.remainingMatches = remainingMatches
         }
     }
@@ -442,6 +452,8 @@ enum DisciplineRoutes {
             if !notices.isEmpty {
                 cases.append(.init(id: entry.id, matchId: entry.matchID,
                                    homeName: match?.homeBlanket?.name, awayName: match?.awayBlanket?.name,
+                                   homeLogo: match?.homeBlanket?.logo, awayLogo: match?.awayBlanket?.logo,
+                                   matchDate: match?.details.date, gameday: match?.details.gameday,
                                    created: entry.created, subjects: notices))
             }
         }
