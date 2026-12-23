@@ -9,6 +9,7 @@ final class VeoSyncJob: Model {
     @ID(key: .id) var id: UUID?
     @Field(key: "match") var matchID: UUID
     @OptionalField(key: "veo_slug") var veoSlug: String?
+    @OptionalField(key: "kind") var kind: String? // nil = import, summary = match highlight video
     @Field(key: "with_video") var withVideo: Bool
     @Field(key: "status") var status: String          // queued | running | completed | failed
     @Field(key: "log") var log: [String]
@@ -16,8 +17,9 @@ final class VeoSyncJob: Model {
     @Timestamp(key: "updated_at", on: .update) var updatedAt: Date?
 
     init() {}
-    init(matchID: UUID, veoSlug: String?, withVideo: Bool) {
+    init(matchID: UUID, veoSlug: String?, withVideo: Bool, kind: String? = nil) {
         self.matchID = matchID; self.veoSlug = veoSlug; self.withVideo = withVideo
+        self.kind = kind
         self.status = "running"; self.log = []
     }
 }
@@ -65,9 +67,13 @@ enum VeoSyncRunner {
         func quote(_ s: String) -> String { "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'" }
         var command = "cd \(quote(dir)) && "
         command += "( [ -d node_modules ] || (echo 'Installiere Abhängigkeiten…' && npm install --no-fund --no-audit && npx playwright install chromium) ) && "
-        command += "node src/index.mjs match \(job.matchID.uuidString)"
-        if let slug = job.veoSlug { command += " --slug \(quote(slug))" }
-        if !job.withVideo { command += " --no-video" }
+        if job.kind == "summary" {
+            command += "node src/index.mjs summary \(jobID.uuidString) \(job.matchID.uuidString)"
+        } else {
+            command += "node src/index.mjs match \(job.matchID.uuidString)"
+            if let slug = job.veoSlug { command += " --slug \(quote(slug))" }
+            if !job.withVideo { command += " --no-video" }
+        }
 
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/zsh")

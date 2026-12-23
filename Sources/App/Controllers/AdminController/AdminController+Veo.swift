@@ -24,6 +24,24 @@ struct MatchVeoStatus: Content {
     let recording: VeoRecordingSummary?
     let job: VeoSyncJobResponse?
     let clipCount: Int
+    let goalClipCount: Int
+    let summaryJob: VeoSyncJobResponse?
+    let highlightSummaryVideoUrl: String?
+}
+
+private enum SummaryStartLock {
+    private static let lock = NSLock()
+    private static var matches = Set<UUID>()
+
+    static func acquire(_ id: UUID) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return matches.insert(id).inserted
+    }
+
+    static func release(_ id: UUID) {
+        lock.lock(); defer { lock.unlock() }
+        matches.remove(id)
+    }
 }
 
 extension AdminController {
@@ -35,6 +53,7 @@ extension AdminController {
         let match = root.grouped("matches", ":id", "veo")
         match.get(use: matchVeoStatus)
         match.post("sync", use: startMatchVeoSync)
+        match.post("summary", use: startMatchVeoSummary)
     }
 
     func listVeoRecordings(req: Request) async throws -> [VeoRecordingSummary] {
@@ -55,15 +74,46 @@ extension AdminController {
     func matchVeoStatus(req: Request) async throws -> MatchVeoStatus {
         let matchID = try req.parameters.require("id", as: UUID.self)
         let recording = try await VeoRecording.query(on: req.db).filter(\.$matchID == matchID).first()
-        let job = try await VeoSyncJob.query(on: req.db).filter(\.$matchID == matchID).sort(\.$createdAt, .descending).first()
-        if let job, ["running", "queued"].contains(job.status), let updated = job.updatedAt ?? job.createdAt, Date().timeIntervalSince(updated) > 1800 {
-            let wasQueued = job.status == "queued"
-            job.status = "failed"
-            job.log.append(wasQueued ? "✗ Kein Worker hat den Auftrag übernommen (läuft der Veo-Worker?)" : "✗ Keine Rückmeldung mehr (Worker neu gestartet?)")
-            try await job.save(on: req.db)
+        let job = try await VeoSyncJob.query(on: req.db).filter(\.$matchID == matchID).filter(\.$kind != "summary").sort(\.$createdAt, .descending).first()
+        let summaryJob = try await VeoSyncJob.query(on: req.db).filter(\.$matchID == matchID).filter(\.$kind == "summary").sort(\.$createdAt, .descending).first()
+        for job in [job, summaryJob].compactMap({ $0 }) {
+            if ["running", "queued"].contains(job.status), let updated = job.updatedAt ?? job.createdAt, Date().timeIntervalSince(updated) > 1800 {
+                let wasQueued = job.status == "queued"
+                job.status = "failed"
+                job.log.append(wasQueued ? "✗ Kein Worker hat den Auftrag übernommen (läuft der Veo-Worker?)" : "✗ Keine Rückmeldung mehr (Worker neu gestartet?)")
+                try await job.save(on: req.db)
+            }
         }
         let clips = try await MatchClip.query(on: req.db).filter(\.$matchID == matchID).count()
-        return MatchVeoStatus(recording: recording.map { VeoRecordingSummary($0) }, job: job.map { VeoSyncJobResponse($0) }, clipCount: clips)
+        let goals = try await MatchClip.query(on: req.db).filter(\.$matchID == matchID).filter(\.$type == "goal").all()
+        let playableGoals = goals.filter { !($0.videoURL ?? "").isEmpty || (recording?.videoURL != nil && $0.endSecond > $0.startSecond) }
+        let match = try await Match.find(matchID, on: req.db)
+        return MatchVeoStatus(recording: recording.map { VeoRecordingSummary($0) }, job: job.map { VeoSyncJobResponse($0) }, clipCount: clips,
+                              goalClipCount: playableGoals.count, summaryJob: summaryJob.map { VeoSyncJobResponse($0) }, highlightSummaryVideoUrl: match?.highlightSummaryVideoURL)
+    }
+
+    func startMatchVeoSummary(req: Request) async throws -> MatchVeoStatus {
+        let matchID = try req.parameters.require("id", as: UUID.self)
+        guard SummaryStartLock.acquire(matchID) else { throw Abort(.conflict, reason: "Das Highlight-Video wird bereits angefordert.") }
+        defer { SummaryStartLock.release(matchID) }
+        guard let match = try await Match.find(matchID, on: req.db) else { throw Abort(.notFound) }
+        let status = try await matchVeoStatus(req: req)
+        if match.highlightSummaryVideoURL != nil || ["queued", "running"].contains(status.summaryJob?.status ?? "") { return status }
+        guard !["queued", "running"].contains(status.job?.status ?? ""), status.goalClipCount > 0 else {
+            throw Abort(.conflict, reason: "Bitte zuerst die Tor-Highlights importieren.")
+        }
+        let job = VeoSyncJob(matchID: matchID, veoSlug: nil, withVideo: false, kind: "summary")
+        job.log = ["Highlight-Video wird erstellt und auf dem CDN gespeichert."]
+        if VeoSyncMode.isQueue { job.status = "queued" }
+        try await job.save(on: req.db)
+        if !VeoSyncMode.isQueue {
+            do { try VeoSyncRunner.start(job: job, app: req.application) }
+            catch {
+                job.status = "failed"; job.log.append("✗ Worker konnte nicht gestartet werden.")
+                try await job.save(on: req.db)
+            }
+        }
+        return try await matchVeoStatus(req: req)
     }
 
     func startMatchVeoSync(req: Request) async throws -> MatchVeoStatus {

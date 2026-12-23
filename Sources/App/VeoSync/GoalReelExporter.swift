@@ -200,53 +200,21 @@ extension ClientController {
         let options = try req.query.decode(GoalReelRequest.self)
         guard let clip = try await MatchClip.find(clipID, on: req.db), clip.matchID == matchID, clip.type == "goal",
               let match = try await Match.query(on: req.db).filter(\.$id == matchID).with(\.$homeTeam).with(\.$awayTeam).first(),
-              let metadata = try await goalReelMetadata(clip: clip, match: match, options: options, req: req) else {
+              let metadata = try await Self.goalReelMetadata(clip: clip, match: match, options: options, req: req) else {
             throw Abort(.notFound)
         }
         let bytes: Data
         if options.asynchronous == true {
             let key = "\(matchID)-\(clipID)-\(metadata.layout.rawValue)-\(metadata.cropPosition)-\(metadata.language)"
-            guard let result = try GoalReelExporter.poll(metadata, key: key, logger: req.logger) else { return reelPending() }
+            guard let result = try GoalReelExporter.poll(metadata, key: key, logger: req.logger) else { return Self.reelPending() }
             bytes = result
         } else {
             bytes = try await GoalReelExporter.render(metadata, logger: req.logger)
         }
-        return reelResponse(bytes, filename: "oekfb-goal.mp4")
+        return Self.reelResponse(bytes, filename: "oekfb-goal.mp4")
     }
 
-    func exportMatchHighlightsReel(req: Request) async throws -> Response {
-        let matchID = try req.parameters.require("matchId", as: UUID.self)
-        let options = try req.query.decode(GoalReelRequest.self)
-        let layout = options.layout ?? .wide
-        let crop = layout == .fill ? min(100, max(0, options.cropPosition ?? 50)) : 50
-        let language = options.language == "en" ? "en" : "de"
-        let key = "match-highlights-\(matchID)-\(layout.rawValue)-\(crop)-\(language)"
-        if let status = try GoalReelExporter.existingJob(key: key) {
-            switch status {
-            case .pending: return reelPending()
-            case .ready(let bytes): return reelResponse(bytes, filename: "oekfb-match-highlights.mp4")
-            }
-        }
-        guard let match = try await Match.query(on: req.db).filter(\.$id == matchID).with(\.$homeTeam).with(\.$awayTeam).first() else {
-            throw Abort(.notFound)
-        }
-        let clips = try await MatchClip.query(on: req.db).filter(\.$matchID == matchID)
-            .filter(\.$type == "goal").sort(\.$eventSecond).all()
-        var goals: [GoalReelMetadata] = []
-        for clip in clips {
-            if let metadata = try await goalReelMetadata(clip: clip, match: match, options: options, req: req) {
-                goals.append(metadata)
-            }
-        }
-        guard !goals.isEmpty else { throw Abort(.notFound) }
-        let timeout = Double(max(300, goals.count * 95))
-        guard let bytes = try GoalReelExporter.poll(MatchHighlightsReelMetadata(clips: goals), key: key, timeout: timeout, logger: req.logger) else {
-            return reelPending()
-        }
-        return reelResponse(bytes, filename: "oekfb-match-highlights.mp4")
-    }
-
-    private func goalReelMetadata(clip: MatchClip, match: Match, options: GoalReelRequest, req: Request) async throws -> GoalReelMetadata? {
+    static func goalReelMetadata(clip: MatchClip, match: Match, options: GoalReelRequest, req: Request) async throws -> GoalReelMetadata? {
         let matchID = try match.requireID()
         let cropPosition = options.layout == .fill ? min(100, max(0, options.cropPosition ?? 50)) : 50
         let recording: VeoRecording?
@@ -295,18 +263,46 @@ extension ClientController {
                                         language: options.language == "en" ? "en" : "de")
     }
 
-    private func reelPending() -> Response {
+    static func reelPending() -> Response {
         var headers = HTTPHeaders()
         headers.replaceOrAdd(name: .cacheControl, value: "no-store")
         headers.replaceOrAdd(name: "Retry-After", value: "3")
         return Response(status: .accepted, headers: headers)
     }
 
-    private func reelResponse(_ bytes: Data, filename: String) -> Response {
+    static func reelResponse(_ bytes: Data, filename: String) -> Response {
         var headers = HTTPHeaders()
         headers.replaceOrAdd(name: .contentType, value: "video/mp4")
         headers.replaceOrAdd(name: .contentDisposition, value: "attachment; filename=\(filename)")
         headers.replaceOrAdd(name: .cacheControl, value: "no-store")
         return Response(status: .ok, headers: headers, body: .init(data: bytes))
+    }
+}
+
+
+extension VeoSyncController {
+    func renderSummaryJob(req: Request) async throws -> Response {
+        let jobID = try req.parameters.require("jobId", as: UUID.self)
+        guard let job = try await VeoSyncJob.find(jobID, on: req.db), job.kind == "summary", job.status == "running" else {
+            throw Abort(.notFound)
+        }
+        let key = "summary-job-\(jobID)"
+        if let status = try GoalReelExporter.existingJob(key: key) {
+            switch status {
+            case .pending: return ClientController.reelPending()
+            case .ready(let bytes): return ClientController.reelResponse(bytes, filename: "oekfb-match-highlights.mp4")
+            }
+        }
+        guard let match = try await Match.query(on: req.db).filter(\.$id == job.matchID).with(\.$homeTeam).with(\.$awayTeam).first() else { throw Abort(.notFound) }
+        let options = GoalReelRequest(layout: .wide, language: "de", asynchronous: true, cropPosition: 50)
+        let clips = try await MatchClip.query(on: req.db).filter(\.$matchID == job.matchID).filter(\.$type == "goal").sort(\.$eventSecond).all()
+        var goals: [GoalReelMetadata] = []
+        for clip in clips {
+            if let metadata = try await ClientController.goalReelMetadata(clip: clip, match: match, options: options, req: req) { goals.append(metadata) }
+        }
+        guard !goals.isEmpty else { throw Abort(.notFound) }
+        let timeout = Double(max(300, goals.count * 95))
+        guard let bytes = try GoalReelExporter.poll(MatchHighlightsReelMetadata(clips: goals), key: key, timeout: timeout, logger: req.logger) else { return ClientController.reelPending() }
+        return ClientController.reelResponse(bytes, filename: "oekfb-match-highlights.mp4")
     }
 }

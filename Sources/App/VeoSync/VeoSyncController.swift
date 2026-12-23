@@ -58,6 +58,8 @@ struct VeoSyncController: RouteCollection {
         // Job queue for the standalone worker (VEO_SYNC_MODE=queue).
         sync.post("jobs", "claim", use: claimJob)
         sync.post("jobs", ":jobId", "log", use: jobLog)
+        sync.get("jobs", ":jobId", "summary-render", use: renderSummaryJob)
+        sync.post("jobs", ":jobId", "summary-url", use: setSummaryURL)
         sync.on(.POST, "recordings", body: .collect(maxSize: "10mb"), use: upsertRecording)
         sync.post("recordings", ":slug", "video", use: setVideo)
         sync.post("recordings", ":slug", "clips", use: addClips)
@@ -68,17 +70,19 @@ struct VeoSyncController: RouteCollection {
             .map { KnownRecording(veoSlug: $0.veoSlug, status: $0.status, hasVideo: $0.videoURL != nil) }
     }
 
-    struct ClaimedJob: Content { let id: UUID; let matchId: UUID; let veoSlug: String?; let withVideo: Bool }
+    struct ClaimedJob: Content { let id: UUID; let matchId: UUID; let veoSlug: String?; let withVideo: Bool; let kind: String? }
     struct JobLogUpdate: Content { var lines: [String]; var status: String? }
 
     /// Oldest queued job → "running", returned to the worker. 204 when there is nothing to do.
     func claimJob(req: Request) async throws -> Response {
-        guard let job = try await VeoSyncJob.query(on: req.db).filter(\.$status == "queued").sort(\.$createdAt, .ascending).first(),
+        let query = VeoSyncJob.query(on: req.db).filter(\.$status == "queued")
+        if req.query[Bool.self, at: "supports_summary"] != true { query.filter(\.$kind != "summary") }
+        guard let job = try await query.sort(\.$createdAt, .ascending).first(),
               let id = job.id else { return Response(status: .noContent) }
         job.status = "running"
         job.log.append("Worker hat den Auftrag übernommen")
         try await job.save(on: req.db)
-        return try await ClaimedJob(id: id, matchId: job.matchID, veoSlug: job.veoSlug, withVideo: job.withVideo).encodeResponse(for: req)
+        return try await ClaimedJob(id: id, matchId: job.matchID, veoSlug: job.veoSlug, withVideo: job.withVideo, kind: job.kind).encodeResponse(for: req)
     }
 
     /// Appends worker output to a job (last 300 lines) and optionally sets its final status.
@@ -89,6 +93,22 @@ struct VeoSyncController: RouteCollection {
         job.log = Array((job.log + body.lines).suffix(300))
         if let status = body.status, ["running", "completed", "failed"].contains(status) { job.status = status }
         try await job.save(on: req.db)
+        return .ok
+    }
+
+    func setSummaryURL(req: Request) async throws -> HTTPStatus {
+        let jobID = try req.parameters.require("jobId", as: UUID.self)
+        guard let job = try await VeoSyncJob.find(jobID, on: req.db), job.kind == "summary", job.status == "running",
+              let match = try await Match.find(job.matchID, on: req.db) else { throw Abort(.notFound) }
+        let body = try req.content.decode(VideoUpdate.self)
+        let expectedPath = "/matches/\(job.matchID.uuidString.lowercased())/summary/\(jobID.uuidString.lowercased()).mp4"
+        guard let url = URL(string: body.videoUrl), url.scheme == "https",
+              ["oekfb-media.fra1.digitaloceanspaces.com", "oekfb-media.fra1.cdn.digitaloceanspaces.com"].contains(url.host ?? ""),
+              url.path == expectedPath, url.user == nil, url.password == nil, url.query == nil else {
+            throw Abort(.badRequest, reason: "Invalid summary CDN URL")
+        }
+        match.highlightSummaryVideoURL = body.videoUrl
+        try await match.update(on: req.db)
         return .ok
     }
 

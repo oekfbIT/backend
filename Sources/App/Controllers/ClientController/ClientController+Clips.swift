@@ -48,6 +48,7 @@ struct MatchVideoCard: Content {
 
 struct MatchVideosResponse: Content {
     let recordingUrl: String?
+    let highlightSummaryVideoUrl: String?
     let clips: [MatchClipResponse]
     /// Veo team stats as [home, away], e.g. "goal": [8, 4], "possession_percentage": [59, 41].
     let stats: [String: [Int]]?
@@ -68,7 +69,6 @@ extension ClientController {
         if includeOpponentClips {
             route.get("team", ":id", "clips", use: fetchAppTeamClips)
             route.get("match", ":matchId", "clips", ":clipId", "reel", use: exportGoalReel)
-            route.get("match", ":matchId", "highlights-reel", use: exportMatchHighlightsReel)
         } else {
             route.get("team", ":id", "clips", use: fetchTeamClips)
         }
@@ -85,7 +85,8 @@ extension ClientController {
         let matchID = try req.parameters.require("matchId", as: UUID.self)
         let recording = try await VeoRecording.query(on: req.db).filter(\.$matchID == matchID).first()
         let clips = try await MatchClip.query(on: req.db).filter(\.$matchID == matchID).sort(\.$eventSecond).all()
-        return MatchVideosResponse(recordingUrl: recording?.videoURL, clips: clips.map { MatchClipResponse($0) },
+        let match = try await Match.find(matchID, on: req.db)
+        return MatchVideosResponse(recordingUrl: recording?.videoURL, highlightSummaryVideoUrl: match?.highlightSummaryVideoURL, clips: clips.map { MatchClipResponse($0) },
                                    stats: recording?.stats, analytics: recording?.analytics)
     }
 

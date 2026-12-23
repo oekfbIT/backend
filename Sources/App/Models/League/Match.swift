@@ -111,6 +111,8 @@ final class Match: Model, Content, Codable {
     @OptionalField(key: FieldKeys.firstHalfEndDate) var firstHalfEndDate: Date?
     @OptionalField(key: FieldKeys.secondHalfEndDate) var secondHalfEndDate: Date?
     
+    @OptionalField(key: "highlight_summary_video_url") var highlightSummaryVideoURL: String?
+
     @OptionalField(key: "reportSubmission") var reportSubmission: String?
     @OptionalField(key: "reportSubmittedAt") var reportSubmittedAt: Date?
 
@@ -203,6 +205,7 @@ extension Match {
         case awayBlanket = "away_blanket"
         case postponerequest = "postponerequest"
         case reportSubmittedAt
+        case highlightSummaryVideoURL = "highlight_summary_video_url"
         
     }
 }

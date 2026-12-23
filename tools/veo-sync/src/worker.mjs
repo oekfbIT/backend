@@ -41,9 +41,11 @@ async function runJob(job) {
     await backend.jobLog(job.id, lines, status).catch((e) => console.error(`Log senden fehlgeschlagen: ${e.message}`));
   };
   const timer = setInterval(() => flush(), 3000);
-  const args = ["match", job.match_id];
-  if (job.veo_slug) args.push("--slug", job.veo_slug);
-  if (!job.with_video) args.push("--no-video");
+  const args = job.kind === "summary" ? ["summary", job.id, job.match_id] : ["match", job.match_id];
+  if (job.kind !== "summary") {
+    if (job.veo_slug) args.push("--slug", job.veo_slug);
+    if (!job.with_video) args.push("--no-video");
+  }
   const code = await run(args, (lines) => { lines.forEach((l) => console.log(`  ${l}`)); buffer.push(...lines); });
   clearInterval(timer);
   buffer.push(code === 0 ? "✓ Fertig" : `✗ Beendet mit Code ${code}`);

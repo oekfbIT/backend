@@ -31,6 +31,12 @@ if (mode === "worker") {
   await startWorker(); // runs forever
 }
 
+if (mode === "summary") {
+  const { createSummary } = await import("./summary.mjs");
+  await createSummary(args[0], args[1]);
+  process.exit(0);
+}
+
 // ffmpeg is optional now (Veo delivers clips ready-made); only used to optimise the full video for streaming.
 const hasFfmpeg = await checkFfmpeg().then(() => true, () => false);
 const veo = await openVeo();
