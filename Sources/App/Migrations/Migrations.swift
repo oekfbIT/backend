@@ -60,7 +60,8 @@ let app_migrations: [Migration] = [
     InitialMatchSuspensionsMigration(),
     FixtureSuspensionsMigration(),
     AdminTransferOverrideMigration(),
-    TransferCalendarMigration()
+    TransferCalendarMigration(),
+    PulseCommunityIndexesMigration()
 ]
 
 struct UserMigration { }
