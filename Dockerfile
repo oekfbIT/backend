@@ -74,6 +74,7 @@ RUN export DEBIAN_FRONTEND=noninteractive DEBCONF_NONINTERACTIVE_SEEN=true \
       tzdata \
       libcurl4t64 \
       python3-venv \
+      ffmpeg \
     && rm -r /var/lib/apt/lists/*
 
 COPY Sources/App/Resources/Portrait/requirements.txt /tmp/portrait-requirements.txt

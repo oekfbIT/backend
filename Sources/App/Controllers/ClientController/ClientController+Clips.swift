@@ -67,6 +67,7 @@ extension ClientController {
         route.get("player", ":playerId", "clips", use: fetchPlayerClips)
         if includeOpponentClips {
             route.get("team", ":id", "clips", use: fetchAppTeamClips)
+            route.get("match", ":matchId", "clips", ":clipId", "reel", use: exportGoalReel)
         } else {
             route.get("team", ":id", "clips", use: fetchTeamClips)
         }
