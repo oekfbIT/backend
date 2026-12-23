@@ -251,24 +251,24 @@ def render(meta, directory, output, local_video=None):
 
     ffmpeg = shutil.which('ffmpeg') or '/usr/bin/ffmpeg'
     command = [ffmpeg, '-hide_banner', '-loglevel', 'error', '-nostdin', '-y', *input_options, '-i', source,
-               '-loop', '1', '-framerate', '30', '-i', str(first_overlay)]
+               '-loop', '1', '-framerate', '24', '-i', str(first_overlay)]
     if change is not None:
-        command += ['-loop', '1', '-framerate', '30', '-i', str(last_overlay)]
+        command += ['-loop', '1', '-framerate', '24', '-i', str(last_overlay)]
     if meta['layout'] == 'wide':
-        graph = ('[0:v]fps=30,setsar=1,split=2[wide][fill];'
-                 '[fill]scale=270:480:force_original_aspect_ratio=increase,crop=270:480,gblur=sigma=12,eq=brightness=-0.03:saturation=0.85,scale=1080:1920[back];'
+        graph = ('[0:v]fps=24,setsar=1,split=2[wide][fill];'
+                 '[fill]scale=270:480:force_original_aspect_ratio=increase,crop=270:480,gblur=sigma=12,eq=brightness=-0.03:saturation=0.85,scale=1080:1920:flags=fast_bilinear[back];'
                  '[wide]scale=1080:800:force_original_aspect_ratio=decrease:force_divisible_by=2[front];'
                  '[back][front]overlay=(W-w)/2:(H-h)/2-100:shortest=1[base]')
     else:
-        graph = '[0:v]fps=30,setsar=1,scale=1080:1920:force_original_aspect_ratio=increase:force_divisible_by=2,crop=1080:1920[base]'
+        graph = '[0:v]fps=24,setsar=1,scale=1080:1920:force_original_aspect_ratio=increase:force_divisible_by=2,crop=1080:1920[base]'
     if change is None:
         graph += ';[base][1:v]overlay=0:0:shortest=1[out]'
     else:
         graph += f";[base][1:v]overlay=0:0:shortest=1:enable='lt(t,{change:.3f})'[prior];[prior][2:v]overlay=0:0:shortest=1:enable='gte(t,{change:.3f})'[out]"
     command += ['-filter_complex_threads', '1', '-filter_complex', graph, '-map', '[out]', '-map', '0:a?', '-t', f'{duration:.3f}',
-                '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '22', '-maxrate', '7M', '-bufsize', '14M', '-threads', '1', '-pix_fmt', 'yuv420p',
+                '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '23', '-maxrate', '7M', '-bufsize', '14M', '-threads', '1', '-pix_fmt', 'yuv420p',
                 '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', str(output)]
-    subprocess.run(command, check=True, stderr=subprocess.DEVNULL, timeout=75)
+    subprocess.run(command, check=True, stderr=subprocess.DEVNULL, timeout=150)
 
 
 def main():

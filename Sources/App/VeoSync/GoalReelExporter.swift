@@ -6,6 +6,7 @@ struct GoalReelRequest: Content {
     enum Layout: String, Codable { case wide, fill }
     let layout: Layout?
     let language: String?
+    let asynchronous: Bool?
 }
 
 struct GoalReelMetadata: Encodable {
@@ -72,6 +73,53 @@ enum GoalReelExporter {
         }
     }
 
+    private enum Job {
+        case running
+        case ready(Data, Date)
+        case failed(Date)
+    }
+    private static let jobsLock = NSLock()
+    private static var jobs: [String: Job] = [:]
+
+    // Polling keeps each HTTP request short, even on a busy render host.
+    static func poll(_ metadata: GoalReelMetadata, key: String, logger: Logger) throws -> Data? {
+        jobsLock.lock()
+        defer { jobsLock.unlock() }
+        let now = Date()
+        jobs = jobs.filter { _, job in
+            switch job {
+            case .running: return true
+            case .ready(_, let expiry), .failed(let expiry): return expiry > now
+            }
+        }
+        switch jobs[key] {
+        case .running: return nil
+        case .ready(let data, _): return data
+        case .failed:
+            jobs.removeValue(forKey: key)
+            throw Abort(.serviceUnavailable, reason: "The reel could not be rendered. Please try again.")
+        case nil: break
+        }
+        guard reserveSlot() else { return nil }
+        // Bound memory use by evicting old results before starting another job.
+        if jobs.count >= 2 { jobs.removeAll() }
+        jobs[key] = .running
+        queue.async {
+            let result: Job
+            do {
+                result = .ready(try renderFile(metadata), Date().addingTimeInterval(300))
+            } catch {
+                logger.warning("Goal reel rendering failed: \((error as? AbortError)?.reason ?? String(describing: type(of: error)))")
+                result = .failed(Date().addingTimeInterval(60))
+            }
+            jobsLock.lock()
+            jobs[key] = result
+            capacity.signal()
+            jobsLock.unlock()
+        }
+        return nil
+    }
+
     private static func reserveSlot() -> Bool {
         capacity.wait(timeout: .now()) == .success
     }
@@ -102,7 +150,7 @@ enum GoalReelExporter {
         let finished = DispatchSemaphore(value: 0)
         process.terminationHandler = { _ in finished.signal() }
         try process.run()
-        guard finished.wait(timeout: .now() + 95) == .success else {
+        guard finished.wait(timeout: .now() + 180) == .success else {
             process.terminate()
             process.waitUntilExit()
             throw Abort(.gatewayTimeout)
@@ -172,7 +220,19 @@ extension ClientController {
                                         playerImage: player?.image, teamName: playerSide == .home ? home.name : playerSide == .away ? away.name : nil,
                                         minute: minute, ownGoal: ownGoal, layout: options.layout ?? .wide,
                                         language: options.language == "en" ? "en" : "de")
-        let bytes = try await GoalReelExporter.render(metadata, logger: req.logger)
+        let bytes: Data
+        if options.asynchronous == true {
+            let key = "\(matchID)-\(clipID)-\(metadata.layout.rawValue)-\(metadata.language)"
+            guard let result = try GoalReelExporter.poll(metadata, key: key, logger: req.logger) else {
+                var headers = HTTPHeaders()
+                headers.replaceOrAdd(name: .cacheControl, value: "no-store")
+                headers.replaceOrAdd(name: "Retry-After", value: "3")
+                return Response(status: .accepted, headers: headers)
+            }
+            bytes = result
+        } else {
+            bytes = try await GoalReelExporter.render(metadata, logger: req.logger)
+        }
         var headers = HTTPHeaders()
         headers.replaceOrAdd(name: .contentType, value: "video/mp4")
         headers.replaceOrAdd(name: .contentDisposition, value: "attachment; filename=oekfb-goal.mp4")
