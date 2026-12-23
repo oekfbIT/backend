@@ -70,6 +70,37 @@ final class PlayerAccountTests: XCTestCase {
         let teamSession = try user.createToken(source: .login)
         try await teamSession.create(on: app.db)
         let teamHeaders: HTTPHeaders = ["Authorization": "Bearer " + teamSession.value]
+        let initialToken = token
+        try await FeeService(database: app.db).seed()
+        app.storage[PlayerAccounts.UploadTransport.self] = { _, path in "https://example.org/" + path }
+        let service = AppController(path: "app")
+        app.grouped(Token.authenticator(), User.guardMiddleware()).post("app", "register", "team", use: service.registerTeamPlayer)
+        for (address, status) in [("bad", HTTPStatus.badRequest), ("Rookie@example.org", .ok), ("rookie@example.org", .conflict)] {
+            let payload = try RegisterTeamPlayerRequest(teamID: team.requireID(), name: "New Player", email: address,
+                playerImage: File(data: ByteBuffer(bytes: [255,216,255]), filename: "portrait.jpg"), removeBackground: false)
+            try app.test(.POST, "app/register/team", headers: teamHeaders, beforeRequest: {
+                try $0.content.encode(payload, as: .formData)
+            }) { XCTAssertEqual($0.status, status, $0.body.string) }
+        }
+        XCTAssertNotEqual(initialToken, token)
+        let termsForSignup = try await PlayerAccounts.SignupTerms.current(on: app.db)
+        var activation = PlayerAccounts.Activation(token: token, first: "New", last: "Player", phone: "0123456789",
+            password: "example-12345", accepted: true, revision: termsForSignup.revision)
+        try app.test(.POST, "player-account/activate", beforeRequest: { try $0.content.encode(activation) }) {
+            XCTAssertEqual($0.status, .badRequest)
+        }
+        activation.details = .init(number: "8", birthday: "1998", nationality: "Österreich", position: "Tormann")
+        let upload = try PlayerAccounts.RegistrationUpload(payload: String(decoding: JSONEncoder().encode(activation), as: UTF8.self),
+            identification: File(data: ByteBuffer(string: "%PDF-1.4"), filename: "id.pdf"))
+        try app.test(.POST, "player-account/activate", beforeRequest: { try $0.content.encode(upload, as: .formData) }) {
+            XCTAssertEqual($0.status, .noContent, $0.body.string)
+        }
+        let registered = try await Player.query(on: app.db).filter(\.$email == "rookie@example.org").first()
+        XCTAssertEqual(registered?.eligibility, .Warten)
+        XCTAssertEqual(registered?.hasCompleteEligibilityApplication, true)
+        XCTAssertEqual(registered?.number, "8")
+        let invoices = try await Rechnung.query(on: app.db).count()
+        XCTAssertEqual(invoices, 1)
         let links = db[PlayerAccounts.links]
         _ = try await links.updateOne(where: ["_id": id.uuidString], to: ["$unset": ["sent": 1] as Document]).get()
         for expected in [HTTPStatus.forbidden, .noContent] {

@@ -62,7 +62,9 @@ let app_migrations: [Migration] = [
     FixtureSuspensionsMigration(),
     AdminTransferOverrideMigration(),
     TransferCalendarMigration(),
-    PulseCommunityIndexesMigration()
+    PulseCommunityIndexesMigration(),
+    PlayerDepartureMigration(),
+    TeamChatIndexes()
 ]
 
 struct UserMigration { }

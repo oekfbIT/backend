@@ -15,7 +15,7 @@ enum PlayerAccounts {
     static func register(_ app: Application, protected: RoutesBuilder) {
         let open = app.grouped("player-account").grouped(ProtectedResponseMiddleware())
         open.post("preview", use: preview)
-        open.post("activate", use: activate)
+        open.on(.POST, "activate", body: .collect(maxSize: "11mb"), use: activate)
         let account = protected.grouped("player-account")
         account.post(":id", "invite", use: invite)
         account.get("me", use: profile)
@@ -23,6 +23,8 @@ enum PlayerAccounts {
         account.put("lineup", ":id", use: setNumber)
         account.delete("lineup", ":id", use: withdraw)
         account.patch("me", use: update)
+        account.post("leave-team", use: leaveTeam)
+        account.post("transfers", ":id", "respond", use: respondToTransfer)
         account.post("logout", use: logout)
     }
 
@@ -34,6 +36,7 @@ enum PlayerAccounts {
         let expires: Date
         let change: Bool
         let teamId: UUID?
+        let registration: Bool?
     }
     struct Contact: Content { let email: String; let phone: String? }
     struct Activation: Content {
@@ -44,8 +47,33 @@ enum PlayerAccounts {
         let password: String?
         let accepted: Bool?
         let revision: String?
+        var details: RegistrationDetails? = nil
     }
-    struct Preview: Content { let name: String; let email: String; let change: Bool; let legal: SignupTerms? }
+    struct RegistrationDetails: Codable {
+        let number: String
+        let birthday: String
+        let nationality: String
+        let position: String
+
+        func apply(to player: Player) throws {
+            let country = nationality.trimmingCharacters(in: .whitespacesAndNewlines)
+            let year = Calendar(identifier: .gregorian).component(.year, from: Date.viennaNow)
+            guard (1...99).contains(Int(number) ?? -1), birthday.count == 4,
+                  (1940...(year - 10)).contains(Int(birthday) ?? -1),
+                  (2...80).contains(country.count), ["Tormann", "Feldspieler"].contains(position) else {
+                throw Abort(.badRequest, reason: "Bitte Rückennummer, Geburtsjahr, Nationalität und Position prüfen.")
+            }
+            player.number = number
+            player.birthday = birthday
+            player.nationality = country
+            player.position = position
+        }
+    }
+    struct RegistrationUpload: Content {
+        let payload: String
+        let identification: File
+    }
+    struct Preview: Content { let name: String; let email: String; let change: Bool; let legal: SignupTerms?; let registration: Bool }
 
     struct SignupTerms: Content {
         struct Section: Content {
@@ -164,12 +192,24 @@ enum PlayerAccounts {
     static func preview(_ req: Request) async throws -> Preview {
         let (link, player) = try await pending(req, token: req.content.decode(Activation.self).token)
         let legal = link.change ? nil : try await SignupTerms.current(on: req.db)
-        return Preview(name: player.name, email: link.address, change: link.change, legal: legal)
+        return Preview(name: player.name, email: link.address, change: link.change, legal: legal, registration: !link.change && link.registration == true)
     }
 
     @Sendable
     static func activate(_ req: Request) async throws -> HTTPStatus {
-        let input = try req.content.decode(Activation.self)
+        let input: Activation
+        let document: File?
+        if req.headers.contentType?.type == "multipart" {
+            let upload = try req.content.decode(RegistrationUpload.self)
+            guard let decoded = try? JSONDecoder().decode(Activation.self, from: Data(upload.payload.utf8)) else {
+                throw Abort(.badRequest)
+            }
+            input = decoded
+            document = upload.identification
+        } else {
+            input = try req.content.decode(Activation.self)
+            document = nil
+        }
         let (link, player) = try await pending(req, token: input.token)
         try await available(link.address, req: req)
         let user: User
@@ -201,6 +241,17 @@ enum PlayerAccounts {
             user = User(id: link.userId, userID: String.randomString(length: 10), type: .player,
                         firstName: first, lastName: last, verified: true, email: link.address,
                         tel: try phone(input.phone), passwordHash: try await req.password.async.hash(password))
+            if link.registration == true {
+                guard let details = input.details, let document else {
+                    throw Abort(.badRequest, reason: "Spielerdaten und Ausweis sind erforderlich.")
+                }
+                try details.apply(to: player)
+                try UploadValidation.validate(document, allowed: [.jpeg, .png, .pdf])
+                player.identification = try await upload(document,
+                    path: "players/\(link._id.uuidString)/identification-\(UUID().uuidString)", req: req)
+                player.name = first + " " + last
+                player.nameLower = player.name.lowercased()
+            }
         }
         let store = DisciplineService(db: req.db)
         guard try await store.set(links, where: ["_id": link._id.uuidString, "digest": digest(input.token),

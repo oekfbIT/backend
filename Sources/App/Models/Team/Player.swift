@@ -54,6 +54,8 @@ final class Player: Model, Content, Codable {
     @OptionalField(key: "yellowCardSuspensionUntil") var yellowCardSuspensionUntil: Date?
     @OptionalField(key: "playerIdentityID") var playerIdentityID: UUID?
     @OptionalField(key: "frozenHistoryTargetID") var frozenHistoryTargetID: UUID?
+    @OptionalField(key: "membershipRevision") var membershipRevision: UUID?
+    @OptionalField(key: "lastDepartureID") var lastDepartureID: UUID?
     var isFrozen: Bool { frozenHistoryTargetID != nil }
 
     @Children(for: \.$player) var events: [MatchEvent]

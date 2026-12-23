@@ -1,0 +1,106 @@
+import Fluent
+import MongoKitten
+import Vapor
+
+enum PlayerTransferRollout {
+    static var enabled: Bool { Environment.get("PLAYER_SELF_SERVICE_TRANSFERS_ENABLED")?.lowercased() == "true" }
+
+    static func requireEnabled() throws {
+        guard enabled else { throw Abort(.serviceUnavailable, reason: "Spielertransfers in der App sind noch nicht freigeschaltet.") }
+    }
+}
+
+final class PlayerDeparture: Model, Content {
+    static let schema = "player_departures"
+    @ID(custom: .id) var id: UUID?
+    @Field(key: "playerID") var playerID: UUID
+    @Field(key: "teamID") var teamID: UUID
+    @Field(key: "teamName") var teamName: String
+    @Field(key: "departedAt") var departedAt: Date
+    @Field(key: "windowOpen") var windowOpen: Bool
+    @OptionalField(key: "seasonID") var seasonID: UUID?
+    @OptionalField(key: "reason") var reason: String?
+    init() {}
+}
+
+struct PlayerDepartureMigration: AsyncMigration {
+    func prepare(on db: Database) async throws {
+        try await db.schema(PlayerDeparture.schema).id()
+            .field("playerID", .uuid, .required).field("teamID", .uuid, .required)
+            .field("teamName", .string, .required).field("departedAt", .datetime, .required)
+            .field("windowOpen", .bool, .required).field("seasonID", .uuid).field("reason", .string).create()
+        try await db.schema(Player.schema).field("lastDepartureID", .uuid).field("membershipRevision", .uuid).update()
+        try await db.schema(Transfer.schema).field("departureID", .uuid).update()
+    }
+    func revert(on db: Database) async throws {
+        try await db.schema(Player.schema).deleteField("lastDepartureID").deleteField("membershipRevision").update()
+        try await db.schema(Transfer.schema).deleteField("departureID").update()
+        try await db.schema(PlayerDeparture.schema).delete()
+    }
+}
+
+extension PlayerAccounts {
+    struct DepartureRequest: Content {
+        let teamId: UUID
+        let reason: String?
+    }
+
+    struct TransferResponse: Content { let accept: Bool }
+
+    @Sendable static func respondToTransfer(_ req: Request) async throws -> HTTPStatus {
+        try PlayerTransferRollout.requireEnabled()
+        let (_, player) = try await owner(req)
+        let transferID = try req.parameters.require("id", as: UUID.self)
+        let input = try req.content.decode(TransferResponse.self)
+        _ = try await SeasonTransfers.respond(id: transferID, accept: input.accept, req: req, playerOwnerID: player.requireID())
+        return .noContent
+    }
+
+    @Sendable static func leaveTeam(_ req: Request) async throws -> HTTPStatus {
+        try PlayerTransferRollout.requireEnabled()
+        let (_, owner) = try await owner(req)
+        let input = try req.content.decode(DepartureRequest.self)
+        let reason = input.reason?.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard (reason?.count ?? 0) <= 500 else { throw Abort(.badRequest, reason: "Maximal 500 Zeichen.") }
+        let id = try owner.requireID()
+        try await req.db.transaction { db in
+            guard let player = try await Player.find(id, on: db), !player.isFrozen else { throw Abort(.forbidden) }
+            if player.$team.id == nil, player.lastDepartureID != nil { return }
+            guard player.$team.id == input.teamId, let team = try await Team.find(input.teamId, on: db) else {
+                throw Abort(.conflict, reason: "Deine Mannschaft hat sich geändert. Bitte aktualisieren.")
+            }
+            let departure = PlayerDeparture()
+            departure.id = UUID()
+            departure.playerID = id
+            departure.teamID = input.teamId
+            departure.teamName = team.teamName
+            departure.departedAt = Date()
+            departure.windowOpen = try await SeasonTransfers.isOpen(on: db)
+            departure.seasonID = try await SeasonTransfers.primarySeason(for: team, on: db)?.id
+            departure.reason = reason?.isEmpty == false ? reason : nil
+            try await departure.create(on: db)
+            // Cancel stale requests from the old membership; recruiters may submit a new request when eligible.
+            let pending = try await Transfer.query(on: db).filter(\.$player == id).filter(\.$status == .warten).all()
+            for transfer in pending {
+                try await SeasonTransfers.releasePendingReservation(for: transfer, on: db)
+                transfer.status = .abgelaufen
+                try await transfer.update(on: db)
+            }
+            // Remove upcoming lineup entries without modifying completed match history.
+            let matches = try DisciplineService(db: db).collection(Match.schema)
+            for (teamKey, side) in [("homeTeam", "homeBlanket"), ("awayTeam", "awayBlanket")] {
+                let reply = try await matches.updateMany(where: [teamKey: input.teamId.uuidString, "status": GameStatus.pending.rawValue,
+                    "details.date": ["$gt": Date()] as Document], to: ["$pull": ["\(side).players": ["id": id.uuidString] as Document] as Document]).get()
+                try MongoCommentaryStore.check(reply)
+            }
+            player.$team.id = nil
+            player.team_oeid = nil
+            player.isCaptain = false
+            player.lastDepartureID = try departure.requireID()
+            try await player.update(on: db)
+        }
+        do { try await StatsCacheManager.invalidatePlayerStats(for: [id], on: req.db).get() }
+        catch { req.logger.warning("Departure cache invalidation failed: \(error)") }
+        return .noContent
+    }
+}

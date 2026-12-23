@@ -54,6 +54,11 @@ extension AppController {
         // create (app flow)
         transfers.post("create", use: createTransfer)
 
+        // Opt-in recruitment of players who left a team through the player account.
+        let recruitment = transfers.grouped("v2")
+        recruitment.post("create", use: createRecruitmentTransfer)
+        recruitment.get("options", ":teamID", "page", use: getRecruitmentOptionsPage)
+
         // confirm / reject
         transfers.get("confirm", ":id", use: confirmTransfer)
         transfers.get("reject", ":id", use: rejectTransfer)
@@ -116,6 +121,11 @@ extension AppController {
     func createTransfer(req: Request) async throws -> Transfer {
         let dto = try req.content.decode(TransferRequest.self)
         return try await SeasonTransfers.request(playerID: dto.player, targetID: dto.team, req: req)
+    }
+
+    func createRecruitmentTransfer(req: Request) async throws -> Transfer {
+        let dto = try req.content.decode(TransferRequest.self)
+        return try await SeasonTransfers.request(playerID: dto.player, targetID: dto.team, req: req, includeDeparted: PlayerTransferRollout.enabled)
     }
 
     func rejectTransfer(req: Request) async throws -> HTTPStatus {
@@ -183,6 +193,14 @@ extension AppController {
     }
 
     func getTransferOptionsPage(req: Request) async throws -> TransferOptionsPage {
+        try await transferOptionsPage(req: req, includeDeparted: false)
+    }
+
+    func getRecruitmentOptionsPage(req: Request) async throws -> TransferOptionsPage {
+        try await transferOptionsPage(req: req, includeDeparted: PlayerTransferRollout.enabled)
+    }
+
+    private func transferOptionsPage(req: Request, includeDeparted: Bool) async throws -> TransferOptionsPage {
         let teamID = try req.parameters.require("teamID", as: UUID.self)
         let team = try await ApplicationAccess.requireTeam(teamID, req: req)
         let query = try req.query.decode(TransferOptionsQuery.self)
@@ -199,7 +217,7 @@ extension AppController {
             after = nil
         }
         let players = try await SeasonTransfers.options(
-            for: team, after: after, limit: size + 1, search: search, on: req.db
+            for: team, after: after, limit: size + 1, search: search, includeDeparted: includeDeparted, on: req.db
         )
         let items = Array(players.prefix(size))
         let next: SeasonTransfers.OptionsCursor?

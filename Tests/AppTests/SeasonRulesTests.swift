@@ -349,6 +349,100 @@ final class SeasonRulesTests: XCTestCase {
         XCTAssertNotNil(override.completedAt)
     }
 
+    func testDepartedPlayerWaitsForOpenWindowAndCanTransferOnce() async throws {
+        guard let port = Environment.get("SEASON_TEST_MONGO_PORT"), UInt16(port) != nil else {
+            throw XCTSkip("Set SEASON_TEST_MONGO_PORT to an isolated local MongoDB replica set.")
+        }
+        let app = Application(.testing)
+        let databaseName = "oekfb_departure_test_\(UUID().uuidString)"
+        try app.databases.use(.mongo(connectionString: "mongodb://127.0.0.1:\(port)/\(databaseName)"), as: .mongo)
+        defer { try? (app.db as? MongoDatabaseRepresentable)?.raw.drop().wait(); app.shutdown() }
+        let req = Request(application: app, on: app.eventLoopGroup.next())
+        req.auth.login(User(id: UUID(), userID: "Admin", type: .admin, firstName: "Test", lastName: "Admin", email: "test@example.com", passwordHash: "hash"))
+        let leagueID = UUID()
+        let origin = makeTeam(leagueID: leagueID, name: "Origin")
+        let target = makeTeam(leagueID: leagueID, name: "Target")
+        try await origin.create(on: app.db)
+        try await target.create(on: app.db)
+        let targetID = try target.requireID()
+        let player = try Player(sid: "DEPARTED", image: nil, team_oeid: nil, email: nil, name: "Departed Player", number: "1", birthday: "", teamID: origin.requireID(), nationality: "", position: "", eligibility: .Spielberechtigt, registerDate: "", identification: nil, status: true)
+        try await player.create(on: app.db)
+        let id = try player.requireID()
+        try await SeasonTransferRulesMigration().prepare(on: app.db)
+        try await TransferCalendarMigration().prepare(on: app.db)
+        try await PlayerDepartureMigration().prepare(on: app.db)
+        let upcoming = try Match(details: MatchDetails(gameday: 1, date: Date().addingTimeInterval(3600)), homeTeamId: origin.requireID(), awayTeamId: targetID, homeBlanket: Blankett(name: origin.teamName, dress: nil, logo: nil, players: [PlayerOverview(id: id, sid: player.sid, name: player.name, number: 1)]), awayBlanket: nil, score: Score(home: 0, away: 0), status: .pending, seasonId: nil)
+        try await upcoming.create(on: app.db)
+        try await SeasonTransfers.setOpen(false, on: app.db)
+        let previousRollout = Environment.get("PLAYER_SELF_SERVICE_TRANSFERS_ENABLED")
+        setenv("PLAYER_SELF_SERVICE_TRANSFERS_ENABLED", "false", 1)
+        defer {
+            if let previousRollout { setenv("PLAYER_SELF_SERVICE_TRANSFERS_ENABLED", previousRollout, 1) }
+            else { unsetenv("PLAYER_SELF_SERVICE_TRANSFERS_ENABLED") }
+        }
+        let uid = UUID()
+        let admin = try req.auth.require(User.self)
+        req.auth.login(User(id: uid, userID: "Player", type: .player, firstName: "Test", lastName: "Player", email: "player@example.com", passwordHash: "hash"))
+        try await DisciplineService(db: app.db).insertOnce(PlayerAccounts.links, id: id, fields: ["userId": uid.uuidString])
+        try req.content.encode(PlayerAccounts.DepartureRequest(teamId: origin.requireID(), reason: "Test reason"))
+        do {
+            _ = try await PlayerAccounts.leaveTeam(req)
+            XCTFail("Player departures must be unavailable before rollout")
+        } catch let error as Abort { XCTAssertEqual(error.status, .serviceUnavailable) }
+        setenv("PLAYER_SELF_SERVICE_TRANSFERS_ENABLED", "true", 1)
+        let status = try await PlayerAccounts.leaveTeam(req)
+        XCTAssertEqual(status, .noContent)
+        _ = try await PlayerAccounts.leaveTeam(req)
+        let departed = try await Player.find(id, on: app.db)
+        XCTAssertNil(departed?.$team.id)
+        let fixture = try await Match.find(upcoming.requireID(), on: app.db)
+        XCTAssertEqual(fixture?.homeBlanket?.players.count, 0)
+        let departures = try await PlayerDeparture.query(on: app.db).filter(\.$playerID == id).all()
+        XCTAssertEqual(departures.count, 1)
+        XCTAssertEqual(departures.first?.reason, "Test reason")
+        XCTAssertEqual(departures.first?.windowOpen, false)
+        let playerUser = try req.auth.require(User.self)
+        req.auth.login(admin)
+        let closedOptions = try await SeasonTransfers.options(for: target, includeDeparted: true, on: app.db)
+        XCTAssertFalse(closedOptions.contains { $0.id == id })
+        do {
+            _ = try await SeasonTransfers.create(playerID: id, targetID: targetID, req: req, includeDeparted: true)
+            XCTFail("Departed players must wait for an open window even without recent appearances")
+        } catch let error as Abort { XCTAssertEqual(error.status, .forbidden) }
+        try await SeasonTransfers.setOpen(true, on: app.db)
+        let legacyOptions = try await SeasonTransfers.options(for: target, on: app.db)
+        XCTAssertFalse(legacyOptions.contains { $0.id == id })
+        do {
+            _ = try await SeasonTransfers.create(playerID: id, targetID: targetID, req: req)
+            XCTFail("Legacy transfer creation must not accept departed players")
+        } catch let error as Abort { XCTAssertEqual(error.status, .notFound) }
+        let controller = AppController(path: "app")
+        req.parameters.set("teamID", to: targetID.uuidString)
+        setenv("PLAYER_SELF_SERVICE_TRANSFERS_ENABLED", "false", 1)
+        let prereleasePage = try await controller.getRecruitmentOptionsPage(req: req)
+        XCTAssertFalse(prereleasePage.items.contains { $0.id == id })
+        setenv("PLAYER_SELF_SERVICE_TRANSFERS_ENABLED", "true", 1)
+        let legacyPage = try await controller.getTransferOptionsPage(req: req)
+        XCTAssertFalse(legacyPage.items.contains { $0.id == id })
+        let recruitmentPage = try await controller.getRecruitmentOptionsPage(req: req)
+        XCTAssertTrue(recruitmentPage.items.contains { $0.id == id })
+        try req.content.encode(TransferRequest(team: targetID, player: id))
+        let request = try await controller.createRecruitmentTransfer(req: req)
+        XCTAssertEqual(request.departureID, departed?.lastDepartureID)
+        try await SeasonTransfers.setOpen(false, on: app.db)
+        req.auth.login(playerUser)
+        req.parameters.set("id", to: try request.requireID().uuidString)
+        try req.content.encode(PlayerAccounts.TransferResponse(accept: true))
+        do {
+            _ = try await PlayerAccounts.respondToTransfer(req)
+            XCTFail("Acceptance must enforce the window again")
+        } catch let error as Abort { XCTAssertEqual(error.status, .forbidden) }
+        try await SeasonTransfers.setOpen(true, on: app.db)
+        _ = try await PlayerAccounts.respondToTransfer(req)
+        let transferred = try await Player.find(id, on: app.db)
+        XCTAssertEqual(transferred?.$team.id, targetID)
+    }
+
     private func makeTeam(leagueID: UUID, name: String) -> Team {
         Team(sid: name, userId: nil, leagueId: leagueID, leagueCode: nil, points: 0,
              coverimg: "", logo: "", teamName: name, foundationYear: nil, membershipSince: nil,

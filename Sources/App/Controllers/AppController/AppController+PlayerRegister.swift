@@ -7,6 +7,7 @@
 
 import Foundation
 import Fluent
+import MongoKitten
 import Vapor
 
 // MARK: - Registration DTOs
@@ -16,16 +17,9 @@ struct RegisterTeamPlayerRequest: Content {
     let teamID: UUID
 
     let name: String
-    let number: String
-    let position: String          // expected: "Feldspieler" or "Tormann"
     let email: String
-    let nationality: String
-    let birthday: String          // birth year or full date string
-
-    /// Files from multipart/form-data
     let playerImage: File
     let removeBackground: Bool?
-    let identificationImage: File
 }
 
 /// For pool registrations (future use, team can be nil).
@@ -46,118 +40,59 @@ struct RegisterPoolPlayerRequest: Content {
 
 // MARK: - AppController extension
 
+extension PlayerAccounts {
+    struct UploadTransport: StorageKey {
+        typealias Value = (File, String) throws -> String
+    }
+
+    static func upload(_ file: File, path: String, req: Request) async throws -> String {
+        if let upload = req.application.storage[UploadTransport.self] { return try upload(file, path) }
+        let firebase = req.application.firebaseManager
+        try await firebase.authenticate().get()
+        return try await firebase.uploadFile(file: file, to: path).get()
+    }
+}
+
 extension AppController {
 
     /// POST /app/register/team
     /// Body: multipart/form-data with RegisterTeamPlayerRequest.
     /// Returns: Player.Public
-    func registerTeamPlayer(req: Request) throws -> EventLoopFuture<Player.Public> {
+    func registerTeamPlayer(req: Request) async throws -> Player.Public {
         let payload = try req.content.decode(RegisterTeamPlayerRequest.self)
-
-        // --- Basic validation ---
-
-        func nonEmpty(_ value: String) -> Bool {
-            !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        }
-
-        guard nonEmpty(payload.name) else {
-            throw Abort(.badRequest, reason: "Player name is required.")
-        }
-        guard nonEmpty(payload.number) else {
-            throw Abort(.badRequest, reason: "Player number is required.")
-        }
-        guard nonEmpty(payload.email) else {
-            throw Abort(.badRequest, reason: "Player email is required.")
-        }
-        guard nonEmpty(payload.nationality) else {
-            throw Abort(.badRequest, reason: "Player nationality is required.")
-        }
-        guard nonEmpty(payload.birthday) else {
-            throw Abort(.badRequest, reason: "Player birthday/birth year is required.")
-        }
-
-        // Only allow the two positions you mentioned
-        let allowedPositions = ["Feldspieler", "Tormann"]
-        guard allowedPositions.contains(payload.position) else {
-            throw Abort(.badRequest, reason: "Invalid position. Allowed: Feldspieler, Tormann.")
-        }
-
-        // Quick sanity check for files (non-empty)
+        _ = try await ApplicationAccess.requireTeam(payload.teamID, req: req)
+        let user = try req.auth.require(User.self)
+        guard user.type == .team || user.hasPermission(.playersCreate) else { throw Abort(.forbidden) }
+        let name = payload.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard (1...80).contains(name.count) else { throw Abort(.badRequest, reason: "Bitte den vollständigen Namen eingeben.") }
+        let email = try PlayerAccounts.address(payload.email)
         try UploadValidation.validate(payload.playerImage, allowed: [.jpeg, .png])
-        try UploadValidation.validate(payload.identificationImage, allowed: [.jpeg, .png, .pdf])
-
-        // --- Firebase upload setup ---
-
-        let firebaseManager = req.application.firebaseManager
-
-        // 6-digit SID (if not generated elsewhere)
-        let sid = generateSixDigitSID()
-
-        let basePath = "players/\(sid)"
-        let playerID = UUID()
-        let identificationImagePath = "\(basePath)/player_identification"
-
-        // --- Authenticate and upload both files ---
-
-        return req.eventLoop.makeFutureWithTask {
-            _ = try await ApplicationAccess.requireTeam(payload.teamID, req: req)
-            return payload.removeBackground == true
-                ? try await req.application.playerBackgroundRemover.removeBackground(from: payload.playerImage, req: req)
-                : payload.playerImage
-        }.flatMap { portrait in
-          FeeService.load(req).map { (portrait, $0) }
-        }.flatMap { portrait, fees in
-            return firebaseManager.authenticate().flatMap {
-                let imgFuture = firebaseManager.uploadFile(
-                    file: portrait,
-                    to: PlayerImageService.destination(for: portrait, playerID: playerID)
-                )
-                let idFuture = firebaseManager.uploadFile(
-                    file: payload.identificationImage,
-                    to: identificationImagePath
-                )
-                return imgFuture.and(idFuture)
-            }
-            .flatMap { playerImageURL, identificationURL in
-                // --- Build Player with defaults ---
-
-                let eligibility: PlayerEligibility = .Warten
-                let bank: Bool = false      // default, not exposed to client
-                let status: Bool = true     // assumption: new player is active
-
-                let registerDate = self.currentRegisterDateString()
-
-                let player = Player(
-                    id: playerID,
-                    sid: sid,
-                    image: playerImageURL,
-                    team_oeid: nil,
-                    email: payload.email,
-                    balance: nil,
-                    name: payload.name,
-                    number: payload.number,
-                    birthday: payload.birthday,
-                    teamID: payload.teamID,
-                    nationality: payload.nationality,
-                    position: payload.position,
-                    eligibility: eligibility,
-                    registerDate: registerDate,
-                    identification: identificationURL,
-                    status: status,
-                    isCaptain: false,
-                    bank: bank,
-                    blockdate: nil
-                )
-
-                // Save player, then run the same Rechnung logic as `create`
-                return player.create(on: req.db).flatMap {
-                    self.createRegistrationInvoice(for: player, req: req, fees: fees)
-                }
-                .map { savedPlayer in
-                    savedPlayer.asPublic()
-                }
-            }
+        try await PlayerAccounts.available(email, req: req)
+        if try await Player.query(on: req.db).filter(\.$team.$id == payload.teamID)
+            .filter(\.$email == email).first() != nil {
+            throw Abort(.conflict, reason: "Diese E-Mail ist im Kader vorhanden. Bitte die Einladung beim Spieler erneut senden.")
         }
+        let fees = try await FeeService.load(req).get()
+        let portrait = payload.removeBackground == true
+            ? try await req.application.playerBackgroundRemover.removeBackground(from: payload.playerImage, req: req)
+            : payload.playerImage
+        let id = UUID()
+        let url = try await PlayerAccounts.upload(portrait, path: PlayerImageService.destination(for: portrait, playerID: id), req: req)
+        let player = Player(id: id, sid: generateSixDigitSID(), image: url, team_oeid: nil, email: email,
+            name: name, number: "", birthday: "", teamID: payload.teamID, nationality: "", position: "",
+            eligibility: .Warten, registerDate: currentRegisterDateString(), identification: nil, status: true,
+            isCaptain: false, bank: false)
+        // Keep the completion requirement on the link across resends and address corrections.
+        try await DisciplineService(db: req.db).insertOnce(PlayerAccounts.links, id: id,
+            fields: ["userId": UUID().uuidString, "registration": true])
+        try await player.create(on: req.db)
+        let saved = try await createRegistrationInvoice(for: player, req: req, fees: fees).get()
+        do {
+            try await PlayerAccounts.send(req, player: saved, email: email, change: false)
+        } catch {
+            throw Abort(.conflict, reason: "Spieler bereits angelegt. Einladung fehlgeschlagen. Bitte im Kader beim Spieler erneut senden.")
+        }
+        return saved.asPublic()
     }
 
     // MARK: - Shared invoice logic (factored from create)

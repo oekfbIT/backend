@@ -78,6 +78,7 @@ extension AdminController {
         let team: AdminTeamOverview?
         let events: [MatchEvent]
         let transfers: [Transfer]
+        let departures: [PlayerDeparture]
     }
 
     struct AdminPlayerWithEventsResponse: Content {
@@ -394,7 +395,8 @@ extension AdminController {
                player: player,
                team: teamOverview,
                events: player.events,
-               transfers: transfers
+               transfers: transfers,
+               departures: try await PlayerDeparture.query(on: req.db).filter(\.$playerID == playerId).sort(\.$departedAt, .descending).all()
            )
        }
     

@@ -98,6 +98,7 @@ final class Transfer: Model, Content {
     @Field(key: FieldKeys.team) var team: UUID
     @Field(key: FieldKeys.player) var player: UUID
     @OptionalField(key: "seasonID") var seasonID: UUID?
+    @OptionalField(key: "departureID") var departureID: UUID?
     @OptionalField(key: "adminOverride") var adminOverride: Bool?
     @OptionalField(key: "withdrawn") var withdrawn: Bool?
     @OptionalField(key: "completedAt") var completedAt: Date?

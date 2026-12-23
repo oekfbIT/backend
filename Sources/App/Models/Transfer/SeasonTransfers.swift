@@ -179,17 +179,30 @@ enum SeasonTransfers {
 
     static func options(
         for target: Team, after: OptionsCursor? = nil, limit: Int = legacyOptionsLimit, search: String = "",
-        on db: Database
+        includeDeparted: Bool = false, on db: Database
     ) async throws -> [Player] {
         let now = Date()
+        let targetID = try target.requireID()
         let unavailable = try await unavailableTransfers(at: now, on: db).all(\.$player)
-        let recent = try await isOpen(on: db) ? [] : recentParticipants(at: now, on: db)
+        let open = try await isOpen(on: db)
+        let recent = try await open ? [] : recentParticipants(at: now, on: db)
         let used = try await includingCurrentProfiles(Set(unavailable).union(recent), on: db)
-        let players = try Player.query(on: db)
-            .filter(\.$team.$id != nil)
-            .filter(\.$team.$id != target.requireID())
-            .filter(\.$eligibility ~~ eligibleStatuses)
-            .filter(\.$frozenHistoryTargetID == nil)
+        let players = Player.query(on: db)
+        if includeDeparted && open {
+            players.group(.or) { candidates in
+                candidates.group(.and) {
+                    $0.filter(\.$team.$id != nil)
+                    $0.filter(\.$team.$id != targetID)
+                }
+                candidates.group(.and) {
+                    $0.filter(\.$team.$id == nil)
+                    $0.filter(\.$lastDepartureID != nil)
+                }
+            }
+        } else {
+            players.filter(\.$team.$id != nil).filter(\.$team.$id != targetID)
+        }
+        players.filter(\.$eligibility ~~ eligibleStatuses).filter(\.$frozenHistoryTargetID == nil)
         if !used.isEmpty {
             players.filter(\.$id !~ Array(used))
         }
@@ -245,20 +258,29 @@ enum SeasonTransfers {
         return participants
     }
 
-    private static func requireWindow(for playerID: UUID, at date: Date, on db: Database) async throws {
+    private static func requireWindow(for playerID: UUID, at date: Date, departed: Bool = false, on db: Database) async throws {
         if try await isOpen(on: db) { return }
+        if departed {
+            throw Abort(.forbidden, reason: "Nach einem Vereinsaustritt ist ein Wechsel erst im nächsten offenen Transferfenster möglich.")
+        }
         let profileIDs = try await PlayerStatisticsService.profileHistoryIDs(for: playerID, on: db).get()
         guard try await recentParticipants(at: date, on: db).isDisjoint(with: profileIDs) else {
             throw Abort(.forbidden, reason: "Außerhalb der Transferzeit können nur freie Spieler wechseln.")
         }
     }
 
-    static func create(playerID: UUID, targetID: UUID, req: Request, admin: Bool = false, database: Database? = nil, expectedOrigin: UUID? = nil) async throws -> Transfer {
+    static func create(playerID: UUID, targetID: UUID, req: Request, admin: Bool = false, database: Database? = nil, expectedOrigin: UUID? = nil, includeDeparted: Bool = false) async throws -> Transfer {
         try await (database ?? req.db).transaction { db in
             guard let player = try await Player.find(playerID, on: db),
-                  let originID = player.$team.id,
-                  let origin = try await Team.find(originID, on: db),
                   let target = try await Team.find(targetID, on: db) else {
+                throw Abort(.notFound, reason: "Spieler oder Mannschaft nicht gefunden.")
+            }
+            let originID = player.$team.id
+            let origin: Team?
+            if let originID { origin = try await Team.find(originID, on: db) }
+            else { origin = nil }
+            let departureID = includeDeparted && originID == nil ? player.lastDepartureID : nil
+            guard origin != nil || departureID != nil else {
                 throw Abort(.notFound, reason: "Spieler oder Mannschaft nicht gefunden.")
             }
             guard expectedOrigin == nil || expectedOrigin == originID else {
@@ -277,7 +299,7 @@ enum SeasonTransfers {
 
             let now = Date()
             let season = try await primarySeason(for: target, on: db)
-            if !admin { try await requireWindow(for: playerID, at: now, on: db) }
+            if !admin { try await requireWindow(for: playerID, at: now, departed: departureID != nil, on: db) }
             if admin {
                 let pending = try await Transfer.query(on: db)
                     .filter(\.$player == playerID)
@@ -302,9 +324,10 @@ enum SeasonTransfers {
                 id: transferID, team: targetID, player: playerID,
                 status: admin ? .angenommen : .warten, playerName: player.name,
                 playerImage: player.image ?? "", teamName: target.teamName, teamImage: target.logo,
-                origin: originID, originName: origin.teamName, originImage: origin.logo
+                origin: originID, originName: origin?.teamName ?? "Transfermarkt", originImage: origin?.logo
             )
             transfer.seasonID = season?.id
+            transfer.departureID = departureID
             if admin {
                 transfer.adminOverride = true
                 transfer.completedAt = now
@@ -319,16 +342,16 @@ enum SeasonTransfers {
                 try await reservation.create(on: db)
             }
             try await transfer.create(on: db)
-            if admin {
-                player.$team.id = targetID
-                try await player.update(on: db)
-            }
+            if admin { player.$team.id = targetID }
+            // When self-service is enabled, serialize requests with departures via the player document.
+            if PlayerTransferRollout.enabled || includeDeparted { player.membershipRevision = UUID() }
+            if admin || PlayerTransferRollout.enabled || includeDeparted { try await player.update(on: db) }
             return transfer
         }
     }
 
-    static func request(playerID: UUID, targetID: UUID, req: Request) async throws -> Transfer {
-        let transfer = try await create(playerID: playerID, targetID: targetID, req: req)
+    static func request(playerID: UUID, targetID: UUID, req: Request, includeDeparted: Bool = false) async throws -> Transfer {
+        let transfer = try await create(playerID: playerID, targetID: targetID, req: req, includeDeparted: includeDeparted)
         do {
             if let email = try await Player.find(playerID, on: req.db)?.email, !email.isEmpty {
                 try EmailController().sendTransferRequest(req: req, recipient: email, transfer: transfer)
@@ -345,18 +368,20 @@ enum SeasonTransfers {
     }
 
     static func respond(
-        id: UUID, accept: Bool, req: Request, fromEmail: Bool = false
+        id: UUID, accept: Bool, req: Request, fromEmail: Bool = false, playerOwnerID: UUID? = nil
     ) async throws -> Transfer {
-        try await respond(id: id, accept: accept, req: req, fromEmail: fromEmail, authorizeDestination: false)
+        try await respond(id: id, accept: accept, req: req, fromEmail: fromEmail, authorizeDestination: false, playerOwnerID: playerOwnerID)
     }
 
     private static func respond(
-        id: UUID, accept: Bool, req: Request, fromEmail: Bool = false, authorizeDestination: Bool
+        id: UUID, accept: Bool, req: Request, fromEmail: Bool = false, authorizeDestination: Bool, playerOwnerID: UUID? = nil
     ) async throws -> Transfer {
         try await req.db.transaction { db in
             guard let transfer = try await Transfer.find(id, on: db) else { throw Abort(.notFound) }
             if !fromEmail {
-                if authorizeDestination {
+                if let playerOwnerID {
+                    guard transfer.player == playerOwnerID else { throw Abort(.forbidden) }
+                } else if authorizeDestination {
                     guard let participant = try await Team.find(transfer.team, on: db) else { throw Abort(.forbidden) }
                     try ApplicationAccess.authorize(team: participant, req: req)
                 } else {
@@ -373,15 +398,22 @@ enum SeasonTransfers {
             }
 
             if accept {
-                guard let originID = transfer.origin,
-                      let player = try await Player.find(transfer.player, on: db),
-                      player.$team.id == originID,
-                      try await Team.find(originID, on: db) != nil,
+                guard let player = try await Player.find(transfer.player, on: db),
+                      player.$team.id == transfer.origin,
                       let target = try await Team.find(transfer.team, on: db) else {
                     throw Abort(.conflict, reason: "Die Mannschaften des Transfers stimmen nicht mehr überein.")
                 }
+                if let originID = transfer.origin {
+                    guard try await Team.find(originID, on: db) != nil else {
+                        throw Abort(.conflict, reason: "Die Mannschaften des Transfers stimmen nicht mehr überein.")
+                    }
+                } else {
+                    guard let departureID = transfer.departureID, departureID == player.lastDepartureID else {
+                        throw Abort(.conflict, reason: "Die Mannschaften des Transfers stimmen nicht mehr überein.")
+                    }
+                }
                 let now = Date()
-                try await requireWindow(for: transfer.player, at: now, on: db)
+                try await requireWindow(for: transfer.player, at: now, departed: transfer.departureID != nil, on: db)
                 guard !player.isFrozen, eligibleStatuses.contains(player.eligibility) else {
                     throw Abort(.conflict, reason: "Der Spieler ist noch nicht für einen Transfer freigegeben.")
                 }
@@ -436,16 +468,22 @@ enum SeasonTransfers {
 
     private static func revoke(_ transfer: Transfer, on db: Database) async throws -> Transfer {
         guard try await canRevoke(transfer, on: db),
-              let completedAt = transfer.completedAt, let originID = transfer.origin,
-              try await Team.find(originID, on: db) != nil,
+              let completedAt = transfer.completedAt,
               let player = try await Player.find(transfer.player, on: db), player.$team.id == transfer.team,
               let claim = try await TransferSeasonClaim.find(
                 TransferSeasonClaim.key(playerID: transfer.player, date: completedAt), on: db
               ), claim.transferID == transfer.id else {
             throw Abort(.conflict, reason: "Dieser Transfer kann nicht mehr widerrufen werden.")
         }
+        if let originID = transfer.origin {
+            guard try await Team.find(originID, on: db) != nil else { throw Abort(.conflict, reason: "Dieser Transfer kann nicht mehr widerrufen werden.") }
+        } else {
+            guard let departureID = transfer.departureID, departureID == player.lastDepartureID else {
+                throw Abort(.conflict, reason: "Dieser Transfer kann nicht mehr widerrufen werden.")
+            }
+        }
         try await claim.delete(on: db)
-        player.$team.id = originID
+        player.$team.id = transfer.origin
         try await player.update(on: db)
         transfer.status = .abgelehnt
         transfer.revokedAt = Date()
@@ -453,7 +491,7 @@ enum SeasonTransfers {
         return transfer
     }
 
-    private static func releasePendingReservation(for transfer: Transfer, on db: Database) async throws {
+    static func releasePendingReservation(for transfer: Transfer, on db: Database) async throws {
         let key = SeasonTransferReservation.pendingKey(playerID: transfer.player)
         if let reservation = try await SeasonTransferReservation.find(key, on: db),
            reservation.transferID == transfer.id {

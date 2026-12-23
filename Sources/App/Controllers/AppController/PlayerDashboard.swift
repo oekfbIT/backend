@@ -32,6 +32,13 @@ extension PlayerAccounts {
         let team: Club?
         let stats: PlayerStats
         let fixture: Fixture?
+        let teamChatEnabled: Bool
+        let teamChatUnread: Int
+        let playerTransfersEnabled: Bool
+        let transferWindowOpen: Bool
+        let onTransferMarket: Bool
+        let transfers: [Transfer]
+        let departures: [PlayerDeparture]
     }
 
     static func validateEntry(_ player: Player, match: Match, date: Date, db: Database) async throws {
@@ -43,8 +50,13 @@ extension PlayerAccounts {
     }
 
     @Sendable static func dashboard(_ req: Request) async throws -> Dashboard {
-        let (_, player) = try await owner(req)
+        let (user, player) = try await owner(req)
         let id = try player.requireID()
+        var chatUnread = 0
+        if TeamChat.enabled, let teamID = player.$team.id {
+            let member = TeamChat.Member(team: teamID, user: try user.requireID().uuidString, name: player.name, image: player.image)
+            chatUnread = (try? await TeamChat.unread(member, req: req)) ?? 0
+        }
         var club: Club?
         var fixture: Fixture?
         if let team = try await player.$team.get(on: req.db) {
@@ -65,7 +77,10 @@ extension PlayerAccounts {
             }
         }
         return try await Dashboard(id: id, name: player.name, image: player.image, position: player.position,
-            number: player.number, team: club, stats: player.getStats(on: req.db).get(), fixture: fixture)
+            number: player.number, team: club, stats: player.getStats(on: req.db).get(), fixture: fixture,
+            teamChatEnabled: TeamChat.enabled, teamChatUnread: chatUnread, playerTransfersEnabled: PlayerTransferRollout.enabled, transferWindowOpen: SeasonTransfers.isOpen(on: req.db), onTransferMarket: player.$team.id == nil && player.lastDepartureID != nil,
+            transfers: Transfer.query(on: req.db).filter(\.$player == id).sort(\.$created, .descending).all(),
+            departures: PlayerDeparture.query(on: req.db).filter(\.$playerID == id).sort(\.$departedAt, .descending).all())
     }
 
     struct Jersey: Content { let number: Int }
