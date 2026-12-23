@@ -54,6 +54,10 @@ struct GoalReelMetadata: Encodable {
     }
 }
 
+struct MatchHighlightsReelMetadata: Encodable {
+    let clips: [GoalReelMetadata]
+}
+
 enum GoalReelExporter {
     private static let queue = DispatchQueue(label: "goal-reel-export", qos: .userInitiated)
     private static let capacity = DispatchSemaphore(value: 1)
@@ -83,8 +87,28 @@ enum GoalReelExporter {
     private static let jobsLock = NSLock()
     private static var jobs: [String: Job] = [:]
 
+    enum PollStatus {
+        case pending
+        case ready(Data)
+    }
+
+    static func existingJob(key: String) throws -> PollStatus? {
+        jobsLock.lock()
+        defer { jobsLock.unlock() }
+        switch jobs[key] {
+        case .running: return .pending
+        case .ready(let data, let expiry) where expiry > Date(): return .ready(data)
+        case .failed(let expiry) where expiry > Date():
+            jobs.removeValue(forKey: key)
+            throw Abort(.serviceUnavailable, reason: "The reel could not be rendered. Please try again.")
+        default:
+            jobs.removeValue(forKey: key)
+            return nil
+        }
+    }
+
     // Polling keeps each HTTP request short, even on a busy render host.
-    static func poll(_ metadata: GoalReelMetadata, key: String, logger: Logger) throws -> Data? {
+    static func poll<Metadata: Encodable>(_ metadata: Metadata, key: String, timeout: Double = 180, logger: Logger) throws -> Data? {
         jobsLock.lock()
         defer { jobsLock.unlock() }
         let now = Date()
@@ -109,7 +133,7 @@ enum GoalReelExporter {
         queue.async {
             let result: Job
             do {
-                result = .ready(try renderFile(metadata), Date().addingTimeInterval(300))
+                result = .ready(try renderFile(metadata, timeout: timeout), Date().addingTimeInterval(300))
             } catch {
                 logger.warning("Goal reel rendering failed: \((error as? AbortError)?.reason ?? String(describing: type(of: error)))")
                 result = .failed(Date().addingTimeInterval(60))
@@ -126,7 +150,7 @@ enum GoalReelExporter {
         capacity.wait(timeout: .now()) == .success
     }
 
-    private static func renderFile(_ metadata: GoalReelMetadata) throws -> Data {
+    private static func renderFile<Metadata: Encodable>(_ metadata: Metadata, timeout: Double = 180) throws -> Data {
         guard let script = Bundle.module.url(forResource: "render_reel", withExtension: "py", subdirectory: "Reel") else {
             throw Abort(.internalServerError)
         }
@@ -152,7 +176,7 @@ enum GoalReelExporter {
         let finished = DispatchSemaphore(value: 0)
         process.terminationHandler = { _ in finished.signal() }
         try process.run()
-        guard finished.wait(timeout: .now() + 180) == .success else {
+        guard finished.wait(timeout: .now() + timeout) == .success else {
             process.terminate()
             process.waitUntilExit()
             throw Abort(.gatewayTimeout)
@@ -174,11 +198,57 @@ extension ClientController {
         let matchID = try req.parameters.require("matchId", as: UUID.self)
         let clipID = try req.parameters.require("clipId", as: UUID.self)
         let options = try req.query.decode(GoalReelRequest.self)
-        let cropPosition = options.layout == .fill ? min(100, max(0, options.cropPosition ?? 50)) : 50
         guard let clip = try await MatchClip.find(clipID, on: req.db), clip.matchID == matchID, clip.type == "goal",
-              let match = try await Match.query(on: req.db).filter(\.$id == matchID).with(\.$homeTeam).with(\.$awayTeam).first() else {
+              let match = try await Match.query(on: req.db).filter(\.$id == matchID).with(\.$homeTeam).with(\.$awayTeam).first(),
+              let metadata = try await goalReelMetadata(clip: clip, match: match, options: options, req: req) else {
             throw Abort(.notFound)
         }
+        let bytes: Data
+        if options.asynchronous == true {
+            let key = "\(matchID)-\(clipID)-\(metadata.layout.rawValue)-\(metadata.cropPosition)-\(metadata.language)"
+            guard let result = try GoalReelExporter.poll(metadata, key: key, logger: req.logger) else { return reelPending() }
+            bytes = result
+        } else {
+            bytes = try await GoalReelExporter.render(metadata, logger: req.logger)
+        }
+        return reelResponse(bytes, filename: "oekfb-goal.mp4")
+    }
+
+    func exportMatchHighlightsReel(req: Request) async throws -> Response {
+        let matchID = try req.parameters.require("matchId", as: UUID.self)
+        let options = try req.query.decode(GoalReelRequest.self)
+        let layout = options.layout ?? .wide
+        let crop = layout == .fill ? min(100, max(0, options.cropPosition ?? 50)) : 50
+        let language = options.language == "en" ? "en" : "de"
+        let key = "match-highlights-\(matchID)-\(layout.rawValue)-\(crop)-\(language)"
+        if let status = try GoalReelExporter.existingJob(key: key) {
+            switch status {
+            case .pending: return reelPending()
+            case .ready(let bytes): return reelResponse(bytes, filename: "oekfb-match-highlights.mp4")
+            }
+        }
+        guard let match = try await Match.query(on: req.db).filter(\.$id == matchID).with(\.$homeTeam).with(\.$awayTeam).first() else {
+            throw Abort(.notFound)
+        }
+        let clips = try await MatchClip.query(on: req.db).filter(\.$matchID == matchID)
+            .filter(\.$type == "goal").sort(\.$eventSecond).all()
+        var goals: [GoalReelMetadata] = []
+        for clip in clips {
+            if let metadata = try await goalReelMetadata(clip: clip, match: match, options: options, req: req) {
+                goals.append(metadata)
+            }
+        }
+        guard !goals.isEmpty else { throw Abort(.notFound) }
+        let timeout = Double(max(300, goals.count * 95))
+        guard let bytes = try GoalReelExporter.poll(MatchHighlightsReelMetadata(clips: goals), key: key, timeout: timeout, logger: req.logger) else {
+            return reelPending()
+        }
+        return reelResponse(bytes, filename: "oekfb-match-highlights.mp4")
+    }
+
+    private func goalReelMetadata(clip: MatchClip, match: Match, options: GoalReelRequest, req: Request) async throws -> GoalReelMetadata? {
+        let matchID = try match.requireID()
+        let cropPosition = options.layout == .fill ? min(100, max(0, options.cropPosition ?? 50)) : 50
         let recording: VeoRecording?
         if let recordingID = clip.veoRecordingID {
             recording = try await VeoRecording.find(recordingID, on: req.db)
@@ -188,7 +258,7 @@ extension ClientController {
         let clipURL = clip.videoURL.flatMap { $0.isEmpty ? nil : $0 }
         let recordingURL = recording?.videoURL.flatMap { $0.isEmpty ? nil : $0 }
         let duration = clip.endSecond - clip.startSecond
-        guard clipURL != nil || (recordingURL != nil && duration > 0) else { throw Abort(.notFound) }
+        guard clipURL != nil || (recordingURL != nil && duration > 0) else { return nil }
 
         let linkedEvent = recording.flatMap { VeoClipSync.event(for: clip, in: $0.events) }
         let side = clip.team ?? linkedEvent?.team
@@ -216,29 +286,26 @@ extension ClientController {
             VeoEventLinker.minute(of: linkedEvent ?? VeoEvent(type: "goal", videoSecond: clip.eventSecond), starts: VeoEventLinker.periodStarts($0))
         }
         let offset = clip.eventSecond - clip.startSecond
-        let metadata = GoalReelMetadata(clipURL: clipURL, recordingURL: recordingURL, startSecond: max(0, clip.startSecond),
+        return GoalReelMetadata(clipURL: clipURL, recordingURL: recordingURL, startSecond: max(0, clip.startSecond),
                                         duration: duration, goalOffset: offset.isFinite ? offset : nil,
                                         scoreBefore: before, scoreAfter: score ?? match.score, scoreIsFinal: score == nil,
                                         home: home, away: away, playerName: player?.name ?? clip.playerName ?? linkedEvent?.playerName,
                                         playerImage: player?.image, teamName: playerSide == .home ? home.name : playerSide == .away ? away.name : nil,
                                         minute: minute, ownGoal: ownGoal, layout: options.layout ?? .wide, cropPosition: cropPosition,
                                         language: options.language == "en" ? "en" : "de")
-        let bytes: Data
-        if options.asynchronous == true {
-            let key = "\(matchID)-\(clipID)-\(metadata.layout.rawValue)-\(metadata.cropPosition)-\(metadata.language)"
-            guard let result = try GoalReelExporter.poll(metadata, key: key, logger: req.logger) else {
-                var headers = HTTPHeaders()
-                headers.replaceOrAdd(name: .cacheControl, value: "no-store")
-                headers.replaceOrAdd(name: "Retry-After", value: "3")
-                return Response(status: .accepted, headers: headers)
-            }
-            bytes = result
-        } else {
-            bytes = try await GoalReelExporter.render(metadata, logger: req.logger)
-        }
+    }
+
+    private func reelPending() -> Response {
+        var headers = HTTPHeaders()
+        headers.replaceOrAdd(name: .cacheControl, value: "no-store")
+        headers.replaceOrAdd(name: "Retry-After", value: "3")
+        return Response(status: .accepted, headers: headers)
+    }
+
+    private func reelResponse(_ bytes: Data, filename: String) -> Response {
         var headers = HTTPHeaders()
         headers.replaceOrAdd(name: .contentType, value: "video/mp4")
-        headers.replaceOrAdd(name: .contentDisposition, value: "attachment; filename=oekfb-goal.mp4")
+        headers.replaceOrAdd(name: .contentDisposition, value: "attachment; filename=\(filename)")
         headers.replaceOrAdd(name: .cacheControl, value: "no-store")
         return Response(status: .ok, headers: headers, body: .init(data: bytes))
     }

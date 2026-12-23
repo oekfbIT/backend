@@ -207,7 +207,7 @@ def probe_duration(file):
     return duration
 
 
-def render(meta, directory, output, local_video=None):
+def render(meta, directory, output, local_video=None, montage_bitrate=None):
     image_urls = {'home': meta['home'].get('logo'), 'away': meta['away'].get('logo'), 'player': meta.get('playerImage')}
     with ThreadPoolExecutor(max_workers=3) as executor:
         futures = {name: executor.submit(load_image, url, directory, f'{name}.img') for name, url in image_urls.items()}
@@ -218,7 +218,7 @@ def render(meta, directory, output, local_video=None):
     if local_video:
         source = Path(local_video)
         available = probe_duration(source)
-    elif meta.get('clipURL'):
+    elif meta.get('clipURL') and meta.get('clipURL') != meta.get('recordingURL'):
         candidate = directory / 'source.mp4'
         try:
             download(meta['clipURL'], candidate, MAX_VIDEO_BYTES)
@@ -230,22 +230,34 @@ def render(meta, directory, output, local_video=None):
                 raise
             candidate.unlink(missing_ok=True)
     if source is not None:
-        if offset is not None and available > MAX_CLIP_SECONDS:
-            seek = max(0, min(offset - 25, available - MAX_CLIP_SECONDS))
-            offset -= seek
-        duration = min(available - seek, MAX_CLIP_SECONDS)
+        declared = float(meta.get('duration') or 0)
+        absolute_start = max(0, float(meta.get('startSecond') or 0))
+        # Stored clips are usually cut files. Some older entries point to the recording itself.
+        seek = absolute_start if declared > 0 and available > declared + 5 and absolute_start + declared <= available + 1 else 0.0
+        duration = min(available - seek, declared if declared > 0 else available)
         source = str(source)
-        input_options = ['-protocol_whitelist', 'file,crypto'] + (['-ss', str(seek)] if seek else [])
+        input_options = ['-protocol_whitelist', 'file,crypto']
     else:
         source = trusted_url(meta['recordingURL'])
         seek = max(0, float(meta['startSecond']))
-        duration = min(float(meta['duration']), MAX_CLIP_SECONDS)
-        if offset is not None and offset > duration:
-            extra = offset - 25
-            seek += extra
-            offset -= extra
-            duration = min(float(meta['duration']) - extra, MAX_CLIP_SECONDS)
-        input_options = ['-rw_timeout', '15000000', '-ss', str(seek), '-protocol_whitelist', 'https,tls,tcp,crypto']
+        duration = float(meta['duration'])
+        input_options = ['-rw_timeout', '15000000', '-protocol_whitelist', 'https,tls,tcp,crypto']
+    # Keep a montage concise, with the approach and celebration of every recorded goal.
+    if montage_bitrate is not None:
+        goal = float(offset) if offset is not None and 0 <= offset < duration else max(0, duration - 2)
+        clip_start = max(0, goal - 6)
+        clip_end = min(duration, goal + 4)
+        seek += clip_start
+        offset = goal - clip_start
+        duration = clip_end - clip_start
+    elif duration > MAX_CLIP_SECONDS:
+        clip_start = max(0, min((offset or 0) - 25, duration - MAX_CLIP_SECONDS))
+        seek += clip_start
+        if offset is not None:
+            offset -= clip_start
+        duration = MAX_CLIP_SECONDS
+    if seek:
+        input_options += ['-ss', str(seek)]
     if duration < 0.5:
         raise ValueError('Clip is too short')
 
@@ -277,16 +289,55 @@ def render(meta, directory, output, local_video=None):
         graph += ';[base][1:v]overlay=0:0:shortest=1[out]'
     else:
         graph += f";[base][1:v]overlay=0:0:shortest=1:enable='lt(t,{change:.3f})'[prior];[prior][2:v]overlay=0:0:shortest=1:enable='gte(t,{change:.3f})'[out]"
-    command += ['-filter_complex_threads', '1', '-filter_complex', graph, '-map', '[out]', '-map', '0:a?', '-t', f'{duration:.3f}',
-                '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '23', '-maxrate', '7M', '-bufsize', '14M', '-threads', '1', '-pix_fmt', 'yuv420p',
-                '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', str(output)]
+    audio_map = '0:a?'
+    if montage_bitrate is not None:
+        probe = [shutil.which('ffprobe') or '/usr/bin/ffprobe', '-v', 'error', '-select_streams', 'a:0', '-show_entries', 'stream=index', '-of', 'csv=p=0', source]
+        has_audio = bool(subprocess.run(probe, capture_output=True, timeout=15, check=True).stdout.strip())
+        if not has_audio:
+            audio_index = 3 if change is not None else 2
+            command += ['-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo']
+            audio_map = f'{audio_index}:a'
+        else:
+            audio_map = '0:a:0'
+    command += ['-filter_complex_threads', '1', '-filter_complex', graph, '-map', '[out]', '-map', audio_map, '-t', f'{duration:.3f}',
+                '-c:v', 'libx264', '-preset', 'ultrafast', '-threads', '1', '-pix_fmt', 'yuv420p']
+    if montage_bitrate is None:
+        command += ['-crf', '23', '-maxrate', '7M', '-bufsize', '14M']
+    else:
+        command += ['-b:v', f'{montage_bitrate}k', '-maxrate', f'{montage_bitrate}k', '-bufsize', f'{montage_bitrate * 2}k', '-g', '48', '-af', 'apad', '-ar', '48000', '-ac', '2']
+    command += ['-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', str(output)]
     subprocess.run(command, check=True, stderr=subprocess.DEVNULL, timeout=150)
+
+
+def render_montage(clips, directory, output, local_video=None):
+    if not clips:
+        raise ValueError('No goal highlights')
+    # 10 seconds per available goal, with room for audio and container overhead.
+    bitrate = max(100, min(2400, int(38 * 1024 * 1024 * 8 / (10 * len(clips) * 1000)) - 128))
+    parts = []
+    for index, metadata in enumerate(clips):
+        part_directory = directory / f'part-{index}'
+        part_directory.mkdir()
+        part = part_directory / 'goal.mp4'
+        render(metadata, part_directory, part, local_video=local_video, montage_bitrate=bitrate)
+        parts.append(part)
+        # Keep only the rendered segment, reducing disk use for longer matches.
+        for item in part_directory.iterdir():
+            if item != part:
+                item.unlink()
+    playlist = directory / 'parts.txt'
+    playlist.write_text(''.join(f"file 'part-{index}/goal.mp4'\n" for index in range(len(parts))))
+    ffmpeg = shutil.which('ffmpeg') or '/usr/bin/ffmpeg'
+    subprocess.run([ffmpeg, '-hide_banner', '-loglevel', 'error', '-nostdin', '-y', '-f', 'concat', '-safe', '1', '-i', str(playlist), '-c', 'copy', '-movflags', '+faststart', str(output)], check=True, stderr=subprocess.DEVNULL, timeout=60)
 
 
 def main():
     metadata_path, output_path = Path(sys.argv[1]), Path(sys.argv[2])
     metadata = json.loads(metadata_path.read_text())
-    render(metadata, metadata_path.parent, output_path)
+    if 'clips' in metadata:
+        render_montage(metadata['clips'], metadata_path.parent, output_path)
+    else:
+        render(metadata, metadata_path.parent, output_path)
 
 
 def cancel_render(_signum, _frame):
