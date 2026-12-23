@@ -6,6 +6,20 @@ import Vapor
 struct VeoVisibility: Content {
     let showVeoOnOldHomepage: Bool
     let showVeoOnNewDashboard: Bool
+    let showVeoOnApp: Bool
+
+    init(showVeoOnOldHomepage: Bool, showVeoOnNewDashboard: Bool, showVeoOnApp: Bool = false) {
+        self.showVeoOnOldHomepage = showVeoOnOldHomepage
+        self.showVeoOnNewDashboard = showVeoOnNewDashboard
+        self.showVeoOnApp = showVeoOnApp
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        showVeoOnOldHomepage = try values.decode(Bool.self, forKey: .showVeoOnOldHomepage)
+        showVeoOnNewDashboard = try values.decode(Bool.self, forKey: .showVeoOnNewDashboard)
+        showVeoOnApp = try values.decodeIfPresent(Bool.self, forKey: .showVeoOnApp) ?? false
+    }
 
     static let disabled = VeoVisibility(showVeoOnOldHomepage: false, showVeoOnNewDashboard: false)
 }
@@ -13,6 +27,7 @@ struct VeoVisibility: Content {
 struct VeoVisibilityUpdate: Content {
     let showVeoOnOldHomepage: Bool?
     let showVeoOnNewDashboard: Bool?
+    let showVeoOnApp: Bool?
 }
 
 struct VeoVisibilityStore {
@@ -38,6 +53,8 @@ struct VeoVisibilityStore {
         else { defaults["showVeoOnOldHomepage"] = false }
         if let value = update.showVeoOnNewDashboard { fields["showVeoOnNewDashboard"] = value }
         else { defaults["showVeoOnNewDashboard"] = false }
+        if let value = update.showVeoOnApp { fields["showVeoOnApp"] = value }
+        else { defaults["showVeoOnApp"] = false }
         guard !fields.isEmpty else { throw Abort(.badRequest) }
         let reply = try await collection.upsert(["$set": fields, "$setOnInsert": defaults], where: ["_id": "global"]).get()
         guard reply.ok == 1, reply.writeConcernError == nil, (reply.writeErrors ?? []).isEmpty else { throw reply }
@@ -57,11 +74,19 @@ struct VeoVisibilityStore {
 }
 
 struct VeoVisibilityMiddleware: AsyncMiddleware {
-    let newDashboard: Bool
+    enum Surface {
+        case oldHomepage, newDashboard, app
+    }
+    let surface: Surface
 
     func respond(to req: Request, chainingTo next: AsyncResponder) async throws -> Response {
         let visibility = try await VeoVisibilityStore(database: req.db).read()
-        let enabled = newDashboard ? visibility.showVeoOnNewDashboard : visibility.showVeoOnOldHomepage
+        let enabled: Bool
+        switch surface {
+        case .oldHomepage: enabled = visibility.showVeoOnOldHomepage
+        case .newDashboard: enabled = visibility.showVeoOnNewDashboard
+        case .app: enabled = visibility.showVeoOnApp
+        }
         guard enabled else {
             return Response(status: .notFound, headers: ["Cache-Control": "no-store"])
         }

@@ -36,6 +36,7 @@ struct VideoMatchInfo: Content {
 struct VideoClipCard: Content {
     let clip: MatchClipResponse
     let match: VideoMatchInfo?
+    let recordingUrl: String?
 }
 
 struct MatchVideoCard: Content {
@@ -60,11 +61,15 @@ struct LeagueVideosResponse: Content {
 }
 
 extension ClientController {
-    func setupVideoRoutes(on route: RoutesBuilder) {
+    func setupVideoRoutes(on route: RoutesBuilder, includeOpponentClips: Bool = false) {
         route.get("match", ":matchId", "clips", use: fetchMatchClips)
         route.get("match", ":matchId", "videos", use: fetchMatchVideos)
         route.get("player", ":playerId", "clips", use: fetchPlayerClips)
-        route.get("team", ":id", "clips", use: fetchTeamClips)
+        if includeOpponentClips {
+            route.get("team", ":id", "clips", use: fetchAppTeamClips)
+        } else {
+            route.get("team", ":id", "clips", use: fetchTeamClips)
+        }
         route.get("videos", "league", ":code", use: fetchLeagueVideos)
     }
 
@@ -91,13 +96,21 @@ extension ClientController {
     }
 
     func fetchTeamClips(req: Request) async throws -> [VideoClipCard] {
+        try await teamClips(req: req, includeOpponentClips: false)
+    }
+
+    func fetchAppTeamClips(req: Request) async throws -> [VideoClipCard] {
+        try await teamClips(req: req, includeOpponentClips: true)
+    }
+
+    private func teamClips(req: Request, includeOpponentClips: Bool) async throws -> [VideoClipCard] {
         let teamID = try req.parameters.require("id", as: UUID.self)
         let matches = try await Match.query(on: req.db).group(.or) { $0.filter(\.$homeTeam.$id == teamID).filter(\.$awayTeam.$id == teamID) }.all()
         let sideByMatch = Dictionary(uniqueKeysWithValues: matches.compactMap { m in m.id.map { ($0, m.$homeTeam.id == teamID ? MatchAssignment.home : .away) } })
         guard !sideByMatch.isEmpty else { return [] }
         let clips = try await MatchClip.query(on: req.db).filter(\.$matchID ~~ Array(sideByMatch.keys))
             .sort(\.$createdAt, .descending).limit(400).all()
-            .filter { $0.team == sideByMatch[$0.matchID] }
+            .filter { includeOpponentClips || $0.team == sideByMatch[$0.matchID] }
         return try await Self.cards(for: Array(clips.prefix(150)), on: req.db)
     }
 
@@ -130,7 +143,7 @@ extension ClientController {
         }.sorted { ($0.match.date ?? .distantPast) > ($1.match.date ?? .distantPast) }
 
         let clipCards = clips.sorted { ($0.createdAt ?? .distantPast) > ($1.createdAt ?? .distantPast) }.prefix(300)
-            .map { VideoClipCard(clip: MatchClipResponse($0), match: matchByID[$0.matchID].map(VideoMatchInfo.init)) }
+            .map { VideoClipCard(clip: MatchClipResponse($0), match: matchByID[$0.matchID].map(VideoMatchInfo.init), recordingUrl: recordingByMatch[$0.matchID]?.videoURL) }
         return LeagueVideosResponse(matches: cards, clips: Array(clipCards))
     }
 
@@ -139,6 +152,13 @@ extension ClientController {
         guard !ids.isEmpty else { return [] }
         let matches = try await Match.query(on: db).filter(\.$id ~~ ids).with(\.$homeTeam).with(\.$awayTeam).all()
         let byID = Dictionary(uniqueKeysWithValues: matches.compactMap { m in m.id.map { ($0, VideoMatchInfo(m)) } })
-        return clips.map { VideoClipCard(clip: MatchClipResponse($0), match: byID[$0.matchID]) }
+        let recordings = try await VeoRecording.query(on: db).filter(\.$matchID ~~ ids.map(Optional.some)).all()
+        let recordingURLs = Dictionary(recordings.compactMap { recording -> (UUID, String)? in
+            guard let id = recording.matchID, let url = recording.videoURL, !url.isEmpty else { return nil }
+            return (id, url)
+        }, uniquingKeysWith: { first, _ in first })
+        return clips.map {
+            VideoClipCard(clip: MatchClipResponse($0), match: byID[$0.matchID], recordingUrl: recordingURLs[$0.matchID])
+        }
     }
 }
