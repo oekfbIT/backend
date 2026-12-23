@@ -65,6 +65,9 @@ struct TeamTopUp: Codable {
     var netAmountMinor: Int?
     var balanceTransactionID: String?
     var paymentMethodDetails: StripeReceiptPaymentMethod?
+    var sponsorCheckout: TeamSponsorCheckout?
+
+    var stripeKind: String { sponsorCheckout == nil ? "oekfb_team_top_up" : "oekfb_team_sponsor" }
 
     // Legacy attempts keep the amount their users were promised when they started Checkout.
     var effectiveCreditPolicy: TeamTopUpCreditPolicy { creditPolicy ?? .gross }
@@ -106,7 +109,7 @@ struct TeamTopUp: Codable {
         case balanceBefore, balanceAfter, emailSentAt, lastError, needsReview, nextAttemptAt, leaseUntil
         case paymentFlow, checkoutSessionID, checkoutURL, checkoutStatus, checkoutExpiresAt
         case checkoutSuccessURL, checkoutCancelURL, checkoutCustomerID, paymentFailed
-        case creditPolicy, feeMinor, netAmountMinor, balanceTransactionID, paymentMethodDetails
+        case creditPolicy, feeMinor, netAmountMinor, balanceTransactionID, paymentMethodDetails, sponsorCheckout
     }
 
     init(teamID: UUID, userID: UUID, teamName: String, recipient: String, input: TeamTopUpInput, livemode: Bool, now: Date = Date()) {
@@ -158,12 +161,16 @@ struct TeamTopUpResponse: Content {
     let creditPolicy: TeamTopUpCreditPolicy
     let feeMinor: Int?
     let creditedAmountMinor: Int?
+    let sponsorPurchase: Bool
+    let livemode: Bool
 
     init(_ topUp: TeamTopUp, publishableKey: String, includeSecret: Bool = true) {
         id = topUp.id; teamId = topUp.teamID; amountMinor = topUp.amountMinor; currency = "eur"
         creditPolicy = topUp.effectiveCreditPolicy
         feeMinor = topUp.feeMinor
-        creditedAmountMinor = try? topUp.creditAmountMinor
+        sponsorPurchase = topUp.sponsorCheckout != nil
+        livemode = topUp.livemode
+        creditedAmountMinor = sponsorPurchase ? nil : try? topUp.creditAmountMinor
         status = topUp.status
         stripeStatus = topUp.stripeStatus; paymentIntentId = topUp.paymentIntentID
         clientSecret = includeSecret && topUp.flow == .sdk && topUp.creditedAt == nil ? topUp.clientSecret : nil

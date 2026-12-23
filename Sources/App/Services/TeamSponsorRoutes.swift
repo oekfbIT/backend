@@ -7,9 +7,39 @@ enum TeamSponsorRoutes {
         root.get { req async throws -> TeamSponsorView in
             try await TeamSponsorship(db: req.db).view(ownedTeam(req))
         }
-        root.post("purchase") { req async throws -> TeamSponsorView in
-            try await TeamSponsorship(db: req.db).purchase(ownedTeam(req), input: req.content.decode(TeamSponsorPurchase.self),
-                purchaserUserID: req.auth.require(User.self).requireID())
+        root.post("purchase") { req async throws -> HTTPStatus in
+            _ = try await ownedTeam(req)
+            throw Abort(.paymentRequired, reason: "Sponsorplätze müssen über Stripe bezahlt werden.")
+        }
+        root.post("checkout") { req async throws -> TeamTopUpResponse in
+            try await TeamPaymentController.requirePaymentsEnabled(on: req, pulse: true)
+            let input = try req.content.decode(TeamSponsorPurchase.self)
+            guard input.expectedLiveMode != nil else { throw Abort(.badRequest, reason: "Zahlungsmodus fehlt. Bitte Seite aktualisieren.") }
+            return try await TeamTopUpManager(application: req.application).createSponsor(team: ownedTeam(req),
+                user: req.auth.require(User.self), input: input)
+        }
+        root.get("checkout", ":orderID") { req async throws -> TeamTopUpResponse in
+            let order = try await sponsorOrder(req)
+            let manager = TeamTopUpManager(application: req.application)
+            if order.creditedAt == nil {
+                do { try await manager.process(id: order.id) }
+                catch { req.logger.warning("Sponsor checkout confirmation deferred") }
+            }
+            return TeamTopUpResponse(try await manager.store.get(order.id), publishableKey: "", includeSecret: false)
+        }
+        root.post("checkout", ":orderID", "cancel") { req async throws -> TeamTopUpResponse in
+            let order = try await sponsorOrder(req)
+            let config = try TeamStripeConfiguration()
+            guard config.livemode == order.livemode else { throw Abort(.conflict, reason: "Zahlungsmodus wurde geändert.") }
+            let manager = TeamTopUpManager(application: req.application)
+            if order.creditedAt == nil, order.status != "expired", order.status != "canceled" {
+                guard let session = order.checkoutSessionID else { throw Abort(.conflict, reason: "Bitte Zahlungsstatus erneut prüfen.") }
+                let stripe = TeamStripeClient(client: req.client, configuration: config)
+                do { try await stripe.expireCheckout(session) }
+                catch { try await manager.process(id: order.id); throw error }
+                try await manager.process(id: order.id)
+            }
+            return TeamTopUpResponse(try await manager.store.get(order.id), publishableKey: "", includeSecret: false)
         }
         root.on(.POST, ":slotID", "logo", body: .collect(maxSize: "6mb")) { req async throws -> LogoResponse in
             try await uploadLogo(req, team: ownedTeam(req))
@@ -32,7 +62,7 @@ enum TeamSponsorRoutes {
         let manage = routes.grouped(PermissionMiddleware(.teamsUpdate)).grouped("teams", ":id", "sponsors")
         manage.post("grant") { req async throws -> TeamSponsorView in
             guard let admin = try req.auth.require(User.self).id else { throw Abort(.unauthorized) }
-            return try await TeamSponsorship(db: req.db).purchase(team(req), input: req.content.decode(TeamSponsorPurchase.self), complimentaryBy: admin)
+            return try await TeamSponsorship(db: req.db).grant(team(req), input: req.content.decode(TeamSponsorPurchase.self), complimentaryBy: admin)
         }
         manage.on(.POST, ":slotID", "logo", body: .collect(maxSize: "6mb")) { req async throws -> LogoResponse in
             try await uploadLogo(req, team: team(req))
@@ -56,6 +86,15 @@ enum TeamSponsorRoutes {
         let ext = file.contentType == .png ? "png" : "jpg"
         let path = "teams/\(try team.requireID())/sponsors/\(slotID)/\(UUID()).\(ext)"
         return .init(url: try await firebase.uploadFile(file: file, to: path).get())
+    }
+
+    private static func sponsorOrder(_ req: Request) async throws -> TeamTopUp {
+        let team = try await ownedTeam(req)
+        let id = try req.parameters.require("orderID")
+        guard id.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil else { throw Abort(.badRequest) }
+        let order = try await TeamTopUpStore(database: req.db).get(id)
+        guard order.sponsorCheckout != nil, order.teamID == team.id else { throw Abort(.notFound) }
+        return order
     }
 
     static func ownedTeam(_ req: Request) async throws -> Team {

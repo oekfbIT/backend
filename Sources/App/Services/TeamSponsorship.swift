@@ -50,12 +50,14 @@ struct TeamSponsorReceipt: Content {
     let createdAt: Date
     var purchaserUserID: UUID? = nil
     var slotIDs: [UUID]? = nil
+    var stripeOrderID: String? = nil
 }
 
 struct TeamSponsorSeason: Content {
     let seasonID: UUID
     var slots: [TeamSponsorSlot] = []
     var receipts: [TeamSponsorReceipt] = []
+    var reservations: [TeamSponsorReservation]? = nil
 }
 
 struct TeamSponsorView: Content {
@@ -69,13 +71,26 @@ struct TeamSponsorView: Content {
     let slots: [TeamSponsorSlot]
     let receipts: [TeamSponsorReceipt]
     let previous: [TeamSponsorSeason]
+    let reservedSlots: Int
 }
 
-struct TeamSponsorPurchase: Content {
+struct TeamSponsorPurchase: Content, Equatable {
     let idempotencyKey: UUID
     let seasonID: UUID
     let count: Int
     let tariffVersion: Int
+    var expectedLiveMode: Bool? = nil
+}
+
+struct TeamSponsorCheckout: Codable, Equatable {
+    let purchase: TeamSponsorPurchase
+    let unitPriceMinor: Int
+    let maximumSlots: Int
+}
+
+struct TeamSponsorReservation: Content {
+    let orderID: String
+    let count: Int
 }
 
 struct TeamSponsorEdit: Content {
@@ -163,7 +178,8 @@ struct TeamSponsorship {
                      startsAt: window?.start, endsAt: endDay, active: active(season),
                      balance: try TeamBookingStore.balance(document), slots: history.first { $0.seasonID == season?.id }?.slots ?? [],
                      receipts: history.first { $0.seasonID == season?.id }?.receipts ?? [],
-                     previous: history.filter { $0.seasonID != season?.id })
+                     previous: history.filter { $0.seasonID != season?.id },
+                     reservedSlots: history.first { $0.seasonID == season?.id }?.reservations?.reduce(0) { $0 + $1.count } ?? 0)
     }
 
     func publicSlots(_ team: Team) async throws -> [TeamSponsorCreative] {
@@ -172,39 +188,88 @@ struct TeamSponsorship {
         return try seasons(await teamDocument(team)).first { $0.seasonID == id }?.slots.compactMap(\.creative) ?? []
     }
 
-    func purchase(_ team: Team, input: TeamSponsorPurchase, purchaserUserID: UUID? = nil, complimentaryBy admin: UUID? = nil) async throws -> TeamSponsorView {
+    func grant(_ team: Team, input: TeamSponsorPurchase, complimentaryBy admin: UUID) async throws -> TeamSponsorView {
         guard (1...30).contains(input.count) else { throw Abort(.badRequest) }
         let tariff = try await tariff()
         let season = try await currentSeason(team)
         let teamID = try team.requireID()
-        let invoiceID = TeamBookingStore.identifier(input.idempotencyKey, namespace: "sponsor-\(teamID)")
         let result = try await TeamBookingStore(database: db).apply(teamID: teamID, key: "sponsor-\(input.idempotencyKey.uuidString.lowercased())") { stored in
-            guard season?.id == input.seasonID, active(season), admin != nil || tariff.enabled else { throw Abort(.conflict, reason: "Sponsoring ist für diese Saison nicht verfügbar.") }
-            guard admin != nil || tariff.version == input.tariffVersion else { throw Abort(.conflict, reason: "Bitte den aktuellen Tarif bestätigen.") }
+            guard season?.id == input.seasonID, active(season) else { throw Abort(.conflict, reason: "Sponsoring ist für diese Saison nicht verfügbar.") }
             var history = try seasons(stored)
             if !history.contains(where: { $0.seasonID == input.seasonID }) { history.append(.init(seasonID: input.seasonID)) }
             let index = history.firstIndex { $0.seasonID == input.seasonID }!
-            guard history[index].slots.count + input.count <= tariff.maximumSlots else { throw Abort(.conflict, reason: "Maximale Anzahl an Sponsorenplätzen erreicht.") }
-            let balance = try TeamBookingStore.balance(stored)
-            let total = admin == nil ? Double(tariff.priceMinor * input.count) / 100 : 0
-            guard admin != nil || balance >= total else { throw Abort(.paymentRequired, reason: "Nicht genügend Guthaben.") }
-            let slotIDs = (0..<input.count).map { _ in UUID() }
-            for id in slotIDs {
-                history[index].slots.append(.init(id: id, complimentary: admin != nil, invoiceID: admin == nil ? invoiceID : nil, grantedBy: admin, creative: nil))
+            let reserved = history[index].reservations?.reduce(0) { $0 + $1.count } ?? 0
+            guard history[index].slots.count + reserved + input.count <= tariff.maximumSlots else { throw Abort(.conflict, reason: "Maximale Anzahl an Sponsorenplätzen erreicht.") }
+            for _ in 0..<input.count {
+                history[index].slots.append(.init(id: UUID(), complimentary: true, invoiceID: nil, grantedBy: admin, creative: nil))
             }
-            if admin == nil {
-                history[index].receipts.append(.init(id: invoiceID, count: input.count, unitPriceMinor: tariff.priceMinor,
-                    tariffVersion: tariff.version, previousBalance: balance, createdAt: Date(),
-                    purchaserUserID: purchaserUserID, slotIDs: slotIDs))
-            }
-            var changes: Document = [field: try encodeSeasons(history), "_season": input.seasonID.uuidString, "_count": input.count, "_complimentary": admin != nil]
-            if admin == nil { changes["balance"] = balance - total }
-            return changes
+            return [field: try encodeSeasons(history), "_season": input.seasonID.uuidString, "_count": input.count, "_complimentary": true]
         }
         struct Booking: Decodable { let _season: String; let _count: Int; let _complimentary: Bool }
         let booking = try BSONDecoder().decode(Booking.self, from: result)
-        guard booking._season == input.seasonID.uuidString, booking._count == input.count, booking._complimentary == (admin != nil) else { throw Abort(.conflict, reason: "Buchungsschlüssel wurde bereits verwendet.") }
+        guard booking._season == input.seasonID.uuidString, booking._count == input.count, booking._complimentary else { throw Abort(.conflict, reason: "Buchungsschlüssel wurde bereits verwendet.") }
         return try await view(team)
+    }
+
+    func checkoutTerms(_ team: Team, input: TeamSponsorPurchase) async throws -> TeamSponsorCheckout {
+        let tariff = try await tariff()
+        let season = try await currentSeason(team)
+        guard (1...30).contains(input.count), tariff.priceMinor >= 50, tariff.enabled,
+              season?.id == input.seasonID, active(season), tariff.version == input.tariffVersion else {
+            throw Abort(.conflict, reason: "Bitte den aktuellen Sponsoringtarif und die Saison bestätigen.")
+        }
+        return .init(purchase: input, unitPriceMinor: tariff.priceMinor, maximumSlots: tariff.maximumSlots)
+    }
+
+    func reserve(_ order: TeamTopUp) async throws {
+        guard let terms = order.sponsorCheckout else { throw Abort(.badRequest) }
+        let input = terms.purchase
+        _ = try await TeamBookingStore(database: db).apply(teamID: order.teamID, key: "sponsor-reserve-\(order.id)") { stored in
+            var history = try seasons(stored)
+            if !history.contains(where: { $0.seasonID == input.seasonID }) { history.append(.init(seasonID: input.seasonID)) }
+            let index = history.firstIndex { $0.seasonID == input.seasonID }!
+            var reservations = history[index].reservations ?? []
+            guard history[index].slots.count + reservations.reduce(0, { $0 + $1.count }) + input.count <= terms.maximumSlots else {
+                throw Abort(.conflict, reason: "Maximale Anzahl an Sponsorenplätzen erreicht.")
+            }
+            reservations.append(.init(orderID: order.id, count: input.count))
+            history[index].reservations = reservations
+            return [field: try encodeSeasons(history)]
+        }
+    }
+
+    func finishCheckout(_ order: TeamTopUp, paid: Bool) async throws {
+        guard let terms = order.sponsorCheckout else { throw Abort(.badRequest) }
+        if paid {
+            guard order.stripeStatus == "succeeded", order.paidAt != nil else { throw Abort(.conflict) }
+        } else {
+            guard ["expired", "canceled"].contains(order.status) else { throw Abort(.conflict) }
+        }
+        let input = terms.purchase
+        let booking = try await TeamBookingStore(database: db).apply(teamID: order.teamID, key: "sponsor-finish-\(order.id)") { stored in
+            var history = try seasons(stored)
+            guard let index = history.firstIndex(where: { $0.seasonID == input.seasonID }),
+                  let reserved = history[index].reservations?.first(where: { $0.orderID == order.id }), reserved.count == input.count else {
+                if !paid { return ["_paid": false] }
+                throw Abort(.conflict, reason: "Sponsorplatz-Reservierung fehlt.")
+            }
+            history[index].reservations?.removeAll { $0.orderID == order.id }
+            if paid {
+                let slotIDs = (0..<input.count).map { _ in UUID() }
+                for id in slotIDs {
+                    history[index].slots.append(.init(id: id, complimentary: false, invoiceID: order.invoiceID, grantedBy: nil, creative: nil))
+                }
+                history[index].receipts.append(.init(id: order.invoiceID, count: input.count, unitPriceMinor: terms.unitPriceMinor,
+                    tariffVersion: input.tariffVersion, previousBalance: try TeamBookingStore.balance(stored), createdAt: order.paidAt!,
+                    purchaserUserID: order.userID, slotIDs: slotIDs, stripeOrderID: order.id))
+            }
+            return [field: try encodeSeasons(history), "_paid": paid]
+        }
+        guard booking["_paid"] as? Bool == paid else { throw Abort(.conflict, reason: "Sponsorbestellung wurde bereits anders abgeschlossen.") }
+        if paid {
+            guard let team = try await Team.find(order.teamID, on: db) else { throw Abort(.notFound) }
+            try await repairInvoices(team)
+        }
     }
 
     func edit(_ team: Team, slotID: UUID, input: TeamSponsorEdit) async throws -> TeamSponsorView {
@@ -226,16 +291,17 @@ struct TeamSponsorship {
     }
 
     private func ensureInvoice(_ team: Team, _ receipt: TeamSponsorReceipt) async throws {
+        let label = receipt.stripeOrderID == nil ? "Sponsoring" : "Sponsoring – Stripe"
         if let existing = try await Rechnung.find(receipt.id, on: db) {
-            guard existing.$team.id == team.id, existing.kennzeichen == "Sponsoring" else { throw Abort(.conflict) }
+            guard existing.$team.id == team.id, existing.kennzeichen == label else { throw Abort(.conflict) }
             return
         }
         let invoice = Rechnung(id: receipt.id, team: team.id, teamName: team.teamName, status: .bezahlt,
             number: "SPO-\(receipt.id.uuidString)", summ: -Double(receipt.count * receipt.unitPriceMinor) / 100,
-            topay: 0, previousBalance: receipt.previousBalance, kennzeichen: "Sponsoring", created: receipt.createdAt)
+            topay: 0, previousBalance: receipt.previousBalance, kennzeichen: label, created: receipt.createdAt)
         invoice.paymentSource = "teamSponsor"
         invoice.allowsStripeCreation = true
         do { try await invoice.create(on: db) }
-        catch { guard let existing = try await Rechnung.find(receipt.id, on: db), existing.$team.id == team.id, existing.kennzeichen == "Sponsoring" else { throw error } }
+        catch { guard let existing = try await Rechnung.find(receipt.id, on: db), existing.$team.id == team.id, existing.kennzeichen == label else { throw error } }
     }
 }

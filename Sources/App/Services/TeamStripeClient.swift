@@ -54,7 +54,7 @@ struct TeamStripeConfiguration {
         sandboxTeamIDs?.contains(teamID) ?? true
     }
 
-    func checkoutReturnURLs(topUpID: String, pulse: Bool = false) throws -> (success: String, cancel: String) {
+    func checkoutReturnURLs(topUpID: String, pulse: Bool = false, sponsor: Bool = false) throws -> (success: String, cancel: String) {
         func validated(_ value: String?) throws -> String {
             guard let value = value,
                   var url = URLComponents(string: value), let host = url.host, !host.isEmpty,
@@ -67,6 +67,10 @@ struct TeamStripeConfiguration {
             query.append(URLQueryItem(name: "top_up_id", value: topUpID))
             url.queryItems = query
             return url.string!
+        }
+        if sponsor {
+            let base = "https://pitch-pulse-pro-little.base44.app/mannschaft/sponsoren"
+            return ("\(base)?sponsor_order_id=\(topUpID)", "\(base)?sponsor_order_id=\(topUpID)&checkout_result=cancel")
         }
         if pulse {
             let pulseReturn = "https://pitch-pulse-pro-little.base44.app/mannschaft/finanzen/zahlung-rueckkehr"
@@ -142,7 +146,7 @@ struct TeamStripeIntent: Decodable {
     func validate(for topUp: TeamTopUp) throws {
         guard id.hasPrefix("pi_"), amount == topUp.amountMinor,
               currency == "eur", livemode == topUp.livemode,
-              metadata["kind"] == "oekfb_team_top_up", metadata["top_up_id"] == topUp.id,
+              metadata["kind"] == topUp.stripeKind, metadata["top_up_id"] == topUp.id,
               metadata["team_id"] == topUp.teamID.uuidString,
               topUp.paymentIntentID == nil || topUp.paymentIntentID == id,
               status != "succeeded" || amount_received == topUp.amountMinor else {
@@ -169,7 +173,7 @@ struct TeamStripeCheckoutSession: Decodable {
     func validate(for topUp: TeamTopUp) throws {
         guard topUp.flow == .checkout, id.hasPrefix("cs_"), mode == "payment",
               amount_total == topUp.amountMinor, currency == "eur", livemode == topUp.livemode,
-              client_reference_id == topUp.id, metadata["kind"] == "oekfb_team_top_up",
+              client_reference_id == topUp.id, metadata["kind"] == topUp.stripeKind,
               metadata["top_up_id"] == topUp.id, metadata["team_id"] == topUp.teamID.uuidString,
               topUp.checkoutSessionID == nil || topUp.checkoutSessionID == id,
               topUp.checkoutCustomerID == nil || topUp.checkoutCustomerID == customer,
@@ -189,7 +193,7 @@ struct TeamStripeClient {
         let fields = [
             ("amount", String(topUp.amountMinor)), ("currency", "eur"),
             ("payment_method_types[]", "card"),
-            ("metadata[kind]", "oekfb_team_top_up"), ("metadata[top_up_id]", topUp.id),
+            ("metadata[kind]", topUp.stripeKind), ("metadata[top_up_id]", topUp.id),
             ("metadata[team_id]", topUp.teamID.uuidString),
             ("description", "ÖKFB Guthaben Einzahlung – \(topUp.teamName)"),
             ("receipt_email", topUp.recipient), ("expand[]", "latest_charge")
@@ -222,15 +226,15 @@ struct TeamStripeClient {
             ("success_url", success), ("cancel_url", cancel),
             ("client_reference_id", topUp.id),
             ("line_items[0][price_data][currency]", "eur"),
-            ("line_items[0][price_data][unit_amount]", String(topUp.amountMinor)),
-            ("line_items[0][price_data][product_data][name]", "ÖKFB Guthaben Einzahlung – \(topUp.teamName)"),
-            ("line_items[0][quantity]", "1"),
-            ("metadata[kind]", "oekfb_team_top_up"), ("metadata[top_up_id]", topUp.id),
+            ("line_items[0][price_data][unit_amount]", String(topUp.sponsorCheckout?.unitPriceMinor ?? topUp.amountMinor)),
+            ("line_items[0][price_data][product_data][name]", topUp.sponsorCheckout == nil ? "ÖKFB Guthaben Einzahlung – \(topUp.teamName)" : "ÖKFB Sponsorenplatz – \(topUp.teamName)"),
+            ("line_items[0][quantity]", String(topUp.sponsorCheckout?.purchase.count ?? 1)),
+            ("metadata[kind]", topUp.stripeKind), ("metadata[top_up_id]", topUp.id),
             ("metadata[team_id]", topUp.teamID.uuidString),
-            ("payment_intent_data[metadata][kind]", "oekfb_team_top_up"),
+            ("payment_intent_data[metadata][kind]", topUp.stripeKind),
             ("payment_intent_data[metadata][top_up_id]", topUp.id),
             ("payment_intent_data[metadata][team_id]", topUp.teamID.uuidString),
-            ("payment_intent_data[description]", "ÖKFB Guthaben Einzahlung – \(topUp.teamName)"),
+            ("payment_intent_data[description]", topUp.sponsorCheckout == nil ? "ÖKFB Guthaben Einzahlung – \(topUp.teamName)" : "ÖKFB Sponsoring – \(topUp.teamName)"),
             ("payment_intent_data[receipt_email]", topUp.recipient)
         ]
         if let customer = topUp.checkoutCustomerID {
@@ -255,6 +259,12 @@ struct TeamStripeClient {
             headers(&req.headers)
         }.get()
         return try decode(response)
+    }
+
+    func expireCheckout(_ id: String) async throws {
+        guard id.range(of: "^cs_[A-Za-z0-9_]+$", options: .regularExpression) != nil else { throw Abort(.badRequest) }
+        let response = try await client.post(URI(string: "https://api.stripe.com/v1/checkout/sessions/\(id)/expire")) { req in headers(&req.headers) }.get()
+        guard response.status == .ok else { throw Abort(.conflict, reason: "Die Zahlung kann nicht mehr abgebrochen werden. Bitte Zahlungsstatus prüfen.") }
     }
 
     /// Account-wide bank payouts created over the last 30 days, in EUR cents.

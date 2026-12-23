@@ -166,6 +166,7 @@ struct TeamPaymentController: RouteCollection {
     func status(req: Request) async throws -> TeamTopUpResponse {
         let topUp = try await TeamTopUpStore(database: req.db).get(req.parameters.require("topUpID"))
         _ = try await Self.team(topUp.teamID, on: req)
+        guard topUp.sponsorCheckout == nil else { throw Abort(.notFound) }
         return TeamTopUpResponse(topUp, publishableKey: try TeamStripeConfiguration().publishableKey)
     }
     func createCheckout(req: Request) async throws -> TeamTopUpResponse {
@@ -196,6 +197,11 @@ struct TeamPaymentController: RouteCollection {
         var count = 0
         var missingFeeCount = 0
         var bankPayouts30DaysMinor: Int? = nil
+        var sponsorGrossMinor = 0
+        var sponsorFeeMinor = 0
+        var sponsorNetMinor = 0
+        var sponsorMissingFeeCount = 0
+        var sponsorReconciledGrossMinor = 0
     }
 
     func financeSummary(req: Request) async throws -> FinanceSummary {
@@ -207,6 +213,15 @@ struct TeamPaymentController: RouteCollection {
             .decode(TeamTopUp.self).allResults().get()
         var summary = FinanceSummary()
         for record in records where record.creditedAt != nil {
+            if record.sponsorCheckout != nil {
+                summary.sponsorGrossMinor += record.amountMinor
+                if let fee = record.feeMinor, let net = record.netAmountMinor {
+                    summary.sponsorFeeMinor += fee
+                    summary.sponsorNetMinor += net
+                    summary.sponsorReconciledGrossMinor += record.amountMinor
+                } else { summary.sponsorMissingFeeCount += 1 }
+                continue
+            }
             let credited = try record.creditAmountMinor
             summary.count += 1
             summary.grossMinor += record.amountMinor
@@ -275,6 +290,7 @@ struct TeamPaymentController: RouteCollection {
         let store = TeamTopUpStore(database: req.db)
         var topUp = try await store.get(req.parameters.require("topUpID"))
         _ = try await Self.team(topUp.teamID, on: req)
+        guard topUp.sponsorCheckout == nil else { throw Abort(.notFound) }
         if topUp.creditedAt == nil {
             // Reconcile under the existing worker lease instead of waiting for webhook delivery.
             do {
@@ -296,8 +312,13 @@ struct TeamPaymentController: RouteCollection {
         let query = Rechnung.query(on: req.db).filter(\.$team.$id == team.id)
         if let source = req.query[String.self, at: "source"] {
             guard ["manual", "stripe"].contains(source) else { throw Abort(.badRequest, reason: "source must be manual or stripe.") }
-            if source == "stripe" { query.filter(\.$paymentSource == "stripe") }
-            else { query.group(.or) { $0.filter(\.$paymentSource == "manual").filter(\.$paymentSource == nil) } }
+            if source == "stripe" {
+                query.group(.or) {
+                    $0.filter(\.$paymentSource == "stripe").group(.and) {
+                        $0.filter(\.$paymentSource == "teamSponsor").filter(\.$kennzeichen == "Sponsoring – Stripe")
+                    }
+                }
+            } else { query.group(.or) { $0.filter(\.$paymentSource == "manual").filter(\.$paymentSource == nil) } }
         }
         let page = max(1, min(100_000, req.query[Int.self, at: "page"] ?? 1))
         let per = max(1, min(100, req.query[Int.self, at: "per"] ?? 20))

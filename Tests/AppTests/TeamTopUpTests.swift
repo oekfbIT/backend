@@ -22,7 +22,7 @@ final class TeamTopUpTests: XCTestCase {
         try JSONSerialization.data(withJSONObject: ["id": "pi_\(topUp.id)", "amount": amount ?? topUp.amountMinor,
             "amount_received": status == "succeeded" ? topUp.amountMinor : 0,
             "currency": "eur", "livemode": false, "status": status, "client_secret": "pi_fixture_secret_private",
-            "metadata": ["kind": "oekfb_team_top_up", "top_up_id": topUp.id, "team_id": topUp.teamID.uuidString],
+            "metadata": ["kind": topUp.stripeKind, "top_up_id": topUp.id, "team_id": topUp.teamID.uuidString],
             "latest_charge": ["id": "ch_fixture", "created": 1789480800],
             "last_payment_error": failed ? ["code": "card_declined"] : NSNull()])
     }
@@ -39,7 +39,7 @@ final class TeamTopUpTests: XCTestCase {
                               hasIntent: Bool = false, amount: Int? = nil) throws -> Data {
         try JSONSerialization.data(withJSONObject: ["id": "cs_test_\(topUp.id)", "mode": "payment",
             "amount_total": amount ?? topUp.amountMinor, "currency": "eur", "livemode": false,
-            "client_reference_id": topUp.id, "metadata": ["kind": "oekfb_team_top_up", "top_up_id": topUp.id, "team_id": topUp.teamID.uuidString],
+            "client_reference_id": topUp.id, "metadata": ["kind": topUp.stripeKind, "top_up_id": topUp.id, "team_id": topUp.teamID.uuidString],
             "status": status, "payment_status": paymentStatus,
             "payment_intent": hasIntent ? "pi_\(topUp.id)" : NSNull(),
             "url": status == "open" ? "https://checkout.stripe.com/c/pay/cs_test_\(topUp.id)" : NSNull(),
@@ -49,7 +49,7 @@ final class TeamTopUpTests: XCTestCase {
     private func sendEvent(_ manager: TeamTopUpManager, topUp: TeamTopUp, type: String, eventID: String) async throws {
         let objectID = type.hasPrefix("checkout.") ? "cs_test_\(topUp.id)" : "pi_\(topUp.id)"
         let body = try JSONSerialization.data(withJSONObject: ["id": eventID, "type": type, "livemode": false,
-            "data": ["object": ["id": objectID, "metadata": ["kind": "oekfb_team_top_up", "top_up_id": topUp.id]]]])
+            "data": ["object": ["id": objectID, "metadata": ["kind": topUp.stripeKind, "top_up_id": topUp.id]]]])
         try await manager.receiveWebhook(body: body, signature: signature(body, timestamp: Int(Date().timeIntervalSince1970)))
     }
 
@@ -289,6 +289,26 @@ final class TeamTopUpTests: XCTestCase {
         XCTAssertEqual(TeamTopUpResponse(topUp, publishableKey: "pk_test_fixture").feeMinor, 40)
     }
 
+    func testSponsorCheckoutUsesDistinctStripePurposeAndReturnRoute() throws {
+        var order = try checkoutRecord()
+        let purchase = TeamSponsorPurchase(idempotencyKey: UUID(), seasonID: UUID(), count: 1, tariffVersion: 1)
+        order.sponsorCheckout = .init(purchase: purchase, unitPriceMinor: order.amountMinor, maximumSlots: 6)
+        let urls = try config().checkoutReturnURLs(topUpID: order.id, pulse: true, sponsor: true)
+        XCTAssertTrue(urls.success.contains("/mannschaft/sponsoren?sponsor_order_id=\(order.id)"))
+        XCTAssertTrue(urls.cancel.contains("checkout_result=cancel"))
+        let intent = try JSONDecoder().decode(TeamStripeIntent.self, from: intentData(order))
+        XCTAssertNoThrow(try intent.validate(for: order))
+        let session = try JSONDecoder().decode(TeamStripeCheckoutSession.self, from: checkoutData(order))
+        XCTAssertNoThrow(try session.validate(for: order))
+        var wallet = order
+        wallet.sponsorCheckout = nil
+        XCTAssertThrowsError(try intent.validate(for: wallet))
+        XCTAssertThrowsError(try session.validate(for: wallet))
+        let response = TeamTopUpResponse(order, publishableKey: "")
+        XCTAssertTrue(response.sponsorPurchase)
+        XCTAssertNil(response.creditedAmountMinor)
+    }
+
     func testFeeTransactionMustMatchGrossCurrencyAndNet() throws {
         let valid = TeamStripeIntent.BalanceTransaction(id: "txn_fixture", amount: 2000, currency: "eur", fee: 55, net: 1945)
         XCTAssertNoThrow(try valid.validate(amountMinor: 2000))
@@ -457,11 +477,12 @@ final class TeamTopUpTests: XCTestCase {
         try await withMongo { app, store, team, user in
             let topUp = try await self.paid(store, team: team, user: user)
             try await store.credit(topUp.id)
-            let manager = TeamTopUpManager(application: app, configuration: try self.config(), sendEmail: { _ in throw Abort(.badGateway) })
+            let mock = TopUpMockClient(eventLoop: app.eventLoopGroup.next(), response: try self.intentData(topUp), failFirst: true)
+            let manager = TeamTopUpManager(application: app, configuration: try self.config(), client: mock, sendEmail: { _ in throw Abort(.badGateway) })
             do { try await manager.process(id: topUp.id); XCTFail("Expected mail failure") } catch {}
             let failed = try await store.get(topUp.id)
             XCTAssertNotNil(failed.creditedAt); XCTAssertNil(failed.emailSentAt)
-            let retry = TeamTopUpManager(application: app, configuration: try self.config(), sendEmail: { _ in })
+            let retry = TeamTopUpManager(application: app, configuration: try self.config(), client: mock, sendEmail: { _ in })
             try await retry.process(id: topUp.id)
             let sent = try await store.get(topUp.id)
             XCTAssertNotNil(sent.emailSentAt)
@@ -568,6 +589,65 @@ final class TeamTopUpTests: XCTestCase {
                 XCTFail("The same key cannot create another SDK payment")
             } catch let error as Abort { XCTAssertEqual(error.status, .conflict) }
             XCTAssertEqual(mock.requests.count, 2)
+        }
+    }
+
+    func testMongoSponsorStripeCheckoutOpensSlotsWithoutWalletMovement() async throws {
+        try await withMongo { app, store, team, user in
+            let league = UUID(), seasonID = UUID()
+            team.$league.id = league
+            try await team.update(on: app.db)
+            let season = Season(id: seasonID, leagueId: league, name: "Test season", details: 0, primary: true,
+                startDate: Date().addingTimeInterval(-86400), endDate: Date().addingTimeInterval(86400))
+            try await season.create(on: app.db)
+            let purchase = TeamSponsorPurchase(idempotencyKey: UUID(), seasonID: seasonID, count: 2, tariffVersion: 1)
+            var order = self.record(teamID: try team.requireID(), userID: try user.requireID(), amount: 20000,
+                key: "sponsor-\(purchase.idempotencyKey.uuidString.lowercased())")
+            order.sponsorCheckout = .init(purchase: purchase, unitPriceMinor: 10000, maximumSlots: 6)
+            order.paymentFlow = .checkout
+            let mock = TopUpMockClient(eventLoop: app.eventLoopGroup.next(), response: try self.checkoutData(order))
+            let manager = TeamTopUpManager(application: app, configuration: try self.config(), client: mock)
+            let started = try await manager.createSponsor(team: team, user: user, input: purchase)
+            XCTAssertEqual(started.id, order.id)
+            XCTAssertTrue(started.sponsorPurchase)
+            XCTAssertEqual(started.status, "open")
+            let form = String(buffer: try XCTUnwrap(mock.requests.first?.body)).removingPercentEncoding ?? ""
+            XCTAssertTrue(form.contains("line_items[0][price_data][unit_amount]=10000"))
+            XCTAssertTrue(form.contains("line_items[0][quantity]=2"))
+            XCTAssertTrue(form.contains("metadata[kind]=oekfb_team_sponsor"))
+            XCTAssertTrue(form.contains("/mannschaft/sponsoren?sponsor_order_id=\(order.id)"))
+            XCTAssertTrue(form.contains("payment_intent_data[metadata][kind]=oekfb_team_sponsor"))
+            let sponsorship = TeamSponsorship(db: app.db)
+            var view = try await sponsorship.view(team)
+            XCTAssertEqual(view.reservedSlots, 2)
+            XCTAssertTrue(view.slots.isEmpty)
+            XCTAssertEqual(view.balance, -50)
+            mock.setResponses(try self.checkoutData(order, status: "complete", hasIntent: true), payment: try self.intentData(order, status: "processing"))
+            try await manager.process(id: order.id)
+            view = try await sponsorship.view(team)
+            XCTAssertTrue(view.slots.isEmpty)
+            XCTAssertEqual(view.reservedSlots, 2)
+            mock.setResponses(try self.checkoutData(order, status: "complete", paymentStatus: "paid", hasIntent: true), payment: try self.intentData(order))
+            try await self.sendEvent(manager, topUp: order, type: "checkout.session.completed", eventID: "evt_sponsor_paid")
+            for _ in 0..<200 {
+                if try await store.get(order.id).creditedAt != nil { break }
+                try await Task.sleep(nanoseconds: 10_000_000)
+            }
+            try await manager.drainEvents()
+            try await manager.process(id: order.id)
+            view = try await sponsorship.view(team)
+            XCTAssertEqual(view.slots.count, 2)
+            XCTAssertEqual(view.reservedSlots, 0)
+            XCTAssertEqual(view.receipts.count, 1)
+            XCTAssertEqual(view.balance, -50)
+            let final = try await store.get(order.id)
+            XCTAssertEqual(final.status, "credited")
+            XCTAssertNil(final.balanceAfter)
+            XCTAssertNil(final.emailSentAt)
+            let invoices = try await Rechnung.query(on: app.db).all()
+            XCTAssertEqual(invoices.count, 1)
+            XCTAssertEqual(invoices.first?.kennzeichen, "Sponsoring – Stripe")
+            XCTAssertEqual(invoices.first?.summ, -200)
         }
     }
 

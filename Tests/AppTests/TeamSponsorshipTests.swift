@@ -74,24 +74,52 @@ final class TeamSponsorshipTests: XCTestCase {
         let service = TeamSponsorship(db: app.db)
         let buy = TeamSponsorPurchase(idempotencyKey: UUID(), seasonID: seasonID, count: 2, tariffVersion: 1)
         let purchaser = UUID()
-        async let first = service.purchase(team, input: buy, purchaserUserID: purchaser)
-        async let second = service.purchase(team, input: buy, purchaserUserID: purchaser)
-        let (a,b) = try await (first,second)
-        XCTAssertEqual(a.balance, 50)
+        let terms = try await service.checkoutTerms(team, input: buy)
+        var order = TeamTopUp(teamID: try team.requireID(), userID: purchaser, teamName: team.teamName,
+            recipient: "test@example.com", input: .init(amountMinor: 20000, idempotencyKey: "sponsor-test", creditPolicy: .gross), livemode: false)
+        order.sponsorCheckout = terms
+        order.paymentFlow = .checkout
+        let pendingOrder = order
+        async let first = service.reserve(pendingOrder)
+        async let second = service.reserve(pendingOrder)
+        _ = try await (first, second)
+        let reserved = try await service.view(team)
+        XCTAssertEqual(reserved.balance, 250)
+        XCTAssertEqual(reserved.slots.count, 0)
+        XCTAssertEqual(reserved.reservedSlots, 2)
+        do { try await service.finishCheckout(order, paid: true); XCTFail("Unpaid order must not open a slot") }
+        catch let error as Abort { XCTAssertEqual(error.status, .conflict) }
+        order.stripeStatus = "succeeded"
+        order.paidAt = Date()
+        let paidOrder = order
+        async let firstFinish = service.finishCheckout(paidOrder, paid: true)
+        async let secondFinish = service.finishCheckout(paidOrder, paid: true)
+        _ = try await (firstFinish, secondFinish)
+        let b = try await service.view(team)
+        XCTAssertEqual(b.balance, 250)
         XCTAssertEqual(b.slots.count, 2)
+        XCTAssertEqual(b.reservedSlots, 0)
         XCTAssertEqual(b.receipts.count, 1)
         XCTAssertEqual(b.receipts.first?.purchaserUserID, purchaser)
+        XCTAssertEqual(b.receipts.first?.stripeOrderID, order.id)
         XCTAssertEqual(Set(b.receipts.first?.slotIDs ?? []), Set(b.slots.map(\.id)))
         let invoices = try await Rechnung.query(on: app.db).all()
         XCTAssertEqual(invoices.count, 1)
         XCTAssertEqual(invoices.first?.summ, -200)
+        XCTAssertEqual(invoices.first?.kennzeichen, "Sponsoring – Stripe")
         XCTAssertEqual(invoices.first?.status, .bezahlt)
-        do {
-            _ = try await service.purchase(team, input: .init(idempotencyKey: UUID(), seasonID: seasonID, count: 1, tariffVersion: 1))
-            XCTFail("Insufficient balance must reject")
-        } catch let error as Abort { XCTAssertEqual(error.status, .paymentRequired) }
-        let granted = try await service.purchase(team, input: .init(idempotencyKey: UUID(), seasonID: seasonID, count: 1, tariffVersion: 1), complimentaryBy: UUID())
-        XCTAssertEqual(granted.balance, 50)
+        let otherPurchase = TeamSponsorPurchase(idempotencyKey: UUID(), seasonID: seasonID, count: 2, tariffVersion: 1)
+        var canceled = TeamTopUp(teamID: try team.requireID(), userID: purchaser, teamName: team.teamName,
+            recipient: "test@example.com", input: .init(amountMinor: 20000, idempotencyKey: "sponsor-cancel", creditPolicy: .gross), livemode: false)
+        canceled.sponsorCheckout = try await service.checkoutTerms(team, input: otherPurchase)
+        try await service.reserve(canceled)
+        canceled.stripeStatus = "canceled"
+        try await service.finishCheckout(canceled, paid: false)
+        let released = try await service.view(team)
+        XCTAssertEqual(released.reservedSlots, 0)
+        XCTAssertEqual(released.slots.count, 2)
+        let granted = try await service.grant(team, input: .init(idempotencyKey: UUID(), seasonID: seasonID, count: 1, tariffVersion: 1), complimentaryBy: UUID())
+        XCTAssertEqual(granted.balance, 250)
         XCTAssertEqual(granted.slots.count, 3)
         XCTAssertEqual(granted.slots.last?.complimentary, true)
         let creative = TeamSponsorCreative(name: "Example", link: "https://example.com", logo: "https://example.com/logo.png", type: .sponsor)

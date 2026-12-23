@@ -17,7 +17,25 @@ struct TeamTopUpManager {
         clientOverride = client; emailOverride = sendEmail
     }
 
-    func create(team: Team, user: User, input: TeamTopUpInput, flow: TeamTopUpPaymentFlow = .sdk, pulse: Bool = false) async throws -> TeamTopUpResponse {
+    func createSponsor(team: Team, user: User, input: TeamSponsorPurchase) async throws -> TeamTopUpResponse {
+        let config = try configuration
+        guard input.expectedLiveMode == nil || input.expectedLiveMode == config.livemode else {
+            throw Abort(.conflict, reason: "Zahlungsmodus wurde geändert. Bitte Sponsoringseite neu laden.")
+        }
+        let key = "sponsor-\(input.idempotencyKey.uuidString.lowercased())"
+        let id = TeamTopUp.identifier(teamID: try team.requireID(), userID: try user.requireID(), key: key, livemode: config.livemode)
+        if let existing = try? await store.get(id) {
+            guard existing.sponsorCheckout?.purchase == input else { throw Abort(.conflict, reason: "Buchungsschlüssel wurde bereits verwendet.") }
+            try await process(id: id, sendEmail: false)
+            return TeamTopUpResponse(try await store.get(id), publishableKey: config.publishableKey)
+        }
+        let terms = try await TeamSponsorship(db: application.db).checkoutTerms(team, input: input)
+        return try await create(team: team, user: user,
+            input: .init(amountMinor: terms.unitPriceMinor * input.count, idempotencyKey: key, creditPolicy: .gross, expectedLiveMode: config.livemode),
+            flow: .checkout, pulse: true, sponsor: terms)
+    }
+
+    func create(team: Team, user: User, input: TeamTopUpInput, flow: TeamTopUpPaymentFlow = .sdk, pulse: Bool = false, sponsor: TeamSponsorCheckout? = nil) async throws -> TeamTopUpResponse {
         let configuration = try self.configuration
         guard input.expectedLiveMode == nil || input.expectedLiveMode == configuration.livemode else {
             throw Abort(.conflict, reason: "Stripe payment mode has changed. Reload the payment configuration.")
@@ -33,8 +51,9 @@ struct TeamTopUpManager {
         var proposed = TeamTopUp(teamID: try team.requireID(), userID: try user.requireID(),
             teamName: team.teamName, recipient: recipient, input: input, livemode: configuration.livemode)
         proposed.paymentFlow = flow
+        proposed.sponsorCheckout = sponsor
         if flow == .checkout {
-            let urls = try configuration.checkoutReturnURLs(topUpID: proposed.id, pulse: pulse)
+            let urls = try configuration.checkoutReturnURLs(topUpID: proposed.id, pulse: pulse, sponsor: sponsor != nil)
             // Snapshot request parameters so recovery uses the identical Stripe idempotency request.
             proposed.checkoutSuccessURL = urls.success; proposed.checkoutCancelURL = urls.cancel
             // Only a signed-in team owner may reuse their saved cards. Admin deposits use a fresh Checkout.
@@ -44,7 +63,7 @@ struct TeamTopUpManager {
             }
         }
         let existing = try await store.insertOrGet(proposed)
-        guard existing.livemode == configuration.livemode, existing.amountMinor == input.amountMinor, existing.flow == flow, (existing.effectiveCreditPolicy == proposed.effectiveCreditPolicy || (pulse && existing.effectiveCreditPolicy == .stripeNet)) else {
+        guard existing.livemode == configuration.livemode, existing.amountMinor == input.amountMinor, existing.flow == flow, existing.sponsorCheckout == sponsor, (existing.effectiveCreditPolicy == proposed.effectiveCreditPolicy || (pulse && existing.effectiveCreditPolicy == .stripeNet)) else {
             throw Abort(.conflict, reason: "This idempotency key was already used for a different amount, payment flow or credit policy.")
         }
         // Return a usable PaymentIntent or Checkout URL. Lost responses recover with the same key.
@@ -67,11 +86,11 @@ struct TeamTopUpManager {
         let checkoutEvent = ["checkout.session.completed", "checkout.session.async_payment_succeeded",
             "checkout.session.async_payment_failed", "checkout.session.expired"].contains(event.type)
         guard checkoutEvent || ["payment_intent.succeeded", "payment_intent.payment_failed", "payment_intent.canceled"].contains(event.type),
-              event.data.object.metadata?["kind"] == "oekfb_team_top_up",
+              ["oekfb_team_top_up", "oekfb_team_sponsor"].contains(event.data.object.metadata?["kind"] ?? ""),
               let id = event.data.object.metadata?["top_up_id"] else { return }
         let events = try store.collection("team_stripe_events")
         var document: Document = ["_id": event.id, "topUpID": id, "eventType": event.type,
-            "receivedAt": Date(), "pending": true]
+            "receivedAt": Date(), "pending": true, "kind": event.data.object.metadata?["kind"] ?? ""]
         document[checkoutEvent ? "checkoutSessionID" : "paymentIntentID"] = event.data.object.id
         do { _ = try await events.stripeUpsert(["$setOnInsert": document], where: ["_id": event.id]).get() }
         catch {
@@ -92,6 +111,7 @@ struct TeamTopUpManager {
                   let eventID = event["_id"] as? String else { continue }
             do {
                 let topUp = try await store.get(id)
+                guard (event["kind"] as? String ?? "oekfb_team_top_up") == topUp.stripeKind else { throw Abort(.conflict) }
                 let checkoutID = event["checkoutSessionID"] as? String
                 let field = checkoutID == nil ? "paymentIntentID" : "checkoutSessionID"
                 guard let objectID = checkoutID ?? event["paymentIntentID"] as? String else { continue }
@@ -137,7 +157,8 @@ struct TeamTopUpManager {
         guard claim != nil else { return }
         do {
             var topUp = try await store.get(id)
-            if topUp.creditedAt == nil {
+            let wasCredited = topUp.creditedAt != nil
+            if topUp.creditedAt == nil, topUp.sponsorCheckout == nil || !["expired", "canceled"].contains(topUp.status) {
                 let stripe = TeamStripeClient(client: clientOverride ?? application.client, configuration: config)
                 if topUp.paymentIntentID == nil && topUp.checkoutSessionID == nil {
                     // Stripe idempotency keys can expire after 24h. Never blindly create a second charge.
@@ -145,6 +166,14 @@ struct TeamTopUpManager {
                         try await store.set(id, ["needsReview": true, "lastError": "Payment creation was interrupted. Find the Stripe payment or Checkout Session using metadata.top_up_id before retrying."])
                         try await release(id, token: token)
                         return
+                    }
+                    if topUp.sponsorCheckout != nil {
+                        do { try await TeamSponsorship(db: application.db).reserve(topUp) }
+                        catch let error as Abort where error.status == .conflict {
+                            try await store.set(id, ["stripeStatus": "canceled", "nextAttemptAt": Date.distantFuture])
+                            try await release(id, token: token)
+                            throw error
+                        }
                     }
                 }
                 if topUp.flow == .checkout {
@@ -167,20 +196,29 @@ struct TeamTopUpManager {
                 }
                 topUp = try await store.get(id)
             }
-            if topUp.creditedAt != nil, topUp.balanceTransactionID == nil, let paymentID = topUp.paymentIntentID {
-                let stripe = TeamStripeClient(client: clientOverride ?? application.client, configuration: config)
-                try await recordVerified(stripe.retrieve(paymentID), for: topUp)
-            }
-            if topUp.stripeStatus == "succeeded" { try await store.credit(id) }
+            if topUp.sponsorCheckout != nil {
+                if topUp.stripeStatus == "succeeded", topUp.creditedAt == nil {
+                    try await TeamSponsorship(db: application.db).finishCheckout(topUp, paid: true)
+                    try await store.set(id, ["creditedAt": Date()])
+                } else if topUp.status == "expired" || topUp.status == "canceled" {
+                    try await TeamSponsorship(db: application.db).finishCheckout(topUp, paid: false)
+                }
+            } else if topUp.stripeStatus == "succeeded" { try await store.credit(id) }
             topUp = try await store.get(id)
-            if sendEmail, topUp.creditedAt != nil, topUp.emailSentAt == nil {
+            if sendEmail, topUp.sponsorCheckout == nil, topUp.creditedAt != nil, topUp.emailSentAt == nil {
                 // SMTP is at-least-once: a crash after delivery but before this write may repeat the email.
                 if let send = emailOverride { try await send(topUp) }
                 else { try await EmailController().sendTeamTopUpConfirmation(application: application, topUp: topUp) }
                 try await store.set(id, ["emailSentAt": Date()])
             }
             topUp = try await store.get(id)
-            let finished = (topUp.creditedAt != nil && topUp.emailSentAt != nil && topUp.balanceTransactionID != nil) ||
+            if wasCredited, topUp.balanceTransactionID == nil, let paymentID = topUp.paymentIntentID {
+                let stripe = TeamStripeClient(client: clientOverride ?? application.client, configuration: config)
+                do { try await recordVerified(stripe.retrieve(paymentID), for: topUp) }
+                catch { application.logger.warning("Stripe payment fee reconciliation deferred.") }
+                topUp = try await store.get(id)
+            }
+            let finished = (topUp.creditedAt != nil && (topUp.sponsorCheckout != nil || topUp.emailSentAt != nil) && topUp.balanceTransactionID != nil) ||
                 topUp.stripeStatus == "canceled" || topUp.status == "expired"
             let delay: TimeInterval = topUp.creditedAt != nil ? 60 : min(3600, max(60, Date().timeIntervalSince(topUp.createdAt) / 4))
             try await store.set(id, ["nextAttemptAt": finished ? Date.distantFuture : Date().addingTimeInterval(delay), "lastError": Null()])
