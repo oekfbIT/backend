@@ -7,6 +7,7 @@ struct GoalReelRequest: Content {
     let layout: Layout?
     let language: String?
     let asynchronous: Bool?
+    let cropPosition: Int?
 }
 
 struct GoalReelMetadata: Encodable {
@@ -31,6 +32,7 @@ struct GoalReelMetadata: Encodable {
     let minute: Int?
     let ownGoal: Bool
     let layout: GoalReelRequest.Layout
+    let cropPosition: Int
     let language: String
 
     /// Use a known immediately preceding score when possible. A normal goal adds exactly one.
@@ -172,6 +174,7 @@ extension ClientController {
         let matchID = try req.parameters.require("matchId", as: UUID.self)
         let clipID = try req.parameters.require("clipId", as: UUID.self)
         let options = try req.query.decode(GoalReelRequest.self)
+        let cropPosition = options.layout == .fill ? min(100, max(0, options.cropPosition ?? 50)) : 50
         guard let clip = try await MatchClip.find(clipID, on: req.db), clip.matchID == matchID, clip.type == "goal",
               let match = try await Match.query(on: req.db).filter(\.$id == matchID).with(\.$homeTeam).with(\.$awayTeam).first() else {
             throw Abort(.notFound)
@@ -218,11 +221,11 @@ extension ClientController {
                                         scoreBefore: before, scoreAfter: score ?? match.score, scoreIsFinal: score == nil,
                                         home: home, away: away, playerName: player?.name ?? clip.playerName ?? linkedEvent?.playerName,
                                         playerImage: player?.image, teamName: playerSide == .home ? home.name : playerSide == .away ? away.name : nil,
-                                        minute: minute, ownGoal: ownGoal, layout: options.layout ?? .wide,
+                                        minute: minute, ownGoal: ownGoal, layout: options.layout ?? .wide, cropPosition: cropPosition,
                                         language: options.language == "en" ? "en" : "de")
         let bytes: Data
         if options.asynchronous == true {
-            let key = "\(matchID)-\(clipID)-\(metadata.layout.rawValue)-\(metadata.language)"
+            let key = "\(matchID)-\(clipID)-\(metadata.layout.rawValue)-\(metadata.cropPosition)-\(metadata.language)"
             guard let result = try GoalReelExporter.poll(metadata, key: key, logger: req.logger) else {
                 var headers = HTTPHeaders()
                 headers.replaceOrAdd(name: .cacheControl, value: "no-store")

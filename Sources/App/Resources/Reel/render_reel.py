@@ -260,7 +260,8 @@ def render(meta, directory, output, local_video=None):
                  '[wide]scale=1080:800:force_original_aspect_ratio=decrease:force_divisible_by=2[front];'
                  '[back][front]overlay=(W-w)/2:(H-h)/2-100:shortest=1[base]')
     else:
-        graph = '[0:v]fps=24,setsar=1,scale=1080:1920:force_original_aspect_ratio=increase:force_divisible_by=2,crop=1080:1920[base]'
+        crop_fraction = min(100, max(0, int(meta.get('cropPosition', 50)))) / 100
+        graph = f'[0:v]fps=24,setsar=1,scale=1080:1920:force_original_aspect_ratio=increase:force_divisible_by=2,crop=1080:1920:(iw-ow)*{crop_fraction:.2f}:(ih-oh)/2[base]'
     if change is None:
         graph += ';[base][1:v]overlay=0:0:shortest=1[out]'
     else:
