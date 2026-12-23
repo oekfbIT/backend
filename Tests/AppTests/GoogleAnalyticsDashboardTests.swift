@@ -88,6 +88,7 @@ final class GoogleAnalyticsDashboardTests: XCTestCase {
         XCTAssertNotNil(payload.reports["previous_overview"])
         let realtime = try await service.fetchRealtime(client: app.client)
         XCTAssertEqual(realtime.streamID, payload.streamID)
+        XCTAssertEqual(realtime.schemaVersion, 1) // Legacy homepage admin accepts version 1 only.
     }
     func testLiveDashboardWhenRequested() async throws {
         guard let path = Environment.get("GA4_LIVE_CREDENTIALS_PATH") else { throw XCTSkip("Opt-in live test") }

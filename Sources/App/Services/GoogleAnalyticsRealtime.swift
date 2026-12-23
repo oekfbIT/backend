@@ -42,7 +42,7 @@ extension GoogleAnalyticsService {
         func value(_ name: String, _ metric: String) -> Double {
             Double(results[name]?.first?.metrics[metric] ?? "0") ?? 0
         }
-        return .init(schemaVersion: 2, streamID: configuration.streamIDs.joined(separator: ","), fetchedAt: ISO8601DateFormatter().string(from: Date()), activeUsers30: value("totals", "activeUsers"), activeUsers5: value("five", "activeUsers"), pageViews30: value("totals", "screenPageViews"), eventCount30: value("totals", "eventCount"), minutes: results["minutes"] ?? [], events: results["events"] ?? [])
+        return .init(schemaVersion: 1, streamID: configuration.streamIDs.joined(separator: ","), fetchedAt: ISO8601DateFormatter().string(from: Date()), activeUsers30: value("totals", "activeUsers"), activeUsers5: value("five", "activeUsers"), pageViews30: value("totals", "screenPageViews"), eventCount30: value("totals", "eventCount"), minutes: results["minutes"] ?? [], events: results["events"] ?? [])
     }
     func realtime(client: Client) async throws -> GA4Realtime {
         if let cached = realtimeCache, cached.expires > Date() { return cached.payload }

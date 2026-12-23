@@ -34,7 +34,7 @@ Events use lowercase names. Native screen names are based on Expo route template
 | Referee | `referee_match_start`, `referee_goal_record`, `referee_card_record`, `referee_match_complete`, `referee_match_submit`, `referee_rating_submit` |
 | Commerce | `shop_order_submit`, `topup_checkout_start`, `topup_complete`, `payment_method_setup`, `sponsor_click` |
 
-Event availability depends on each client's available features. Success events are emitted after successful API operations, while intentional view/open events measure interactions. Automatic poll requests do not count as clicks. In GA4, use event name filters to compare features. Register low-cardinality event parameters such as `content_type`, `feature`, `method`, and `tab_index` as event-scoped custom dimensions if needed for Explore. Register completed registrations and verified business outcomes as key events to show conversions in reports.
+Event availability depends on each client's available features. Success events are emitted after successful API operations, while intentional view/open events measure interactions. Automatic poll requests do not count as clicks. In GA4, use event name filters to compare features. The property has four event-scoped custom dimensions for `content_type`, `feature`, `method`, and `tab_index` so these categories can be used in Explore. The key events are `sign_up`, `team_registration_complete`, `player_registration_complete`, `event_registration_complete`, `tournament_registration_complete`, `national_registration_complete`, `topup_complete` and `shop_order_submit`. They count once per event and have no artificial monetary value.
 
 ## Deployment and verification
 
