@@ -1,4 +1,5 @@
 @testable import App
+import MongoKitten
 import Fluent
 import FluentMongoDriver
 import XCTVapor
@@ -22,7 +23,7 @@ final class TeamInventoryTests: XCTestCase {
                         usremail: nil, usrpass: nil, usrtel: nil)
         try await team.create(on: app.db)
         let teamID = try team.requireID()
-        let player = Player(sid: "inventory-player", image: nil, team_oeid: nil, email: nil, name: "Player", number: "1",
+        let player = Player(sid: "inventory-player", image: "https://example.com/player.jpg", team_oeid: nil, email: nil, name: "Player", number: "1",
                             birthday: "", teamID: teamID, nationality: "", position: "", eligibility: .Spielberechtigt,
                             registerDate: "", identification: nil, status: true)
         try await player.create(on: app.db)
@@ -55,10 +56,19 @@ final class TeamInventoryTests: XCTestCase {
         XCTAssertEqual(taken.items.first?.available, 1)
         XCTAssertEqual(taken.items.first?.holders.first?.quantity, 1)
 
+        XCTAssertEqual(taken.items.first?.holders.first?.image, "https://example.com/player.jpg")
         try req.content.encode(TeamInventory.Move(id: UUID(), action: .wash, quantity: 1, holder: nil))
+        do { _ = try await TeamInventory.move(req); XCTFail("Laundry movements are retired") }
+        catch let abort as Abort { XCTAssertEqual(abort.status, .badRequest) }
+        let stock = DisciplineService(db: app.db)
+        let seeded = try await stock.set(TeamInventory.collection, where: ["_id": item.id],
+                                         changes: ["$set": ["available": 0, "washing": 1] as Document])
+        XCTAssertTrue(seeded)
+        let normalized = try await TeamInventory.list(req)
+        XCTAssertEqual(normalized.items.first?.available, 1)
+        XCTAssertEqual(normalized.items.first?.washing, 0)
+        try req.content.encode(TeamInventory.Move(id: UUID(), action: .putBack, quantity: 1, holder: nil))
         _ = try await TeamInventory.move(req)
-        let washing = try await TeamInventory.list(req)
-        XCTAssertEqual(washing.items.first?.washing, 1)
 
         req.auth.login(manager)
         try req.content.encode(TeamInventory.Move(id: UUID(), action: .take, quantity: 1, holder: playerID.uuidString))
@@ -70,6 +80,17 @@ final class TeamInventoryTests: XCTestCase {
         XCTAssertEqual(events.first?.actor, "Inventory Team")
         XCTAssertEqual(events.first?.holder, "Player")
 
+        let batch = TeamInventory.Batch(items: [.init(id: UUID(), name: "Trikot 4"), .init(id: UUID(), name: "Trikot 7")],
+                                        category: .awayJersey, photo: nil)
+        try req.content.encode(batch)
+        _ = try await TeamInventory.createBatch(req)
+        _ = try await TeamInventory.createBatch(req)
+        let created = try await TeamInventory.list(req).items.filter { $0.category == .awayJersey }
+        XCTAssertEqual(created.map(\.name), ["Trikot 4", "Trikot 7"])
+        XCTAssertTrue(created.allSatisfy { $0.available == 1 })
+        req.auth.login(user)
+        do { _ = try await TeamInventory.createBatch(req); XCTFail("Players may not create batches") }
+        catch let abort as Abort { XCTAssertEqual(abort.status, .forbidden) }
         req.auth.login(user)
         player.$team.id = nil
         try await player.update(on: app.db)

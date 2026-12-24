@@ -17,6 +17,7 @@ enum TeamInventory {
         let id: String
         let name: String
         var quantity: Int
+        var image: String? = nil
     }
 
     struct Movement: Content {
@@ -69,6 +70,13 @@ enum TeamInventory {
         let photo: String?
     }
 
+    struct Batch: Content {
+        struct NamedItem: Content { let id: UUID; let name: String }
+        let items: [NamedItem]
+        let category: Category
+        let photo: String?
+    }
+
     struct Move: Content {
         let id: UUID
         let action: Action
@@ -89,6 +97,7 @@ enum TeamInventory {
         inventory.get(use: list)
         inventory.get("history", use: history)
         inventory.on(.POST, "items", body: .collect(maxSize: "750kb"), use: create)
+        inventory.on(.POST, "items", "batch", body: .collect(maxSize: "750kb"), use: createBatch)
         inventory.get("items", ":item", "photo", use: photo)
         inventory.post("items", ":item", "move", use: move)
     }
@@ -115,14 +124,19 @@ enum TeamInventory {
     @Sendable static func list(_ req: Request) async throws -> Snapshot {
         let access = try await access(req)
         let rows = try await items(access, req).sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-        let players = access.manager ? try await Player.query(on: req.db)
-            .filter(\.$team.$id == access.team.requireID()).filter(\.$frozenHistoryTargetID == nil).sort(\.$name).all() : []
-        return Snapshot(me: access.person.id, manager: access.manager, players: try players.map {
-            try Holder(id: $0.requireID().uuidString, name: $0.name, quantity: 0)
-        }, items: rows.map { row in
+        let players = try await Player.query(on: req.db)
+            .filter(\.$team.$id == access.team.requireID()).filter(\.$frozenHistoryTargetID == nil).sort(\.$name).all()
+        let roster = try players.map { try Holder(id: $0.requireID().uuidString, name: $0.name, quantity: 0, image: $0.image) }
+        let byID = Dictionary(uniqueKeysWithValues: roster.map { ($0.id, $0) })
+        return Snapshot(me: access.person.id, manager: access.manager, players: access.manager ? roster : [], items: rows.map { row in
             let kit = row.category == .homeJersey ? access.team.trikot.home : row.category == .awayJersey ? access.team.trikot.away : ""
             return ItemView(id: row._id, name: row.name, category: row.category, hasPhoto: row.hasPhoto,
-                            jerseyImage: kit.isEmpty ? nil : kit, available: row.available, washing: row.washing, holders: row.holders)
+                            jerseyImage: kit.isEmpty ? nil : kit, available: row.available + row.washing, washing: 0,
+                            holders: row.holders.map { holder in
+            var holder = holder
+            holder.image = byID[holder.id]?.image
+            return holder
+        })
         })
     }
 
@@ -136,12 +150,43 @@ enum TeamInventory {
         let access = try await access(req)
         guard access.manager else { throw Abort(.forbidden) }
         let input = try req.content.decode(Create.self)
-        let name = input.name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard (1...100).contains(name.count), (1...999).contains(input.quantity) else { throw Abort(.badRequest, reason: "Name oder Menge ungültig.") }
-        if let photo = input.photo {
+        try validatePhoto(input.photo)
+        try await save(input, name: validatedName(input.name), access: access, req: req)
+        return .noContent
+    }
+
+    @Sendable static func createBatch(_ req: Request) async throws -> HTTPStatus {
+        let access = try await access(req)
+        guard access.manager else { throw Abort(.forbidden) }
+        let batch = try req.content.decode(Batch.self)
+        guard (2...20).contains(batch.items.count), Set(batch.items.map(\.id)).count == batch.items.count
+        else { throw Abort(.badRequest, reason: "Bitte gib 2 bis 20 einzelne Artikel an.") }
+        try validatePhoto(batch.photo)
+        let names = try batch.items.map { try validatedName($0.name) }
+        guard Set(names.map { $0.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil) }).count == names.count
+        else { throw Abort(.badRequest, reason: "Bitte gib jedem Artikel einen eindeutigen Namen.") }
+        for (row, name) in zip(batch.items, names) {
+            let item = Create(id: row.id, name: name, category: batch.category, quantity: 1, photo: batch.photo)
+            try await save(item, name: name, access: access, req: req)
+        }
+        return .noContent
+    }
+
+    static func validatedName(_ value: String) throws -> String {
+        let name = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard (1...100).contains(name.count) else { throw Abort(.badRequest, reason: "Artikelname ungültig.") }
+        return name
+    }
+
+    static func validatePhoto(_ photo: String?) throws {
+        if let photo {
             guard let data = Data(base64Encoded: photo), data.count <= 512 * 1024,
                   data.starts(with: [0xff, 0xd8, 0xff]) else { throw Abort(.badRequest, reason: "Das Foto muss ein JPEG bis 512 KB sein.") }
         }
+    }
+
+    static func save(_ input: Create, name: String, access: Access, req: Request) async throws {
+        guard (1...999).contains(input.quantity) else { throw Abort(.badRequest, reason: "Menge ungültig.") }
         let team = try access.team.requireID().uuidString
         let item = Item(_id: "\(team):\(input.id)", team: team, name: name, category: input.category, photo: input.photo, hasPhoto: input.photo != nil,
                         available: input.quantity, washing: 0, holders: [],
@@ -150,7 +195,6 @@ enum TeamInventory {
         let result = try await documentStore(req).collection(collection).upsert(
             ["$setOnInsert": try BSONEncoder().encode(item)], where: ["_id": item._id, "team": team]).get()
         try MongoCommentaryStore.check(result)
-        return .noContent
     }
 
     @Sendable static func photo(_ req: Request) async throws -> Photo {
@@ -167,7 +211,7 @@ enum TeamInventory {
         let team = try access.team.requireID().uuidString
         let id = try req.parameters.require("item")
         let input = try req.content.decode(Move.self)
-        guard (1...999).contains(input.quantity), input.action != .created else { throw Abort(.badRequest) }
+        guard (1...999).contains(input.quantity), ![.created, .wash, .washBack].contains(input.action) else { throw Abort(.badRequest) }
         guard input.holder == nil || access.manager else { throw Abort(.forbidden) }
         guard input.action != .restock || access.manager else { throw Abort(.forbidden) }
 
@@ -178,6 +222,9 @@ enum TeamInventory {
             var item = try BSONDecoder().decode(Item.self, from: row)
             if item.history.contains(where: { $0.id == input.id }) { return .noContent }
             let revision = item.revision
+            // Retired wash state counts as available stock.
+            item.available += item.washing
+            item.washing = 0
             let holderID = input.holder ?? access.person.id
             let index = item.holders.firstIndex { $0.id == holderID }
             var holderName: String?
@@ -195,22 +242,17 @@ enum TeamInventory {
                 if let index { item.holders[index].quantity += quantity }
                 else { holder.quantity = quantity; item.holders.append(holder) }
                 item.available -= quantity
-            case .putBack, .wash, .consume:
+            case .putBack, .consume:
                 guard let index, item.holders[index].quantity >= quantity else { throw Abort(.conflict, reason: "Nicht genug zugeteilt.") }
                 holderName = item.holders[index].name
                 item.holders[index].quantity -= quantity
                 if item.holders[index].quantity == 0 { item.holders.remove(at: index) }
-                if input.action == .wash { item.washing += quantity }
                 if input.action == .putBack { item.available += quantity }
-            case .washBack:
-                guard item.washing >= quantity else { throw Abort(.conflict, reason: "Nicht genug in der Wäsche.") }
-                item.washing -= quantity
-                item.available += quantity
             case .restock:
-                guard item.available + item.washing + item.holders.reduce(0, { $0 + $1.quantity }) + quantity <= 999
+                guard item.available + item.holders.reduce(0, { $0 + $1.quantity }) + quantity <= 999
                 else { throw Abort(.conflict, reason: "Maximal 999 Einheiten pro Artikel.") }
                 item.available += quantity
-            case .created:
+            case .created, .wash, .washBack:
                 throw Abort(.badRequest)
             }
             item.history = Array((item.history + [Movement(id: input.id, item: item.name, action: input.action, quantity: quantity,
