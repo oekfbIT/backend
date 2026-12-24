@@ -36,7 +36,7 @@ final class HomeFeedTests: XCTestCase {
         let previousWeek = try XCTUnwrap(calendar.date(byAdding: .day, value: -7, to: thisWeek))
         let earlier = try XCTUnwrap(calendar.date(byAdding: .day, value: -8, to: thisWeek))
         let lastDay = try XCTUnwrap(calendar.date(byAdding: .day, value: -1, to: thisWeek))
-        for (index, date) in [earlier, previousWeek].enumerated() {
+        for (index, date) in [earlier, lastDay].enumerated() {
             let game = Match(details: .init(gameday: index + 1, date: date),
                              homeTeamId: homeID, awayTeamId: awayID, homeBlanket: nil, awayBlanket: nil,
                              score: .init(home: index + 1, away: 0), status: .completed, seasonId: seasonID)
@@ -48,23 +48,55 @@ final class HomeFeedTests: XCTestCase {
                 try await goal.create(on: app.db)
             }
         }
+        let formerLeader = team("Tabellenführer")
+        try await formerLeader.create(on: app.db)
+        let previousResult = try Match(details: .init(gameday: 1, date: earlier),
+            homeTeamId: formerLeader.requireID(), awayTeamId: awayID, homeBlanket: nil, awayBlanket: nil,
+            score: .init(home: 4, away: 0), status: .completed, seasonId: seasonID)
+        try await previousResult.create(on: app.db)
+        let delayed = Match(details: .init(gameday: 2, date: lastDay),
+            homeTeamId: awayID, awayTeamId: homeID, homeBlanket: nil, awayBlanket: nil,
+            score: .init(home: 10, away: 0), status: .completed, seasonId: seasonID,
+            secondHalfEndDate: thisWeek.addingTimeInterval(3600))
+        try await delayed.create(on: app.db)
         let formatter = HomeFeed.formatter()
         let input = HomeFeed.Backfill(from: formatter.string(from: previousWeek),
                                       to: formatter.string(from: lastDay), leagueId: leagueID)
         for _ in 0..<2 {
             let result = try await HomeFeed.generate(input, db: app.db, now: now)
-            XCTAssertEqual(result.posts, 3)
+            XCTAssertEqual(result.posts, 4)
         }
         let first = try await HomeFeed.store(app.db).collection(HomeFeed.entries).find([:], as: HomeFeed.Post.self).allResults().get()
-        XCTAssertEqual(first.count, 3)
+        XCTAssertEqual(first.count, 4)
         XCTAssertEqual(first.first { $0.kind == .players }?.items.first?.total, 3)
         XCTAssertEqual(first.first { $0.kind == .players }?.items.first?.gain, 2)
         XCTAssertEqual(first.first { $0.kind == .highlights }?.items.count, 1)
+        let recapPost = try XCTUnwrap(first.first { $0.kind == .recap })
+        let recap = try XCTUnwrap(recapPost.recap)
+        XCTAssertEqual(recapPost.date, thisWeek)
+        XCTAssertEqual(recap.results.count, 1)
+        XCTAssertEqual(recap.goals, 2)
+        XCTAssertEqual(recap.matchdays, [2])
+        XCTAssertEqual(recap.standings.first?.id, homeID)
+        XCTAssertEqual(recap.standings.first?.total, 6)
+        XCTAssertEqual(recap.standings.first?.gain, 3)
+        XCTAssertEqual(recap.standings.first?.rankChange, 1)
+        XCTAssertEqual(recap.matchdayScorers.first?.total, 2)
+        XCTAssertEqual(recap.seasonScorers.first?.total, 3)
+        try await app.test(.GET, "app/home-feed/recap/" + recapPost.id) {
+            XCTAssertEqual($0.status, .ok, $0.body.string)
+            XCTAssertEqual(try $0.content.decode(HomeFeed.Post.self).recap?.goals, 2)
+        }
         let scoped = "app/home-feed?league_id=" + leagueID.uuidString
         try await app.test(.GET, scoped) {
             XCTAssertEqual($0.status, .ok, $0.body.string)
             let page = try $0.content.decode(HomeFeed.Page.self)
             XCTAssertEqual(Set(page.posts.map(\.kind)), [.players, .teams])
+        }
+        try await app.test(.GET, scoped + "&include_recaps=true") {
+            XCTAssertEqual($0.status, .ok, $0.body.string)
+            let page = try $0.content.decode(HomeFeed.Page.self)
+            XCTAssertEqual(Set(page.posts.map(\.kind)), [.players, .teams, .recap])
         }
         _ = try await VeoVisibilityStore(database: app.db).update(.init(showVeoOnOldHomepage: nil, showVeoOnNewDashboard: nil, showVeoOnApp: true))
         try await app.test(.GET, scoped) {

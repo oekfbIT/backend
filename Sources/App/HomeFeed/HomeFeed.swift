@@ -8,7 +8,7 @@ enum HomeFeed {
     static let settings = "app_home_feed_settings"
 
     enum Kind: String, Content, CaseIterable {
-        case news, highlights, players, teams, sponsor, preview, report
+        case news, highlights, players, teams, sponsor, preview, report, recap
     }
 
     struct Item: Content {
@@ -21,6 +21,9 @@ enum HomeFeed {
         var rankChange: Int? = nil
         var homeLogo: String? = nil
         var awayLogo: String? = nil
+        var rank: Int? = nil
+        var played: Int? = nil
+        var difference: Int? = nil
     }
 
     struct Post: Content {
@@ -31,6 +34,27 @@ enum HomeFeed {
         let title: String
         var items: [Item] = []
         var sponsor: Sponsor? = nil
+        var recap: Recap? = nil
+    }
+
+    struct Result: Content {
+        let id: UUID
+        let home: String
+        let away: String
+        let homeLogo: String
+        let awayLogo: String
+        let homeScore: Int
+        let awayScore: Int
+    }
+
+    struct Recap: Content {
+        let league: String
+        let matchdays: [Int]
+        let results: [Result]
+        let standings: [Item]
+        let matchdayScorers: [Item]
+        let seasonScorers: [Item]
+        let goals: Int
     }
 
     struct Page: Content {
@@ -75,10 +99,11 @@ enum HomeFeed {
         let to: String
     }
 
-    static let generatedKinds: Set<Kind> = [.highlights, .players, .teams]
+    static let generatedKinds: Set<Kind> = [.highlights, .players, .teams, .recap]
 
     static func register(publicRoutes: RoutesBuilder, adminRoutes: RoutesBuilder) {
         publicRoutes.get("home-feed", use: read)
+        publicRoutes.get("home-feed", "recap", ":id", use: readRecap)
         let admin = adminRoutes.grouped("home-feed")
         admin.post("backfill", use: backfill)
         admin.get("schedule", use: getSchedule)
@@ -112,6 +137,16 @@ enum HomeFeed {
 
     static func store(_ db: Database) -> MongoCommentaryStore { .init(database: db) }
 
+    @Sendable static func readRecap(_ req: Request) async throws -> Post {
+        let id = try req.parameters.require("id")
+        guard id.utf8.count <= 120,
+              let post = try await store(req.db).collection(entries).findOne(["_id": id, "kind": Kind.recap.rawValue], as: Post.self).get(),
+              post.date <= Date(), post.recap != nil,
+              let leagueId = post.leagueId,
+              try await League.find(leagueId, on: req.db)?.visibility == true else { throw Abort(.notFound) }
+        return post
+    }
+
     @Sendable static func read(_ req: Request) async throws -> Page {
         let league = req.query[UUID.self, at: "league_id"]
         let offset = max(0, req.query[Int.self, at: "offset"] ?? 0)
@@ -131,10 +166,13 @@ enum HomeFeed {
         }
         var filter: Document = ["date": ["$lte": now] as Document]
         filter["leagueId"] = ["$in": allowedIDs] as Document
-        if !showHighlights { filter["kind"] = ["$ne": Kind.highlights.rawValue] as Document }
+        var hiddenKinds: [String] = []
+        if !showHighlights { hiddenKinds.append(Kind.highlights.rawValue) }
+        if req.query[Bool.self, at: "include_recaps"] != true { hiddenKinds.append(Kind.recap.rawValue) }
+        if !hiddenKinds.isEmpty { filter["kind"] = ["$nin": hiddenKinds] as Document }
         filter["sponsor.enabled"] = ["$ne": false] as Document
         let saved = try await store.collection(entries).find(filter, as: Post.self)
-            .sort(["date": -1, "id": 1]).limit(count).allResults().get()
+            .sort(["date": -1, "kind": 1, "id": 1]).limit(count).allResults().get()
         let leagueCode = leagues.first { $0.id == league && league != nil }?.code
         var query = NewsItem.query(on: req.db).filter(\.$created <= now)
         if league != nil {

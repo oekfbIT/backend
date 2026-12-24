@@ -54,20 +54,31 @@ extension HomeFeed {
         if input.seasonId != nil && seasons.isEmpty { throw Abort(.notFound, reason: "Saison nicht gefunden.") }
         guard !seasons.isEmpty else { return .init(posts: 0, from: input.from, to: formatter.string(from: to)) }
         let end = min(endDay, now)
-        let finished: [GameStatus] = [.completed, .submitted, .done]
+        let finished: [GameStatus] = [.completed, .submitted, .done, .abbgebrochen, .cancelled]
+        let activeCalendar = calendar
         // Select seasons with games in the requested period, then read their history once for cumulative totals.
         let candidates = try await Match.query(on: db).filter(\.$season.$id ~~ Array(seasonByID.keys).map(Optional.some))
-            .filter(\.$status ~~ finished).filter(Match.FieldKeys.date, .greaterThanOrEqual, from)
-            .filter(Match.FieldKeys.date, .lessThan, end).all()
+            .filter(\.$status ~~ finished).group(.or) { query in
+                query.group(.and) {
+                    $0.filter(Match.FieldKeys.date, .greaterThanOrEqual, from).filter(Match.FieldKeys.date, .lessThan, end)
+                }
+                query.group(.and) {
+                    $0.filter(Match.FieldKeys.secondHalfEndDate, .greaterThanOrEqual, from)
+                        .filter(Match.FieldKeys.secondHalfEndDate, .lessThan, end)
+                }
+            }.all().filter(TeamStatisticsService.countsAsResult)
         let seasonIDs = Array(Set(candidates.compactMap { $0.$season.id }))
         guard !seasonIDs.isEmpty else { return .init(posts: 0, from: input.from, to: formatter.string(from: to)) }
         let matches = try await Match.query(on: db).filter(\.$season.$id ~~ seasonIDs.map(Optional.some))
             .filter(\.$status ~~ finished).filter(Match.FieldKeys.date, .lessThan, end)
             .with(\.$homeTeam).with(\.$awayTeam).all()
-        let rows = matches.compactMap { match in match.details.date.map { MatchRow(match: match, date: $0) } }
-            .sorted { ($0.date, $0.match.id?.uuidString ?? "") < ($1.date, $1.match.id?.uuidString ?? "") }
+        let rows = matches.compactMap { match -> MatchRow? in
+            guard TeamStatisticsService.countsAsResult(match), let kickoff = match.details.date else { return nil }
+            let available = max(kickoff, match.secondHalfEndDate ?? kickoff)
+            return available < end ? MatchRow(match: match, date: available) : nil
+        }.sorted { ($0.date, $0.match.id?.uuidString ?? "") < ($1.date, $1.match.id?.uuidString ?? "") }
         let matchIDs = rows.compactMap { $0.match.id }
-        let allGoals = kinds.contains(.players) && !matchIDs.isEmpty
+        let allGoals = !kinds.isDisjoint(with: [.players, .recap]) && !matchIDs.isEmpty
             ? try await MatchEvent.query(on: db).filter(\.$match.$id ~~ matchIDs).filter(\.$type == .goal).all() : []
         let goals = Dictionary(grouping: allGoals, by: { $0.$match.id })
         let scorerIDs = Array(Set(allGoals.compactMap { $0.$player.id }))
@@ -95,31 +106,38 @@ extension HomeFeed {
             guard let season = seasonByID[seasonID], let leagueId = season.$league.id,
                   let league = leagueByID[leagueId], let history = grouped[seasonID] else { continue }
             let selected = history.filter { $0.date >= from && $0.date < end && (input.gameday == nil || $0.match.details.gameday == input.gameday) }
-            let periods: [(key: String, start: Date, rows: [MatchRow])]
-            if let round = input.gameday, let start = selected.first?.date {
-                periods = [("round-\(round)", start, selected)]
-            } else {
-                periods = Dictionary(grouping: selected) { calendar.dateInterval(of: .weekOfYear, for: $0.date)?.start ?? firstWeek }
-                    .sorted { $0.key < $1.key }.map { (formatter.string(from: $0.key), max($0.key, from), $0.value) }
-            }
-            for period in periods {
-                guard let last = period.rows.last?.date else { continue }
+            let periods = Dictionary(grouping: selected) { activeCalendar.dateInterval(of: .weekOfYear, for: $0.date)?.start ?? firstWeek }
+                .sorted { $0.key < $1.key }
+            for (week, periodRows) in periods {
+                guard let last = periodRows.last?.date,
+                      let publication = activeCalendar.date(byAdding: .day, value: 7, to: week) else { continue }
+                let weekKey = formatter.string(from: week)
+                let key = input.gameday.map { "round-\($0):" + weekKey } ?? weekKey
+                let start = max(week, from)
+                let roundNumbers = Array(Set(periodRows.map { $0.match.details.gameday }.filter { $0 > 0 })).sorted()
+                let roundLabel = roundNumbers.count == 1 ? "\(roundNumbers[0]). Spieltag"
+                    : roundNumbers.map(String.init).joined(separator: ", ")
+                let periodLabel = roundNumbers.count > 1 ? "Spieltage " + roundLabel : roundLabel
                 var before = Totals(), current = Totals(), gained = Totals()
                 for row in history where row.date <= last {
                     let events = row.match.id.flatMap { goals[$0] } ?? []
                     current.add(row, goals: events)
-                    if row.date < period.start { before.add(row, goals: events) }
+                    if row.date < start { before.add(row, goals: events) }
                 }
-                for row in period.rows {
+                for row in periodRows {
                     gained.add(row, goals: row.match.id.flatMap { goals[$0] } ?? [])
+                }
+                let playerItem: (UUID) -> Item? = { id in
+                    scorerByID[id].map { Item(id: id, title: $0.title, image: $0.image) }
                 }
                 for kind in kinds {
                     let items: [Item]
                     let label: String
+                    var recap: Recap?
                     switch kind {
                     case .highlights:
                         label = "Highlights"
-                        items = period.rows.reversed().compactMap { row -> Item? in
+                        items = periodRows.reversed().compactMap { row -> Item? in
                             let match = row.match
                             guard let id = match.id else { return nil }
                             let clips = clipsByMatch[id] ?? []
@@ -131,24 +149,49 @@ extension HomeFeed {
                         }.prefix(4).map { $0 }
                     case .players:
                         label = "Torjäger"
-                        items = rank(current.players, before: before.players, gain: gained.players) { id in
-                            scorerByID[id].map { Item(id: id, title: $0.title, image: $0.image) }
-                        }
+                        items = rank(current.players, before: before.players, gain: gained.players, item: playerItem)
                     case .teams:
                         label = "Teamstatistik · Tore"
                         items = rank(current.teams, before: before.teams, gain: gained.teams) { id in
                             teamByID[id].map { Item(id: id, title: $0.teamName, image: $0.logo) }
                         }
+                    case .recap:
+                        label = "Spieltag kompakt"
+                        let results = periodRows.compactMap { row -> Result? in
+                            let match = row.match
+                            return match.id.map { Result(id: $0, home: match.homeTeam.teamName, away: match.awayTeam.teamName,
+                                homeLogo: match.homeTeam.logo, awayLogo: match.awayTeam.logo,
+                                homeScore: match.score.home, awayScore: match.score.away) }
+                        }
+                        let availableMatches = history.filter { $0.date <= last }.map(\.match)
+                        let earlierMatches = history.filter { $0.date < start }.map(\.match)
+                        let teamIDs = Set(availableMatches.flatMap { [$0.$homeTeam.id, $0.$awayTeam.id] })
+                        let teams = teamIDs.compactMap { teamByID[$0] }
+                        let previous = TeamStatisticsService.table(teams: teams, matches: earlierMatches)
+                        let previousByID = Dictionary(uniqueKeysWithValues: previous.map { ($0.id, $0) })
+                        let standings = TeamStatisticsService.table(teams: teams, matches: availableMatches).map { row in
+                            let previous = previousByID[row.id]
+                            let previousRank = previous.flatMap { $0.wins + $0.draws + $0.losses > 0 ? $0.ranking : nil }
+                            return Item(id: row.id, title: row.name, image: row.image, total: row.points,
+                                gain: row.points - (previous?.points ?? 0), rankChange: previousRank.map { $0 - row.ranking },
+                                rank: row.ranking, played: row.wins + row.draws + row.losses, difference: row.difference)
+                        }
+                        let weekendScorers = rank(gained.players, before: [:], gain: [:], item: playerItem)
+                        let seasonScorers = rank(current.players, before: before.players, gain: gained.players, item: playerItem)
+                        recap = Recap(league: league.name, matchdays: roundNumbers, results: results, standings: standings,
+                                      matchdayScorers: weekendScorers, seasonScorers: seasonScorers,
+                                      goals: results.reduce(0) { $0 + $1.homeScore + $1.awayScore })
+                        items = Array(standings.prefix(4))
                     default: continue
                     }
-                    let id = "\(seasonID.uuidString):\(period.key):\(kind.rawValue)"
+                    let id = "\(seasonID.uuidString):\(key):\(kind.rawValue)"
                     if items.isEmpty {
                         // Replace a previously generated card if corrected source data no longer qualifies.
                         _ = try await store(db).collection(entries).deleteOne(where: ["_id": id]).get()
                         continue
                     }
-                    let title = [label, league.name, input.gameday.map { "\($0). Spieltag" }].compactMap { $0 }.joined(separator: " · ")
-                    try await save(Post(id: id, kind: kind, date: last, leagueId: leagueId, title: title, items: items), db: db)
+                    let title = [label, league.name, periodLabel].filter { !$0.isEmpty }.joined(separator: " · ")
+                    try await save(Post(id: id, kind: kind, date: publication, leagueId: leagueId, title: title, items: items, recap: recap), db: db)
                     count += 1
                 }
             }
@@ -166,6 +209,7 @@ extension HomeFeed {
             guard var row = item(entry.key) else { return nil }
             let place = totals.values.filter { $0 > entry.value }.count + 1
             row.total = entry.value
+            row.rank = place
             row.gain = gain[entry.key] ?? 0
             row.rankChange = places[entry.key].map { $0 - place }
             return row
@@ -204,5 +248,22 @@ struct HomeFeedWeeklyJob: AsyncScheduledJob {
             }
             try await store.releaseSlot("home-feed:" + key, owner: owner)
         }
+    }
+}
+
+struct HomeFeedBackfillCommand: AsyncCommand {
+    struct Signature: CommandSignature {
+        @Argument(name: "from", help: "First result date in Europe/Vienna (YYYY-MM-DD).")
+        var from: String
+
+        @Option(name: "to", help: "Last result date in Europe/Vienna (defaults to today).")
+        var to: String?
+    }
+
+    var help: String { "Create or refresh historical home feed cards from recorded match results." }
+
+    func run(using context: CommandContext, signature: Signature) async throws {
+        let result = try await HomeFeed.generate(.init(from: signature.from, to: signature.to), db: context.application.db)
+        context.console.print("Home feed: \(result.posts) cards saved for \(result.from) through \(result.to).")
     }
 }
