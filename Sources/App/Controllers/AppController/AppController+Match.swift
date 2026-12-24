@@ -8,6 +8,7 @@
 import Foundation
 import Vapor
 import Fluent
+import MongoKitten
 
 // MARK: - MATCH ENDPOINTS
 extension AppController {
@@ -234,6 +235,11 @@ extension AppController {
         struct ToggleRequest: Content { let team: String }
         let toggleRequest = try req.content.decode(ToggleRequest.self)
 
+        let store = DisciplineService(db: req.db)
+        guard let original = try await store.collection(Match.schema).findOne(["_id": matchId.uuidString]).get() else {
+            throw Abort(.notFound, reason: "Match not found")
+        }
+
         guard let match = try await Match.query(on: req.db)
             .filter(\.$id == matchId)
             .with(\.$homeTeam)
@@ -264,7 +270,9 @@ extension AppController {
             throw Abort(.badRequest, reason: "Invalid team specified. Must be 'home' or 'away'.")
         }
 
-        try await match.save(on: req.db)
+        let home = toggleRequest.team.lowercased() == "home"
+        try await saveLineupSide(home ? match.homeBlanket : match.awayBlanket, field: home ? "homeBlanket" : "awayBlanket",
+                                 match: match, original: original, store: store)
         return .ok
     }
 
@@ -381,6 +389,11 @@ extension AppController {
         }
         let playerRequest = try req.content.decode(PlayerRequest.self)
 
+        let store = DisciplineService(db: req.db)
+        guard let original = try await store.collection(Match.schema).findOne(["_id": matchId.uuidString]).get() else {
+            throw Abort(.notFound, reason: "Match not found")
+        }
+
         guard let match = try await Match.find(matchId, on: req.db) else {
             throw Abort(.notFound, reason: "Match with ID \(matchId) not found.")
         }
@@ -437,7 +450,7 @@ extension AppController {
             )
         }
 
-        try await match.save(on: req.db)
+        try await saveLineupSide(match.homeBlanket, field: "homeBlanket", match: match, original: original, store: store)
         do {
             try await StatsCacheManager.invalidateStats(for: match, on: req.db).get()
         } catch {
@@ -456,6 +469,11 @@ extension AppController {
             let coach: Trainer?
         }
         let playerRequest = try req.content.decode(PlayerRequest.self)
+
+        let store = DisciplineService(db: req.db)
+        guard let original = try await store.collection(Match.schema).findOne(["_id": matchId.uuidString]).get() else {
+            throw Abort(.notFound, reason: "Match not found")
+        }
 
         guard let match = try await Match.find(matchId, on: req.db) else {
             throw Abort(.notFound, reason: "Match with ID \(matchId) not found.")
@@ -514,7 +532,7 @@ extension AppController {
             )
         }
 
-        try await match.save(on: req.db)
+        try await saveLineupSide(match.awayBlanket, field: "awayBlanket", match: match, original: original, store: store)
         do {
             try await StatsCacheManager.invalidateStats(for: match, on: req.db).get()
         } catch {
@@ -527,6 +545,11 @@ extension AppController {
     func removePlayerFromHomeBlankett(req: Request) async throws -> HTTPStatus {
         let matchId = try req.parameters.require("matchID", as: UUID.self)
         let playerId = try req.parameters.require("playerId", as: UUID.self)
+
+        let store = DisciplineService(db: req.db)
+        guard let original = try await store.collection(Match.schema).findOne(["_id": matchId.uuidString]).get() else {
+            throw Abort(.notFound, reason: "Match not found")
+        }
 
         guard let match = try await Match.find(matchId, on: req.db) else {
             throw Abort(.notFound, reason: "Match not found")
@@ -541,7 +564,7 @@ extension AppController {
         }
 
         match.homeBlanket?.players.remove(at: index)
-        try await match.save(on: req.db)
+        try await saveLineupSide(match.homeBlanket, field: "homeBlanket", match: match, original: original, store: store)
         try await StatsCacheManager.invalidatePlayerStats(for: [playerId], on: req.db).get()
         return .ok
     }
@@ -550,6 +573,11 @@ extension AppController {
     func removePlayerFromAwayBlankett(req: Request) async throws -> HTTPStatus {
         let matchId = try req.parameters.require("matchID", as: UUID.self)
         let playerId = try req.parameters.require("playerId", as: UUID.self)
+
+        let store = DisciplineService(db: req.db)
+        guard let original = try await store.collection(Match.schema).findOne(["_id": matchId.uuidString]).get() else {
+            throw Abort(.notFound, reason: "Match not found")
+        }
 
         guard let match = try await Match.find(matchId, on: req.db) else {
             throw Abort(.notFound, reason: "Match not found")
@@ -564,9 +592,20 @@ extension AppController {
         }
 
         match.awayBlanket?.players.remove(at: index)
-        try await match.save(on: req.db)
+        try await saveLineupSide(match.awayBlanket, field: "awayBlanket", match: match, original: original, store: store)
         try await StatsCacheManager.invalidatePlayerStats(for: [playerId], on: req.db).get()
         return .ok
+    }
+
+    private func saveLineupSide(_ lineup: Blankett?, field: String, match: Match, original: Document, store: DisciplineService) async throws {
+        guard let lineup else { throw Abort(.badRequest, reason: "Aufstellung nicht verfügbar.") }
+        var filter: Document = ["_id": try match.requireID().uuidString, "status": match.status.rawValue]
+        filter[field] = original[field] ?? Null()
+        var fields = Document()
+        fields[field] = try BSONEncoder().encode(lineup)
+        guard try await store.set(Match.schema, where: filter, changes: ["$set": fields]) else {
+            throw Abort(.conflict, reason: "Aufstellung geändert. Bitte aktualisieren.")
+        }
     }
 
     // MARK: - Game state

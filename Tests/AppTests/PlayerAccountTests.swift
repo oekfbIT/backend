@@ -190,6 +190,14 @@ final class PlayerAccountTests: XCTestCase {
             score: .init(home: 0, away: 0), status: .pending)
         try await game.create(on: app.db)
         let path = "player-account/lineup/" + (try game.requireID()).uuidString
+        try app.test(.PUT, path, headers: auth, beforeRequest: { try $0.content.encode(["number": 9]) }) {
+            XCTAssertEqual($0.status, .forbidden)
+        }
+        let settings = Request(application: app, on: app.eventLoopGroup.next())
+        settings.auth.login(user)
+        settings.parameters.set("teamId", to: try team.requireID().uuidString)
+        try settings.content.encode(TeamChat.LineupSettings(selfManaged: true))
+        _ = try await TeamChat.updateLineupSettings(settings)
         for n in [0, 9, 17] {
             try app.test(.PUT, path, headers: auth, beforeRequest: { try $0.content.encode(["number": n]) }) {
                 XCTAssertEqual($0.status, n == 0 ? .badRequest : .noContent, $0.body.string)

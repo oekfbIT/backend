@@ -19,6 +19,7 @@ final class TeamChatTests: XCTestCase {
         try await team.create(on: app.db)
         let teamID = try team.requireID()
         let player = Player(sid: "P1", image: nil, team_oeid: nil, email: nil, name: "Player", number: "1", birthday: "", teamID: teamID, nationality: "", position: "", eligibility: .Spielberechtigt, registerDate: "", identification: nil, status: true)
+        player.bank = false
         try await player.create(on: app.db)
         let playerUser = User(id: UUID(), userID: "player", type: .player, firstName: "Player", lastName: "One", email: "player@test.example", passwordHash: "test")
         try await playerUser.create(on: app.db)
@@ -107,6 +108,42 @@ final class TeamChatTests: XCTestCase {
         req.auth.login(playerUser)
         let withdrawn = try await TeamChat.snapshot(req).messages.first { $0.id == trainingID }
         XCTAssertEqual(withdrawn?.attendees?.count, 0)
+        let opponent = Team(sid: "opponent", userId: nil, leagueId: UUID(), leagueCode: nil, points: 0, coverimg: "", logo: "", teamName: "Opponent", foundationYear: nil, membershipSince: nil, averageAge: nil, coach: nil, trikot: Trikot(home: "", away: ""), usremail: nil, usrpass: nil, usrtel: nil)
+        try await opponent.create(on: app.db)
+        let fixture = try Match(details: .init(gameday: 1, date: starts, location: "Sportplatz"),
+            homeTeamId: teamID, awayTeamId: opponent.requireID(), homeBlanket: nil, awayBlanket: nil,
+            score: .init(home: 0, away: 0), status: .pending)
+        try await fixture.create(on: app.db)
+        req.parameters.set("id", to: try fixture.requireID().uuidString)
+        let disabled = try await TeamChat.nextMatch(req).fixture
+        XCTAssertEqual(disabled?.away.name, "Opponent")
+        XCTAssertEqual(disabled?.canJoin, false)
+        do { _ = try await TeamChat.joinNextMatch(req); XCTFail("Default policy must prevent joining") }
+        catch let abort as Abort { XCTAssertEqual(abort.status, .forbidden) }
+        try req.content.encode(TeamChat.LineupSettings(selfManaged: true))
+        do { _ = try await TeamChat.updateLineupSettings(req); XCTFail("Players must not change the policy") }
+        catch let abort as Abort { XCTAssertEqual(abort.status, .forbidden) }
+        req.auth.login(manager)
+        _ = try await TeamChat.updateLineupSettings(req)
+        req.auth.login(playerUser)
+        let enabled = try await TeamChat.nextMatch(req).fixture
+        XCTAssertEqual(enabled?.canJoin, true)
+        _ = try await TeamChat.joinNextMatch(req)
+        _ = try await TeamChat.joinNextMatch(req)
+        let listed = try await TeamChat.nextMatch(req).fixture
+        XCTAssertEqual(listed?.joined, true)
+        XCTAssertEqual(listed?.homeLineup.map(\.number), [1])
+        let storedFixture = try await Match.find(fixture.requireID(), on: app.db)
+        let fullFixture = try XCTUnwrap(storedFixture)
+        fullFixture.homeBlanket?.players = (1...12).map { number in
+            PlayerOverview(id: UUID(), sid: "full-\(number)", name: "Player \(number)", number: number)
+        }
+        try await fullFixture.update(on: app.db)
+        let full = try await TeamChat.nextMatch(req).fixture
+        XCTAssertEqual(full?.homeLineup.count, 12)
+        XCTAssertEqual(full?.canJoin, false)
+        do { _ = try await TeamChat.joinNextMatch(req); XCTFail("The lineup cannot exceed 12 players") }
+        catch let abort as Abort { XCTAssertEqual(abort.status, .conflict) }
         player.$team.id = nil
         try await player.update(on: app.db)
         req.auth.login(playerUser)

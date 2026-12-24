@@ -1,0 +1,105 @@
+import Vapor
+import Fluent
+import MongoKitten
+
+extension TeamChat {
+    private static let settings = "team_chat_lineup_settings"
+
+    struct LineupSettings: Content {
+        let selfManaged: Bool
+    }
+
+    struct FixturePlayer: Content {
+        let id: UUID
+        let name: String
+        let number: Int
+        let image: String?
+
+        init(_ player: PlayerOverview) {
+            id = player.id
+            name = player.name
+            number = player.number
+            image = player.image
+        }
+    }
+
+    struct ChatFixture: Content {
+        let id: UUID
+        let home: PlayerAccounts.Club
+        let away: PlayerAccounts.Club
+        let date: Date
+        let location: String?
+        let stadium: UUID?
+        let homeLineup: [FixturePlayer]
+        let awayLineup: [FixturePlayer]
+        let joined: Bool
+        let canJoin: Bool
+        let restriction: String?
+    }
+
+    struct NextMatch: Content {
+        let fixture: ChatFixture?
+    }
+
+    static func selfManagedLineup(_ team: UUID, req: Request) async throws -> Bool {
+        let row = try await store(req).collection(settings).findOne(["_id": team.uuidString]).get()
+        return row?["selfManaged"] as? Bool ?? false
+    }
+
+    @Sendable static func lineupSettings(_ req: Request) async throws -> LineupSettings {
+        let m = try await member(req, requireEnabled: false)
+        guard try req.auth.require(User.self).type == .team else { throw Abort(.forbidden) }
+        return try await LineupSettings(selfManaged: selfManagedLineup(m.team, req: req))
+    }
+
+    @Sendable static func updateLineupSettings(_ req: Request) async throws -> LineupSettings {
+        let m = try await member(req, requireEnabled: false)
+        guard try req.auth.require(User.self).type == .team else { throw Abort(.forbidden) }
+        let input = try req.content.decode(LineupSettings.self)
+        let result = try await store(req).collection(settings)
+            .upsert(["$set": ["selfManaged": input.selfManaged] as Document], where: ["_id": m.team.uuidString]).get()
+        try MongoCommentaryStore.check(result)
+        return input
+    }
+
+    @Sendable static func nextMatch(_ req: Request) async throws -> NextMatch {
+        let m = try await member(req)
+        let requestedID = req.query[UUID.self, at: "match_id"]
+        guard let match = try await DisciplinarySuspensions(db: req.db).nextFixture(for: m.team),
+              let date = match.details.date else { return NextMatch(fixture: nil) }
+        let id = try match.requireID()
+        guard requestedID == nil || requestedID == id else { return NextMatch(fixture: nil) }
+        let home = try await match.$homeTeam.get(on: req.db)
+        let away = try await match.$awayTeam.get(on: req.db)
+        let homeLineup = match.homeBlanket?.players ?? []
+        let awayLineup = match.awayBlanket?.players ?? []
+        var joined = false
+        var restriction: String?
+        let isPlayer = try req.auth.require(User.self).type == .player
+        if isPlayer {
+            let (_, player) = try await PlayerAccounts.owner(req)
+            let playerID = try player.requireID()
+            let lineup = home.id == m.team ? homeLineup : awayLineup
+            joined = lineup.contains { $0.id == playerID }
+            if !joined {
+                if try await !selfManagedLineup(m.team, req: req) {
+                    restriction = "Die Mannschaftsleitung verwaltet die Aufstellung."
+                } else if lineup.count >= 12 {
+                    restriction = "Die Aufstellung ist voll."
+                } else {
+                    do { try await PlayerAccounts.validateEntry(player, match: match, date: date, db: req.db) }
+                    catch let error as Abort where error.status == .forbidden { restriction = error.reason }
+                }
+            }
+        }
+        return try NextMatch(fixture: ChatFixture(id: id, home: PlayerAccounts.Club(home), away: PlayerAccounts.Club(away),
+            date: date, location: match.details.location, stadium: match.details.stadium,
+            homeLineup: homeLineup.map(FixturePlayer.init), awayLineup: awayLineup.map(FixturePlayer.init),
+            joined: joined, canJoin: isPlayer && !joined && restriction == nil, restriction: restriction))
+    }
+
+    @Sendable static func joinNextMatch(_ req: Request) async throws -> HTTPStatus {
+        _ = try await member(req)
+        return try await PlayerAccounts.edit(req, number: nil, joinOnly: true)
+    }
+}

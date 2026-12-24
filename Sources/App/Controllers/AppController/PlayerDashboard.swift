@@ -70,6 +70,9 @@ extension PlayerAccounts {
                 var restriction: String?
                 do { try await validateEntry(player, match: match, date: date, db: req.db) }
                 catch let error as Abort where error.status == .forbidden { restriction = error.reason }
+                if try await !TeamChat.selfManagedLineup(team.requireID(), req: req) {
+                    restriction = "Die Mannschaftsleitung verwaltet die Aufstellung."
+                }
                 if number == nil && roster.count >= 12 { restriction = "Die Aufstellung ist voll." }
                 fixture = try Fixture(id: match.requireID(), date: date, location: match.details.location,
                     home: Club(home), away: Club(away), number: number,
@@ -91,24 +94,35 @@ extension PlayerAccounts {
         try await edit(req, number: nil)
     }
 
-    static func edit(_ req: Request, number: Int?) async throws -> HTTPStatus {
+    static func edit(_ req: Request, number: Int?, joinOnly: Bool = false) async throws -> HTTPStatus {
         let (_, player) = try await owner(req)
         let id = try player.requireID()
         let matchID = try req.parameters.require("id", as: UUID.self)
         let store = DisciplineService(db: req.db)
         let conflict = Abort(.conflict, reason: "Spiel oder Aufstellung geändert. Bitte aktualisieren.")
         // Compare the original BSON side on write so simultaneous edits cannot overwrite teammates.
-        guard let teamID = player.$team.id,
+        guard !player.isFrozen, let teamID = player.$team.id,
               let snapshot = try await store.collection(Match.schema).findOne(["_id": matchID.uuidString]).get(),
               let match = try await DisciplinarySuspensions(db: req.db).nextFixture(for: teamID),
               match.id == matchID, let date = match.details.date, date > Date(),
               let team = try await Team.find(teamID, on: req.db) else { throw conflict }
+        guard try await TeamChat.selfManagedLineup(teamID, req: req) else {
+            throw Abort(.forbidden, reason: "Die Mannschaftsleitung hat die Selbstaufstellung nicht freigegeben.")
+        }
         let home = match.$homeTeam.id == teamID
         let side = home ? "homeBlanket" : "awayBlanket"
         var sheet = (home ? match.homeBlanket : match.awayBlanket) ??
             Blankett(name: team.teamName, dress: home ? team.trikot.home : team.trikot.away, logo: team.logo, players: [])
         let index = sheet.players.firstIndex { $0.id == id }
-        if let number {
+        if joinOnly && index != nil { return .noContent }
+        let takenNumbers = Set(sheet.players.filter { $0.id != id }.map(\.number))
+        var selectedNumber = number
+        if joinOnly {
+            let preferred = Int(player.number)
+            selectedNumber = preferred.flatMap { (1...99).contains($0) && !takenNumbers.contains($0) ? $0 : nil }
+                ?? (1...99).first { !takenNumbers.contains($0) }
+        }
+        if let number = selectedNumber {
             guard (1...99).contains(number) else { throw Abort(.badRequest, reason: "Nummer von 1 bis 99 eingeben.") }
             try await validateEntry(player, match: match, date: date, db: req.db)
             guard !sheet.players.contains(where: { $0.id != id && $0.number == number }) else {
@@ -121,7 +135,7 @@ extension PlayerAccounts {
                     image: player.image, yellowCard: 0, redYellowCard: 0, redCard: 0))
             }
         } else {
-            guard let index else { throw conflict }
+            guard !joinOnly, let index else { throw conflict }
             sheet.players.remove(at: index)
         }
         var filter: Document = ["_id": matchID.uuidString, "status": GameStatus.pending.rawValue,
