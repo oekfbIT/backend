@@ -6,6 +6,8 @@
 //
 
 import Fluent
+import FluentMongoDriver
+import MongoKitten
 import Vapor
 import Leaf
 
@@ -70,6 +72,24 @@ func routes(_ app: Application) throws {
     TeamChat.register(protected)
     TeamInventory.register(protected)
     let adminOnly = protected.grouped(AdminOnlyMiddleware())
+    protected.get("app", "session") { _ async -> HTTPStatus in
+        .noContent
+    }
+    adminOnly.grouped(PermissionMiddleware(.usersDelete))
+        .post("admin", "sessions", "revoke-all") { req async throws -> Response in
+            guard let mongo = req.db as? MongoDatabaseRepresentable else {
+                throw Abort(.serviceUnavailable)
+            }
+            let reply = try await mongo.raw[Token.schema].deleteAll(where: Document()).get()
+            guard reply.ok == 1, reply.writeConcernError == nil, (reply.writeErrors ?? []).isEmpty else {
+                throw Abort(.serviceUnavailable, reason: "Session revocation could not be confirmed.")
+            }
+            return Response(status: .noContent)
+        }
+    AppMaintenance.register(
+        publicRoutes: app.grouped("app"),
+        adminRoutes: adminOnly.grouped("admin").grouped(PermissionMiddleware(.contentManage))
+    )
 
     try StrafsenatController(path: "strafsenat").boot(routes: adminOnly.grouped(PermissionMiddleware(.disciplineManage)))
 
