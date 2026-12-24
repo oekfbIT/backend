@@ -71,6 +71,17 @@ enum TeamChat {
         let notes: String?
         let reminderMinutes: Int?
     }
+    struct ScheduledAppointment: Content {
+        let id: String
+        let text: String
+        let created: Date
+        let appointment: Appointment
+    }
+    struct AppointmentDetails: Content {
+        let event: ScheduledAppointment
+        let me: String
+        let attendees: [Participant]
+    }
     struct RSVP: Content { let attending: Bool }
     struct AddOption: Content { let text: String }
     struct Send: Content { let id: UUID; let text: String; let options: [String]?; var attachment: Upload? = nil; var poll: PollSettings? = nil; var replyTo: String? = nil; var appointment: Appointment? = nil }
@@ -84,6 +95,8 @@ enum TeamChat {
         group.get("status", use: status)
         group.get(use: snapshot)
         group.get("details", use: details)
+        group.get("appointments", use: joinedAppointments)
+        group.get("appointments", ":message", use: appointmentDetails)
         group.get("next-match", use: nextMatch)
         group.post("next-match", ":id", "join", use: joinNextMatch)
         group.get("lineup-settings", use: lineupSettings)
@@ -301,6 +314,29 @@ enum TeamChat {
         try MongoCommentaryStore.check(result)
         return .noContent
     }
+    @Sendable static func joinedAppointments(_ req: Request) async throws -> [ScheduledAppointment] {
+        let member = try await member(req)
+        var filter = visibleMessages(member)
+        filter["attendees"] = member.user
+        filter["appointment.startsAt"] = ["$exists": true] as Document
+        let entries = try await store(req).collection(messages).find(filter, as: Entry.self)
+            .sort(["appointment.startsAt": 1, "_id": 1]).allResults().get()
+        return entries.compactMap { entry in
+            entry.appointment.map { ScheduledAppointment(id: entry._id, text: entry.text, created: entry.created, appointment: $0) }
+        }
+    }
+
+    @Sendable static func appointmentDetails(_ req: Request) async throws -> AppointmentDetails {
+        let member = try await member(req)
+        let id = try req.parameters.require("message")
+        guard let entry = try await store(req).collection(messages).findOne(visibleMessages(member, id: id), as: Entry.self).get(),
+              let appointment = entry.appointment else { throw Abort(.notFound) }
+        let attending = Set(entry.attendees ?? [])
+        let attendees = try await participants(member, req: req, presenceRows: []).filter { attending.contains($0.id) }
+        return AppointmentDetails(event: ScheduledAppointment(id: id, text: entry.text, created: entry.created, appointment: appointment),
+                                  me: member.user, attendees: attendees)
+    }
+
     @Sendable static func rsvp(_ req: Request) async throws -> HTTPStatus {
         let member = try await member(req)
         let id = try req.parameters.require("message")
