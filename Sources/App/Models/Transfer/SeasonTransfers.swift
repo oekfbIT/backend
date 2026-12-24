@@ -270,6 +270,12 @@ enum SeasonTransfers {
     }
 
     static func create(playerID: UUID, targetID: UUID, req: Request, admin: Bool = false, database: Database? = nil, expectedOrigin: UUID? = nil, includeDeparted: Bool = false) async throws -> Transfer {
+        try await createTransfer(playerID: playerID, targetID: targetID, req: req, admin: admin, database: database,
+                                 expectedOrigin: expectedOrigin, includeDeparted: includeDeparted, fromApplication: false)
+    }
+
+    private static func createTransfer(playerID: UUID, targetID: UUID, req: Request, admin: Bool, database: Database?,
+                                       expectedOrigin: UUID?, includeDeparted: Bool, fromApplication: Bool) async throws -> Transfer {
         try await (database ?? req.db).transaction { db in
             guard let player = try await Player.find(playerID, on: db),
                   let target = try await Team.find(targetID, on: db) else {
@@ -299,7 +305,11 @@ enum SeasonTransfers {
 
             let now = Date()
             let season = try await primarySeason(for: target, on: db)
-            if !admin { try await requireWindow(for: playerID, at: now, departed: departureID != nil, on: db) }
+            if fromApplication {
+                guard try await isOpen(on: db) else { throw Abort(.forbidden, reason: "Das Transferfenster ist geschlossen.") }
+            } else if !admin {
+                try await requireWindow(for: playerID, at: now, departed: departureID != nil, on: db)
+            }
             if admin {
                 let pending = try await Transfer.query(on: db)
                     .filter(\.$player == playerID)
@@ -322,7 +332,7 @@ enum SeasonTransfers {
             let transferID = UUID()
             let transfer = Transfer(
                 id: transferID, team: targetID, player: playerID,
-                status: admin ? .angenommen : .warten, playerName: player.name,
+                status: admin || fromApplication ? .angenommen : .warten, playerName: player.name,
                 playerImage: player.image ?? "", teamName: target.teamName, teamImage: target.logo,
                 origin: originID, originName: origin?.teamName ?? "Transfermarkt", originImage: origin?.logo
             )
@@ -335,6 +345,9 @@ enum SeasonTransfers {
                 if try await TransferSeasonClaim.find(claim.id, on: db) == nil {
                     try await claim.create(on: db)
                 }
+            } else if fromApplication {
+                transfer.completedAt = now
+                try await TransferSeasonClaim(playerID: playerID, date: now, transferID: transferID).create(on: db)
             } else {
                 let reservation = SeasonTransferReservation()
                 reservation.id = SeasonTransferReservation.pendingKey(playerID: playerID)
@@ -342,7 +355,7 @@ enum SeasonTransfers {
                 try await reservation.create(on: db)
             }
             try await transfer.create(on: db)
-            if admin { player.$team.id = targetID }
+            if admin || fromApplication { player.$team.id = targetID }
             // When self-service is enabled, serialize requests with departures via the player document.
             if PlayerTransferRollout.enabled || includeDeparted { player.membershipRevision = UUID() }
             if admin || PlayerTransferRollout.enabled || includeDeparted { try await player.update(on: db) }
@@ -371,6 +384,11 @@ enum SeasonTransfers {
         id: UUID, accept: Bool, req: Request, fromEmail: Bool = false, playerOwnerID: UUID? = nil
     ) async throws -> Transfer {
         try await respond(id: id, accept: accept, req: req, fromEmail: fromEmail, authorizeDestination: false, playerOwnerID: playerOwnerID)
+    }
+
+    static func completeApplication(playerID: UUID, teamID: UUID, req: Request, on db: Database) async throws -> Transfer {
+        try await createTransfer(playerID: playerID, targetID: teamID, req: req, admin: false, database: db,
+                                 expectedOrigin: nil, includeDeparted: true, fromApplication: true)
     }
 
     private static func respond(

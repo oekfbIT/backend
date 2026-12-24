@@ -349,6 +349,85 @@ final class SeasonRulesTests: XCTestCase {
         XCTAssertNotNil(override.completedAt)
     }
 
+    func testRecruitingMarketAllowsBrowsingAndEnforcesOpenWindowAndSingleApplication() async throws {
+        guard let port = Environment.get("SEASON_TEST_MONGO_PORT") else { throw XCTSkip("Isolated MongoDB required") }
+        let app = Application(.testing)
+        try app.databases.use(.mongo(connectionString: "mongodb://127.0.0.1:\(port)/oekfb_recruiting_\(UUID())"), as: .mongo)
+        defer { try? (app.db as? MongoDatabaseRepresentable)?.raw.drop().wait(); app.shutdown() }
+        let oldRollout = Environment.get("PLAYER_SELF_SERVICE_TRANSFERS_ENABLED")
+        setenv("PLAYER_SELF_SERVICE_TRANSFERS_ENABLED", "true", 1)
+        defer {
+            if let oldRollout { setenv("PLAYER_SELF_SERVICE_TRANSFERS_ENABLED", oldRollout, 1) }
+            else { unsetenv("PLAYER_SELF_SERVICE_TRANSFERS_ENABLED") }
+        }
+        let league = UUID()
+        let origin = makeTeam(leagueID: league, name: "Old Team")
+        let team = makeTeam(leagueID: league, name: "Recruiting Team")
+        let manager = User(id: UUID(), userID: "manager", type: .team, firstName: "Team", lastName: "Manager", email: "manager@example.com", passwordHash: "hash")
+        team.$user.id = manager.id
+        try await origin.create(on: app.db)
+        try await team.create(on: app.db)
+        let other = makeTeam(leagueID: league, name: "Other Team")
+        try await other.create(on: app.db)
+        let otherID = try other.requireID()
+        let teamID = try team.requireID()
+        let player = try Player(sid: "RECRUIT", image: nil, team_oeid: nil, email: nil, name: "Applicant", number: "12",
+                                birthday: "", teamID: origin.requireID(), nationality: "", position: "", eligibility: .Spielberechtigt,
+                                registerDate: "", identification: nil, status: true)
+        try await player.create(on: app.db)
+        let playerID = try player.requireID()
+        let account = User(id: UUID(), userID: "candidate", type: .player, firstName: "Test", lastName: "Applicant", email: "player@example.com", passwordHash: "hash")
+        try await DisciplineService(db: app.db).insertOnce(PlayerAccounts.links, id: playerID,
+                                                          fields: ["userId": try account.requireID().uuidString])
+        try await SeasonTransferRulesMigration().prepare(on: app.db)
+        try await TransferCalendarMigration().prepare(on: app.db)
+        try await SeasonTransfers.setOpen(false, on: app.db)
+        let req = Request(application: app, on: app.eventLoopGroup.next())
+        req.parameters.set("teamId", to: teamID.uuidString)
+        req.auth.login(manager)
+        try req.content.encode(Recruiting.Profile(open: true, description: "Training am Dienstag"))
+        _ = try await Recruiting.save(req)
+        req.auth.login(account)
+        let market = try await Recruiting.market(req)
+        XCTAssertFalse(market.transferOpen)
+        XCTAssertEqual(market.clubs.count, 3)
+        XCTAssertEqual(market.clubs.filter(\.profile.open).map(\.id), [teamID.uuidString])
+        try req.content.encode(Recruiting.Apply(note: "Ich möchte mitspielen."))
+        do { _ = try await Recruiting.apply(req); XCTFail("Closed window must block new applications") }
+        catch let abort as Abort { XCTAssertEqual(abort.status, .forbidden) }
+        try await SeasonTransfers.setOpen(true, on: app.db)
+        _ = try await Recruiting.apply(req)
+        _ = try await Recruiting.apply(req)
+        req.parameters.set("teamId", to: otherID.uuidString)
+        do { _ = try await Recruiting.apply(req); XCTFail("A pending application must block applications to other teams") }
+        catch let abort as Abort { XCTAssertEqual(abort.status, .conflict) }
+        req.parameters.set("teamId", to: teamID.uuidString)
+        let playerHistory = try await Recruiting.market(req)
+        XCTAssertEqual(playerHistory.applications.map(\.status), ["pending"])
+        try await SeasonTransfers.setOpen(false, on: app.db)
+
+        req.auth.login(manager)
+        let inbox = try await Recruiting.settings(req)
+        XCTAssertEqual(inbox.applications.count, 1)
+        XCTAssertFalse(inbox.transferOpen)
+        req.parameters.set("id", to: try XCTUnwrap(inbox.applications.first?.id))
+        do { _ = try await Recruiting.accept(req); XCTFail("Closed window must block acceptance") }
+        catch let abort as Abort { XCTAssertEqual(abort.status, .forbidden) }
+        let unchanged = try await Player.find(playerID, on: app.db)
+        XCTAssertEqual(unchanged?.$team.id, origin.id)
+
+        try await SeasonTransfers.setOpen(true, on: app.db)
+        _ = try await Recruiting.accept(req)
+        _ = try await Recruiting.accept(req)
+        let moved = try await Player.find(playerID, on: app.db)
+        XCTAssertEqual(moved?.$team.id, teamID)
+        let transfers = try await Transfer.query(on: app.db).filter(\.$player == playerID).all()
+        XCTAssertEqual(transfers.count, 1)
+        XCTAssertEqual(transfers.first?.status, .angenommen)
+        let resolved = try await Recruiting.settings(req)
+        XCTAssertEqual(resolved.applications.first?.status, "accepted")
+    }
+
     func testDepartedPlayerWaitsForOpenWindowAndCanTransferOnce() async throws {
         guard let port = Environment.get("SEASON_TEST_MONGO_PORT"), UInt16(port) != nil else {
             throw XCTSkip("Set SEASON_TEST_MONGO_PORT to an isolated local MongoDB replica set.")

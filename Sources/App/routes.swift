@@ -69,6 +69,7 @@ func routes(_ app: Application) throws {
         ProtectedResponseMiddleware()
     )
     PlayerAccounts.register(app, protected: protected)
+    Recruiting.register(protected)
     TeamChat.register(protected)
     TeamInventory.register(protected)
     let adminOnly = protected.grouped(AdminOnlyMiddleware())
