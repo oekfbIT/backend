@@ -82,6 +82,8 @@ extension AdminController {
         let runnerup: UUID?
         let gameday: Int?
         let leagueId: UUID?
+        let seasonBreak: SeasonBreak?
+        let clearSeasonBreak: Bool?
     }
 
     struct MatchesForGamedayRequest: Content {
@@ -367,6 +369,25 @@ extension AdminController {
         if let table = patch.table { season.table = table }
         if let winner = patch.winner { season.winner = winner }
         if let runnerup = patch.runnerup { season.runnerup = runnerup }
+
+        if patch.clearSeasonBreak == true {
+            season.seasonBreak = nil
+        } else if let seasonBreak = patch.seasonBreak {
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.calendar = Calendar(identifier: .gregorian)
+            formatter.timeZone = TimeZone(secondsFromGMT: 0)
+            formatter.dateFormat = "yyyy-MM-dd"
+
+            guard let start = formatter.date(from: seasonBreak.startDate),
+                  let end = formatter.date(from: seasonBreak.endDate),
+                  formatter.string(from: start) == seasonBreak.startDate,
+                  formatter.string(from: end) == seasonBreak.endDate,
+                  start <= end else {
+                throw Abort(.badRequest, reason: "Bitte geben Sie einen gültigen Zeitraum für die Saisonpause an.")
+            }
+            season.seasonBreak = seasonBreak
+        }
 
         if let gameday = patch.gameday {
             guard gameday >= 0 else {

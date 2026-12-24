@@ -19,6 +19,11 @@ struct CurrentSeasonResponse: Content {
     let name: String
 }
 
+struct SeasonBreak: Content {
+    let startDate: String
+    let endDate: String
+}
+
 final class Season: Model, Content {
     static let schema = "seasons"
 
@@ -32,6 +37,7 @@ final class Season: Model, Content {
     @OptionalField(key: FieldKeys.runnerup) var runnerup: UUID?
     @OptionalField(key: FieldKeys.startDate) var startDate: Date?
     @OptionalField(key: FieldKeys.endDate) var endDate: Date?
+    @OptionalField(key: FieldKeys.seasonBreak) var seasonBreak: SeasonBreak?
     @OptionalField(key: "transferOpen") var transferOpen: Bool?
     @OptionalField(key: "yellowCardSuspensionEnabled") var yellowCardSuspensionEnabled: Bool?
     @Children(for: \.$season) var matches: [Match]
@@ -51,6 +57,7 @@ final class Season: Model, Content {
         case runnerup
         case startDate
         case endDate
+        case seasonBreak
         case gameday
         case transferOpen
         case yellowCardSuspensionEnabled
@@ -69,6 +76,7 @@ final class Season: Model, Content {
         static var runnerup: FieldKey { "runnerup" }
         static var startDate: FieldKey { "startDate" }
         static var endDate: FieldKey { "endDate" }
+        static var seasonBreak: FieldKey { "seasonBreak" }
         static var gameday: FieldKey { "gameday" }
     }
 
@@ -98,6 +106,20 @@ final class Season: Model, Content {
         self.startDate = startDate
         self.endDate = endDate
         self.gameday = gameday
+    }
+}
+
+struct SeasonBreakMigration: Migration {
+    func prepare(on database: Database) -> EventLoopFuture<Void> {
+        database.schema(Season.schema)
+            .field(Season.FieldKeys.seasonBreak, .json)
+            .update()
+    }
+
+    func revert(on database: Database) -> EventLoopFuture<Void> {
+        database.schema(Season.schema)
+            .deleteField(Season.FieldKeys.seasonBreak)
+            .update()
     }
 }
 
