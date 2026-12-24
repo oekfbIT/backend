@@ -86,6 +86,8 @@ func routes(_ app: Application) throws {
             }
             return Response(status: .noContent)
         }
+    HomeFeed.register(publicRoutes: app.grouped("app"),
+                      adminRoutes: adminOnly.grouped("admin").grouped(PermissionMiddleware(.contentManage)))
     AppMaintenance.register(
         publicRoutes: app.grouped("app"),
         adminRoutes: adminOnly.grouped("admin").grouped(PermissionMiddleware(.contentManage))

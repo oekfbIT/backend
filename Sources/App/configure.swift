@@ -266,6 +266,7 @@ public func configure(_ app: Application) throws {
 
     // Start the scheduled jobs
     app.queues.schedule(TeamTopUpRecoveryJob()).minutely().at(15)
+    app.queues.schedule(HomeFeedWeeklyJob()).hourly().at(0)
     try app.queues.startScheduledJobs()
     
     app.routes.defaultMaxBodySize = "100mb"
