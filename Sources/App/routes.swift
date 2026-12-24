@@ -68,6 +68,7 @@ func routes(_ app: Application) throws {
     )
     PlayerAccounts.register(app, protected: protected)
     TeamChat.register(protected)
+    TeamInventory.register(protected)
     let adminOnly = protected.grouped(AdminOnlyMiddleware())
 
     try StrafsenatController(path: "strafsenat").boot(routes: adminOnly.grouped(PermissionMiddleware(.disciplineManage)))

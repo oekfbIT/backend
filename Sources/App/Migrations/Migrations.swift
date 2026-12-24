@@ -65,6 +65,7 @@ let app_migrations: [Migration] = [
     PulseCommunityIndexesMigration(),
     PlayerDepartureMigration(),
     TeamChatIndexes(),
+    TeamInventoryIndexes(),
     SeasonBreakMigration()
 ]
 
