@@ -240,7 +240,11 @@ extension AppController {
       throw Abort(.forbidden, reason: "guestId does not match this device token.")
     }
 
-    if dto.clearTeamId == true { device.teamId = nil }
+    if dto.clearTeamId == true {
+      do { try await TeamChat.removeTeamPush(token, req: req) }
+      catch { req.logger.warning("Teamchat push device unbind failed") }
+      device.teamId = nil
+    }
     if dto.clearPlayerId == true { device.playerId = nil }
 
     try await device.save(on: req.db)
