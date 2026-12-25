@@ -55,6 +55,7 @@ final class AdminController: RouteCollection {
         setupAchievementRoutes(on: content)
         setupSearchRoutes(on: admin)
         admin.get("notifications", use: AdminActivity.index)
+        admin.get("attention-counts", use: AdminAttentionCounts.get)
         admin.grouped(PermissionMiddleware(.disciplineManage))
             .post("notifications", "expiry", ":caseId", ":playerId", "read", use: AdminActivity.acknowledgeExpiry)
         setupAnalyticsRoutes(on: admin.grouped(PermissionMiddleware(.analyticsRead)))

@@ -4,6 +4,7 @@ import MongoKitten
 import Vapor
 
 enum PlayerRecovery {
+    static let schema = "player_recovery_cases"
     private static let maximumBytes = 4 * 1024 * 1024
     private static let reasons = Set(["sid_mismatch", "identity_mismatch", "unreadable_proof", "contact_invalid", "duplicate"])
 
@@ -17,6 +18,19 @@ enum PlayerRecovery {
         let sid: String
         let submission_key: UUID
         let proof: String
+    }
+
+    struct Receipt: Content {
+        let received: Bool
+        let trackingToken: String?
+    }
+
+    struct TrackingRequest: Content { let token: String }
+
+    struct Progress: Content {
+        let status: String
+        let submittedAt: Date
+        let decidedAt: Date?
     }
 
     struct Case: Content {
@@ -40,6 +54,8 @@ enum PlayerRecovery {
         let total: Int
         let pending: Int
         let more: Bool
+        let approved: Int
+        let rejected: Int
     }
 
     struct Proof: Content {
@@ -61,7 +77,7 @@ enum PlayerRecovery {
     }
 
     private static func collection(_ req: Request) throws -> MongoCollection {
-        try DisciplineService(db: req.db).collection("player_recovery_cases")
+        try DisciplineService(db: req.db).collection(schema)
     }
 
     private static func key() throws -> SymmetricKey {
@@ -70,6 +86,34 @@ enum PlayerRecovery {
             throw Abort(.serviceUnavailable, reason: "Die sichere Nachweisspeicherung ist vorübergehend nicht verfügbar.")
         }
         return SymmetricKey(data: data)
+    }
+
+    private static func trackingKey() throws -> SymmetricKey {
+        HKDF<SHA256>.deriveKey(inputKeyMaterial: try key(),
+            info: Data("player-recovery-tracking-v1".utf8), outputByteCount: 32)
+    }
+
+    private static func receipt(for id: String) throws -> Receipt {
+        let code = HMAC<SHA256>.authenticationCode(for: Data(id.utf8), using: try trackingKey())
+        return Receipt(received: true, trackingToken: id + "." + Data(code).base64EncodedString())
+    }
+
+    @Sendable static func progress(_ req: Request) async throws -> Progress {
+        let token = try req.content.decode(TrackingRequest.self).token
+        let parts = token.split(separator: ".", omittingEmptySubsequences: false)
+        guard token.utf8.count == 109, parts.count == 2,
+              parts[0].range(of: #"^[a-f0-9]{64}$"#, options: .regularExpression) != nil,
+              let tag = Data(base64Encoded: String(parts[1])),
+              HMAC<SHA256>.isValidAuthenticationCode(tag, authenticating: Data(parts[0].utf8), using: try trackingKey()) else {
+            throw Abort(.notFound, reason: "Anfrage nicht gefunden.")
+        }
+        let rows = try collection(req)
+        guard let row = try await rows.find(["_id": String(parts[0])])
+            .project(["proof_ciphertext_v1": 0, "proof_type": 0, "submission_proof_hash": 0])
+            .limit(1).decode(Case.self).firstResult().get() else {
+            throw Abort(.notFound, reason: "Anfrage nicht gefunden.")
+        }
+        return Progress(status: row.status, submittedAt: row.created_date, decidedAt: row.decided_at)
     }
 
     private static func context(id: String, type: String) -> Data {
@@ -106,14 +150,23 @@ enum PlayerRecovery {
         }
         let id = PlayerAccounts.digest("\(input.submission_key.uuidString)\n\(email)\n\(sid)")
         let rows = try collection(req)
-        let response = try await ["received": true].encodeResponse(status: .accepted, for: req)
-        if try await rows.findOne(["_id": id]).get() != nil { return response }
-        let recent = try await rows.count(["email": email, "created_date": ["$gte": Date().addingTimeInterval(-3600)] as Document]).get()
-        guard recent < 3 else { throw Abort(.tooManyRequests, reason: "Zu viele Anfragen. Bitte versuche es später erneut.") }
         guard input.proof.utf8.count <= ((maximumBytes + 2) / 3) * 4,
               let bytes = Data(base64Encoded: input.proof), (16...maximumBytes).contains(bytes.count) else {
             throw Abort(.badRequest, reason: "Bitte lade einen gültigen Nachweis bis 4 MB hoch.")
         }
+        let fingerprintKey = HKDF<SHA256>.deriveKey(inputKeyMaterial: try key(),
+            info: Data("player-recovery-submission-v1".utf8), outputByteCount: 32)
+        let hash = Data(HMAC<SHA256>.authenticationCode(for: bytes, using: fingerprintKey)).base64EncodedString()
+        let existing = try await rows.find(["_id": id]).project(["submission_proof_hash": 1]).limit(1).firstResult().get()
+        if let existing {
+            guard let storedHash = existing["submission_proof_hash"] as? String else {
+                return try await Receipt(received: true, trackingToken: nil).encodeResponse(status: .accepted, for: req)
+            }
+            guard storedHash == hash else { throw Abort(.conflict, reason: "Die Anfrage wurde bereits gesendet.") }
+            return try await receipt(for: id).encodeResponse(status: .accepted, for: req)
+        }
+        let recent = try await rows.count(["email": email, "created_date": ["$gte": Date().addingTimeInterval(-3600)] as Document]).get()
+        guard recent < 3 else { throw Abort(.tooManyRequests, reason: "Zu viele Anfragen. Bitte versuche es später erneut.") }
         let type = try fileType(bytes)
         let sealed = try AES.GCM.seal(bytes, using: key(), authenticating: context(id: id, type: type))
         guard let encrypted = sealed.combined else { throw Abort(.internalServerError) }
@@ -123,8 +176,11 @@ enum PlayerRecovery {
         document["_id"] = id
         document["proof_ciphertext_v1"] = encrypted.base64EncodedString()
         document["proof_type"] = type
+        document["submission_proof_hash"] = hash
         try MongoCommentaryStore.check(try await rows.upsert(["$setOnInsert": document], where: ["_id": id]).get())
-        return response
+        guard let saved = try await rows.find(["_id": id]).project(["submission_proof_hash": 1]).limit(1).firstResult().get(),
+              saved["submission_proof_hash"] as? String == hash else { throw Abort(.conflict) }
+        return try await receipt(for: id).encodeResponse(status: .accepted, for: req)
     }
 
     @Sendable private static func list(_ req: Request) async throws -> Page {
@@ -132,9 +188,14 @@ enum PlayerRecovery {
         let offset = max(0, min(100_000, req.query[Int.self, at: "offset"] ?? 0))
         async let total = rows.count([:]).get()
         async let pending = rows.count(["status": "pending"]).get()
-        let results = try await rows.find().project(["proof_ciphertext_v1": 0, "proof_type": 0])
+        async let approved = rows.count(["status": "approved"]).get()
+        async let rejected = rows.count(["status": "rejected"]).get()
+        let state = req.query[String.self, at: "status"]
+        let filter: Document = state.flatMap { ["pending", "approved", "rejected"].contains($0) ? ["status": $0] : nil } ?? [:]
+        let results = try await rows.find(filter).project(["proof_ciphertext_v1": 0, "proof_type": 0, "submission_proof_hash": 0])
             .sort(["created_date": -1, "_id": 1]).skip(offset).limit(26).decode(Case.self).allResults().get()
-        return try await Page(rows: Array(results.prefix(25)), total: total, pending: pending, more: results.count > 25)
+        return try await Page(rows: Array(results.prefix(25)), total: total, pending: pending,
+            more: results.count > 25, approved: approved, rejected: rejected)
     }
 
     private static func entry(_ req: Request) async throws -> (String, Document) {
@@ -195,7 +256,7 @@ enum PlayerRecovery {
             throw Abort(.badRequest, reason: "Bitte wähle eine Entscheidung.")
         }
         values["decided_by"] = try req.auth.require(User.self).requireID().uuidString
-        let saved = try await DisciplineService(db: req.db).set("player_recovery_cases",
+        let saved = try await DisciplineService(db: req.db).set(schema,
             where: ["_id": id, "status": "pending", "proof_ciphertext_v1": ["$exists": true] as Document],
             changes: ["$set": values, "$unset": ["proof_ciphertext_v1": 1, "proof_type": 1] as Document])
         guard saved else { throw Abort(.conflict, reason: "Anfrage wurde bereits bearbeitet oder der Nachweis fehlt.") }

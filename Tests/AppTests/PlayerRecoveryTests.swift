@@ -16,6 +16,7 @@ final class PlayerRecoveryTests: XCTestCase {
         ContentConfiguration.global.use(encoder: encoder, for: .json)
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
+        decoder.dateDecodingStrategy = .iso8601
         ContentConfiguration.global.use(decoder: decoder, for: .json)
         defer { ContentConfiguration.global = savedContent }
         let app = Application(.testing)
@@ -25,7 +26,9 @@ final class PlayerRecoveryTests: XCTestCase {
         defer { try? database.drop().wait() }
         app.middleware.use(ErrorMiddleware.default(environment: .testing))
         PlayerAccounts.register(app, protected: app)
-        PlayerRecovery.registerAdmin(on: app.grouped("admin").grouped(Token.authenticator(), User.guardMiddleware()))
+        let adminRoutes = app.grouped("admin").grouped(Token.authenticator(), User.guardMiddleware())
+        PlayerRecovery.registerAdmin(on: adminRoutes)
+        adminRoutes.get("attention-counts", use: AdminAttentionCounts.get)
 
         let admin = User(id: UUID(), userID: "review", type: .admin, firstName: "Admin", lastName: "Test",
             email: "office@example.org", passwordHash: "")
@@ -39,10 +42,32 @@ final class PlayerRecoveryTests: XCTestCase {
         let input = PlayerRecovery.Input(first_name: "Test", last_name: "Player", birth_date: "1990-01-01",
             nationality: "AT", email: "recovery@example.org", phone: "0123456789", sid: "123456",
             submission_key: UUID(), proof: source.base64EncodedString())
+        var receipts: [String] = []
         for _ in 0..<2 {
             try await app.test(.POST, "player-account/recovery", beforeRequest: { try $0.content.encode(input) }) {
                 XCTAssertEqual($0.status, .accepted)
+                let receipt = try $0.content.decode(PlayerRecovery.Receipt.self)
+                receipts.append(try XCTUnwrap(receipt.trackingToken))
             }
+        }
+        let receipt = try XCTUnwrap(receipts.first)
+        XCTAssertEqual(receipts, [receipt, receipt])
+        try await app.test(.POST, "player-account/recovery/status", beforeRequest: {
+            try $0.content.encode(PlayerRecovery.TrackingRequest(token: receipt))
+        }) {
+            XCTAssertEqual($0.status, .ok)
+            XCTAssertEqual(try $0.content.decode(PlayerRecovery.Progress.self).status, "pending")
+            XCTAssertFalse($0.body.string.contains(input.email))
+        }
+        try await app.test(.POST, "player-account/recovery/status", beforeRequest: {
+            try $0.content.encode(PlayerRecovery.TrackingRequest(token: String(receipt.dropLast())))
+        }) {
+            XCTAssertEqual($0.status, .notFound)
+        }
+        try await app.test(.GET, "admin/attention-counts", headers: headers) {
+            let counts = try $0.content.decode([String: Int].self)
+            XCTAssertEqual(counts["recovery"], 1)
+            XCTAssertNil(counts["discipline"])
         }
         let id = PlayerAccounts.digest("\(input.submission_key.uuidString)\n\(input.email)\n\(input.sid)")
         let rows = try DisciplineService(db: app.db).collection("player_recovery_cases")
@@ -69,6 +94,14 @@ final class PlayerRecoveryTests: XCTestCase {
             try $0.content.encode(["decision": "rejected", "reason": "unreadable_proof"])
         }) {
             XCTAssertEqual($0.status, .ok)
+        }
+        try await app.test(.POST, "player-account/recovery/status", beforeRequest: {
+            try $0.content.encode(PlayerRecovery.TrackingRequest(token: receipt))
+        }) {
+            XCTAssertEqual(try $0.content.decode(PlayerRecovery.Progress.self).status, "rejected")
+        }
+        try await app.test(.GET, "admin/attention-counts", headers: headers) {
+            XCTAssertEqual(try $0.content.decode([String: Int].self)["recovery"], 0)
         }
         let reviewed = try await rows.findOne(["_id": id]).get()
         XCTAssertEqual(reviewed?["status"] as? String, "rejected")
