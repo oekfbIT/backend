@@ -84,7 +84,7 @@ enum PlayerRecovery {
     }
 
     @Sendable static func submit(_ req: Request) async throws -> Response {
-        let input = try req.content.decode(Input.self)
+        let input = try req.content.decode(Input.self, using: JSONDecoder())
         let first = input.first_name.trimmingCharacters(in: .whitespacesAndNewlines)
         let last = input.last_name.trimmingCharacters(in: .whitespacesAndNewlines)
         let sid = input.sid.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -174,7 +174,7 @@ enum PlayerRecovery {
 
     @Sendable private static func decide(_ req: Request) async throws -> [String: Bool] {
         let (id, row) = try await entry(req)
-        let input = try req.content.decode(Decision.self)
+        let input = try req.content.decode(Decision.self, using: JSONDecoder())
         guard row["status"] as? String == "pending" else {
             throw Abort(.conflict, reason: "Anfrage wurde bereits bearbeitet.")
         }
