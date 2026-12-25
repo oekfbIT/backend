@@ -360,6 +360,16 @@ extension EmailController {
         typealias Value = (String, String) throws -> Void
     }
 
+    func sendPoolNotice(_ req: Request, to recipient: String, subject: String, body: String) async throws {
+        try applySMTPConfig(req)
+        let escaped = EmailTemplateService.escape(body).replacingOccurrences(of: "\n", with: "<br>")
+        let mail = try Email(from: senderEmail(), to: [EmailAddress(address: recipient)],
+                             subject: "ÖKFB – " + subject, body: "<p>\(escaped)</p>", isBodyHtml: true)
+        if case .failure = try await req.smtp.send(mail).get() {
+            throw Abort(.badGateway, reason: "E-Mail konnte nicht gesendet werden.")
+        }
+    }
+
     func sendRecruitingApplication(_ req: Request, to recipient: String, playerName: String) async throws {
         try applySMTPConfig(req)
         let body = "\(playerName) hat sich bei deiner Mannschaft beworben. Öffne in der ÖKFB-App Team → Transfers → Bewerbungen, um die Bewerbung anzusehen."

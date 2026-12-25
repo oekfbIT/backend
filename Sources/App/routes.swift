@@ -69,6 +69,7 @@ func routes(_ app: Application) throws {
         ProtectedResponseMiddleware()
     )
     PlayerAccounts.register(app, protected: protected)
+    PlayerPool.register(app, protected)
     Recruiting.register(protected)
     TeamChat.register(protected)
     TeamInventory.register(protected)

@@ -143,7 +143,7 @@ enum Recruiting {
         let note = try text(req.content.decode(Apply.self).note, max: 1000)
         let created: Application? = try await req.db.transaction { db in
             guard let player = try await Player.find(playerID, on: db), !player.isFrozen,
-                  player.$team.id != target, player.$team.id != nil || player.lastDepartureID != nil else {
+                  player.$team.id != target, player.$team.id != nil || player.lastDepartureID != nil || player.poolRegistration == true else {
                 throw Abort(.forbidden, reason: "Für dieses Spielerprofil ist keine Bewerbung möglich.")
             }
             try await PlayerDebtWallet(db: db).requireClear(playerID)

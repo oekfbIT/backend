@@ -105,9 +105,15 @@ struct TeamPaymentController: RouteCollection {
         response.headers.replaceOrAdd(name: .cacheControl, value: "no-store")
         response.headers.replaceOrAdd(name: "Referrer-Policy", value: "no-referrer")
         let playerPayment = req.query[String.self, at: "player_payment"] == "return"
-        let label = playerPayment ? "Persönliche Geldstrafe" : "Guthaben aufladen"
+        let pool = req.query[String.self, at: "player_pool"] == "return"
+        let label = pool ? "Spielerpool-Registrierung" : playerPayment ? "Persönliche Geldstrafe" : "Guthaben aufladen"
         let pulseLink: String
-        if let id = req.query[String.self, at: "top_up_id"], id.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil {
+        if pool {
+            pulseLink = """
+            <p><a href="oekfbapp://player-pool">In der App fortsetzen</a></p>
+            <p><a href="https://pitch-pulse-pro-little.base44.app/spielerkonto?pool=login">In Pulse fortsetzen</a></p>
+            """
+        } else if let id = req.query[String.self, at: "top_up_id"], id.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil {
             pulseLink = "<p><a href=\"https://pitch-pulse-pro-little.base44.app/mannschaft/finanzen/zahlung-rueckkehr?top_up_id=\(id)\">Zurück zu Pulse</a></p>"
         } else { pulseLink = "" }
         response.body = .init(string: """
@@ -144,8 +150,7 @@ struct TeamPaymentController: RouteCollection {
             <span class="spinner" aria-hidden="true"></span>
             <strong>Warten auf die Bestätigung in der App …</strong>
           </div>
-          <p>Bitte warte einen Moment. Die ÖKFB App prüft deine Zahlung und aktualisiert
-          dein Guthaben, sobald die Zahlung bestätigt ist.</p>
+          <p>\(pool ? "Öffne deinen Antrag, um den Zahlungsstatus zu prüfen und die Registrierung fortzusetzen." : "Die ÖKFB App prüft deine Zahlung und aktualisiert dein Guthaben, sobald die Zahlung bestätigt ist.")</p>
           <p class="note">Bitte nicht erneut bezahlen. Die Rückkehr von Stripe allein ist noch keine Zahlungsbestätigung.</p>
           \(pulseLink)
           <details class="note">

@@ -5,7 +5,7 @@ import Vapor
 
 /// Stable business keys; amounts are always nonnegative EUR cents.
 enum FeeKey: String, CaseIterable, Codable {
-    case playerRegistration, matchPostponement
+    case playerRegistration, playerPoolRegistration, matchPostponement
     case matchCancellationFirst, matchCancellationSecond, matchCancellationThird
     case overdraft, registrationDeposit, registrationPerGame
 
@@ -39,7 +39,7 @@ struct FeeChange: Content {
 struct FeeSettings: Content {
     static let schema = "fee_settings"
     static let defaults: [String: Int] = [
-        "playerRegistration": 500, "matchPostponement": 5000,
+        "playerRegistration": 500, "playerPoolRegistration": 1000, "matchPostponement": 5000,
         "matchCancellationFirst": 17000, "matchCancellationSecond": 27000,
         "matchCancellationThird": 37000, "overdraft": 5000,
         "registrationDeposit": 30000, "registrationPerGame": 8000
@@ -47,7 +47,7 @@ struct FeeSettings: Content {
     let scope: String
     let currency: String
     let version: Int
-    let amounts: [String: Int]
+    var amounts: [String: Int]
     let updatedAt: Date
     let updatedBy: String
     let history: [FeeChange]
@@ -99,9 +99,10 @@ struct FeeService {
     }
 
     func read() async throws -> FeeSettings {
-        guard let settings = try await collection.findOne(["_id": "global"], as: FeeSettings.self).get() else {
+        guard var settings = try await collection.findOne(["_id": "global"], as: FeeSettings.self).get() else {
             throw Abort(.serviceUnavailable, reason: "Gebühren sind noch nicht eingerichtet.")
         }
+        settings.amounts["playerPoolRegistration"] = settings.amounts["playerPoolRegistration"] ?? 1000
         do { try FeeSettings.validate(settings.amounts) }
         catch { throw Abort(.serviceUnavailable, reason: "Gebührenkonfiguration ist ungültig.") }
         guard settings.currency == "EUR", settings.version > 0 else {
@@ -125,16 +126,18 @@ struct FeeService {
     }
 
     func update(_ input: FeeSettingsUpdate, by userID: UUID) async throws -> FeeSettings {
-        try FeeSettings.validate(input.amounts)
         let previous = try await read()
+        var amounts = input.amounts
+        amounts["playerPoolRegistration"] = amounts["playerPoolRegistration"] ?? previous.amounts["playerPoolRegistration"]
+        try FeeSettings.validate(amounts)
         guard previous.version == input.version else {
             throw Abort(.conflict, reason: "Gebühren wurden inzwischen geändert. Bitte neu laden und Änderungen erneut prüfen.")
         }
         let now = Date()
         let change = FeeChange(version: input.version + 1, changedAt: now,
-            changedBy: userID.uuidString, previousAmounts: previous.amounts, amounts: input.amounts)
+            changedBy: userID.uuidString, previousAmounts: previous.amounts, amounts: amounts)
         // History and prices change together in one atomic compare-and-swap.
-        let fields: Document = ["amounts": try BSONEncoder().encode(input.amounts),
+        let fields: Document = ["amounts": try BSONEncoder().encode(amounts),
             "version": change.version, "updatedAt": now, "updatedBy": userID.uuidString]
         let reply = try await collection.findOneAndUpdate(where: ["_id": "global", "version": input.version],
             to: ["$set": fields, "$push": ["history": try BSONEncoder().encode(change)] as Document]).execute().get()
@@ -143,7 +146,7 @@ struct FeeService {
             throw Abort(.conflict, reason: "Gebühren wurden inzwischen geändert. Bitte neu laden.")
         }
         return FeeSettings(scope: "global", currency: "EUR", version: change.version,
-            amounts: input.amounts, updatedAt: now, updatedBy: userID.uuidString, history: previous.history + [change])
+            amounts: amounts, updatedAt: now, updatedBy: userID.uuidString, history: previous.history + [change])
     }
 }
 

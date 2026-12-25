@@ -86,7 +86,7 @@ extension PlayerAccounts {
         let balance = try await wallet.state(for: id).balance
         return try await Dashboard(id: id, name: player.name, image: player.image, position: player.position,
             number: player.number, team: club, stats: player.getStats(on: req.db).get(), fixture: fixture,
-            teamChatEnabled: TeamChat.enabled, teamChatUnread: chatUnread, playerTransfersEnabled: PlayerTransferRollout.enabled, transferWindowOpen: SeasonTransfers.isOpen(on: req.db), onTransferMarket: player.$team.id == nil && player.lastDepartureID != nil,
+            teamChatEnabled: TeamChat.enabled, teamChatUnread: chatUnread, playerTransfersEnabled: PlayerTransferRollout.enabled, transferWindowOpen: SeasonTransfers.isOpen(on: req.db), onTransferMarket: player.$team.id == nil && (player.lastDepartureID != nil || player.poolRegistration == true),
             transfers: Transfer.query(on: req.db).filter(\.$player == id).sort(\.$created, .descending).all(),
             departures: PlayerDeparture.query(on: req.db).filter(\.$playerID == id).sort(\.$departedAt, .descending).all(),
             personalFineBalanceMinor: balance < 0 ? balance : nil, personalFineBlocked: balance < 0 || pending)

@@ -196,7 +196,9 @@ enum SeasonTransfers {
                 }
                 candidates.group(.and) {
                     $0.filter(\.$team.$id == nil)
-                    $0.filter(\.$lastDepartureID != nil)
+                    $0.group(.or) {
+                        $0.filter(\.$lastDepartureID != nil).filter(\.$poolRegistration == true)
+                    }
                 }
             }
         } else {
@@ -287,7 +289,7 @@ enum SeasonTransfers {
             if let originID { origin = try await Team.find(originID, on: db) }
             else { origin = nil }
             let departureID = includeDeparted && originID == nil ? player.lastDepartureID : nil
-            guard origin != nil || departureID != nil else {
+            guard origin != nil || departureID != nil || (includeDeparted && originID == nil && player.poolRegistration == true) else {
                 throw Abort(.notFound, reason: "Spieler oder Mannschaft nicht gefunden.")
             }
             guard expectedOrigin == nil || expectedOrigin == originID else {
@@ -428,7 +430,7 @@ enum SeasonTransfers {
                         throw Abort(.conflict, reason: "Die Mannschaften des Transfers stimmen nicht mehr überein.")
                     }
                 } else {
-                    guard let departureID = transfer.departureID, departureID == player.lastDepartureID else {
+                    guard transfer.departureID == player.lastDepartureID, transfer.departureID != nil || player.poolRegistration == true else {
                         throw Abort(.conflict, reason: "Die Mannschaften des Transfers stimmen nicht mehr überein.")
                     }
                 }
@@ -498,7 +500,7 @@ enum SeasonTransfers {
         if let originID = transfer.origin {
             guard try await Team.find(originID, on: db) != nil else { throw Abort(.conflict, reason: "Dieser Transfer kann nicht mehr widerrufen werden.") }
         } else {
-            guard let departureID = transfer.departureID, departureID == player.lastDepartureID else {
+            guard transfer.departureID == player.lastDepartureID, transfer.departureID != nil || player.poolRegistration == true else {
                 throw Abort(.conflict, reason: "Dieser Transfer kann nicht mehr widerrufen werden.")
             }
         }

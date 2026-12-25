@@ -87,6 +87,12 @@ struct TeamTopUpManager {
         guard event.livemode == config.livemode else { throw Abort(.badRequest, reason: "Stripe event mode does not match this backend.") }
         let checkoutEvent = ["checkout.session.completed", "checkout.session.async_payment_succeeded",
             "checkout.session.async_payment_failed", "checkout.session.expired"].contains(event.type)
+        if checkoutEvent, event.data.object.metadata?["kind"] == PlayerPool.stripeKind,
+           let id = event.data.object.metadata?["registration_id"],
+           ["checkout.session.completed", "checkout.session.async_payment_succeeded"].contains(event.type) {
+            try await PlayerPool.reconcile(id: id, sessionID: event.data.object.id, application: application)
+            return
+        }
         guard checkoutEvent || ["payment_intent.succeeded", "payment_intent.payment_failed", "payment_intent.canceled"].contains(event.type),
               ["oekfb_team_top_up", "oekfb_team_sponsor", "oekfb_player_debt"].contains(event.data.object.metadata?["kind"] ?? ""),
               let id = event.data.object.metadata?["top_up_id"] else { return }

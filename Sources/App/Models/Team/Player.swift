@@ -56,6 +56,7 @@ final class Player: Model, Content, Codable {
     @OptionalField(key: "frozenHistoryTargetID") var frozenHistoryTargetID: UUID?
     @OptionalField(key: "membershipRevision") var membershipRevision: UUID?
     @OptionalField(key: "lastDepartureID") var lastDepartureID: UUID?
+    @OptionalField(key: "poolRegistration") var poolRegistration: Bool?
     var isFrozen: Bool { frozenHistoryTargetID != nil }
 
     @Children(for: \.$player) var events: [MatchEvent]
