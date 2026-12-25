@@ -42,6 +42,7 @@ final class AdminController: RouteCollection {
             return try VeoVisibilityStore.response(updated)
         }
         setupPlayerRoutes(on: admin)
+        PlayerRecovery.registerAdmin(on: admin)
         setupRefereeRoutes(on: admin.grouped(PermissionMiddleware(.refereesManage)))
         setupNewsRoutes(on: content)
         setupStadiumRoutes(on: competitions)

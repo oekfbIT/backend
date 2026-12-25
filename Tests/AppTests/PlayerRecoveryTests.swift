@@ -1,0 +1,67 @@
+@testable import App
+import Fluent
+import FluentMongoDriver
+import MongoKitten
+import XCTVapor
+
+final class PlayerRecoveryTests: XCTestCase {
+    func testEncryptedRecoveryProofRoundTrip() async throws {
+        guard let port = Environment.get("PLAYER_TEST_PORT").flatMap(Int.init),
+              Environment.get("PLAYER_RECOVERY_PROOF_KEY_V1") != nil else {
+            throw XCTSkip("Requires local MongoDB and an identity proof test key")
+        }
+        let app = Application(.testing)
+        defer { app.shutdown() }
+        try app.databases.use(.mongo(connectionString: "mongodb://127.0.0.1:\(port)/recovery_test_\(UUID().uuidString)"), as: .mongo)
+        let database = try XCTUnwrap(app.db as? MongoDatabaseRepresentable).raw
+        defer { try? database.drop().wait() }
+        app.middleware.use(ErrorMiddleware.default(environment: .testing))
+        PlayerAccounts.register(app, protected: app)
+        PlayerRecovery.registerAdmin(on: app.grouped("admin").grouped(Token.authenticator(), User.guardMiddleware()))
+
+        let admin = User(id: UUID(), userID: "review", type: .admin, firstName: "Admin", lastName: "Test",
+            email: "office@example.org", passwordHash: "")
+        admin.permissions = [.playersRead, .playersUpdate]
+        try await admin.create(on: app.db)
+        let session = try admin.createToken(source: .login)
+        try await session.create(on: app.db)
+        let headers: HTTPHeaders = ["Authorization": "Bearer " + session.value]
+
+        let source = Data([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]) + Data(repeating: 42, count: 4 * 1024 * 1024 - 8)
+        let input = PlayerRecovery.Input(first_name: "Test", last_name: "Player", birth_date: "1990-01-01",
+            nationality: "AT", email: "recovery@example.org", phone: "0123456789", sid: "123456",
+            submission_key: UUID(), proof: source.base64EncodedString())
+        for _ in 0..<2 {
+            try await app.test(.POST, "player-account/recovery", beforeRequest: { try $0.content.encode(input) }) {
+                XCTAssertEqual($0.status, .accepted)
+            }
+        }
+        let id = PlayerAccounts.digest("\(input.submission_key.uuidString)\n\(input.email)\n\(input.sid)")
+        let rows = try DisciplineService(db: app.db).collection("player_recovery_cases")
+        let stored = try await rows.findOne(["_id": id]).get()
+        let ciphertext = try XCTUnwrap(stored?["proof_ciphertext_v1"] as? String)
+        XCTAssertNotEqual(ciphertext, input.proof)
+        try await app.test(.GET, "admin/player-recovery/\(id)/proof") {
+            XCTAssertEqual($0.status, .unauthorized)
+        }
+        try await app.test(.GET, "admin/player-recovery", headers: headers) {
+            let page = try $0.content.decode(PlayerRecovery.Page.self)
+            XCTAssertEqual(page.pending, 1)
+            XCTAssertEqual(page.rows.first?.id, id)
+            XCTAssertFalse($0.body.string.contains("proof_ciphertext"))
+        }
+        try await app.test(.GET, "admin/player-recovery/\(id)/proof", headers: headers) {
+            XCTAssertEqual($0.status, .ok)
+            XCTAssertEqual($0.headers.first(name: .cacheControl), "no-store, private")
+            XCTAssertEqual(try $0.content.decode(PlayerRecovery.Proof.self).bytes, input.proof)
+        }
+        try await app.test(.POST, "admin/player-recovery/\(id)/decide", headers: headers, beforeRequest: {
+            try $0.content.encode(["decision": "rejected", "reason": "unreadable_proof"])
+        }) {
+            XCTAssertEqual($0.status, .ok)
+        }
+        let reviewed = try await rows.findOne(["_id": id]).get()
+        XCTAssertEqual(reviewed?["status"] as? String, "rejected")
+        XCTAssertNil(reviewed?["proof_ciphertext_v1"])
+    }
+}

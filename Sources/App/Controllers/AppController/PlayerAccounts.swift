@@ -15,6 +15,7 @@ enum PlayerAccounts {
     static func register(_ app: Application, protected: RoutesBuilder) {
         let open = app.grouped("player-account").grouped(ProtectedResponseMiddleware())
         open.post("preview", use: preview)
+        open.on(.POST, "recovery", body: .collect(maxSize: "6mb"), use: PlayerRecovery.submit)
         open.on(.POST, "request-activation", body: .collect(maxSize: "4kb"), use: requestActivation)
         open.on(.POST, "redeem-invitation", body: .collect(maxSize: "2kb"), use: redeemInvitationCode)
         open.on(.POST, "activate", body: .collect(maxSize: "11mb"), use: activate)
