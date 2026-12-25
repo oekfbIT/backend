@@ -59,6 +59,7 @@ struct TeamTopUp: Codable {
     var checkoutSuccessURL: String?
     var checkoutCancelURL: String?
     var checkoutCustomerID: String?
+    var checkoutReuseSetupCards: Bool?
     var paymentFailed: Bool?
     var creditPolicy: TeamTopUpCreditPolicy?
     var feeMinor: Int?
@@ -108,7 +109,7 @@ struct TeamTopUp: Codable {
         case paymentIntentID, clientSecret, stripeStatus, chargeID, paidAt, creditedAt
         case balanceBefore, balanceAfter, emailSentAt, lastError, needsReview, nextAttemptAt, leaseUntil
         case paymentFlow, checkoutSessionID, checkoutURL, checkoutStatus, checkoutExpiresAt
-        case checkoutSuccessURL, checkoutCancelURL, checkoutCustomerID, paymentFailed
+        case checkoutSuccessURL, checkoutCancelURL, checkoutCustomerID, checkoutReuseSetupCards, paymentFailed
         case creditPolicy, feeMinor, netAmountMinor, balanceTransactionID, paymentMethodDetails, sponsorCheckout
     }
 
@@ -224,7 +225,7 @@ struct StripeDepositDetails: Content {
 
     var receipt: Receipt {
         .init(amountMinor: amountMinor, currency: currency, paidAt: paidAt, creditedAt: creditedAt,
-              balanceAfter: balanceAfter, livemode: livemode, feeMinor: feeMinor,
+              balanceAfter: balanceAfter, livemode: livemode, feeMinor: (creditedAmountMinor ?? amountMinor) < amountMinor ? feeMinor : nil,
               creditedAmountMinor: creditedAmountMinor, paymentMethod: paymentMethod, paymentFlow: paymentFlow)
     }
 }

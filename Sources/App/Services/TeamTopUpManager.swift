@@ -60,10 +60,12 @@ struct TeamTopUpManager {
             if user.type == .team, team.$user.id == user.id {
                 let scope = TeamStripeCardScope(teamID: proposed.teamID, ownerID: proposed.userID, livemode: configuration.livemode)
                 proposed.checkoutCustomerID = try await TeamStripeCardStore(store: store).customerID(scope)
+                proposed.checkoutReuseSetupCards = proposed.checkoutCustomerID != nil && sponsor == nil && !pulse
             }
         }
         let existing = try await store.insertOrGet(proposed)
-        guard existing.livemode == configuration.livemode, existing.amountMinor == input.amountMinor, existing.flow == flow, existing.sponsorCheckout == sponsor, (existing.effectiveCreditPolicy == proposed.effectiveCreditPolicy || (pulse && existing.effectiveCreditPolicy == .stripeNet)) else {
+        guard existing.livemode == configuration.livemode, existing.amountMinor == input.amountMinor, existing.flow == flow, existing.sponsorCheckout == sponsor, (existing.effectiveCreditPolicy == proposed.effectiveCreditPolicy ||
+                (sponsor == nil && proposed.effectiveCreditPolicy == .gross && existing.effectiveCreditPolicy == .stripeNet)) else {
             throw Abort(.conflict, reason: "This idempotency key was already used for a different amount, payment flow or credit policy.")
         }
         // Return a usable PaymentIntent or Checkout URL. Lost responses recover with the same key.

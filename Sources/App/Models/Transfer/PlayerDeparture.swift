@@ -60,14 +60,28 @@ extension PlayerAccounts {
         try PlayerTransferRollout.requireEnabled()
         let (_, owner) = try await owner(req)
         let input = try req.content.decode(DepartureRequest.self)
+        return try await departPlayer(try owner.requireID(), input: input, manager: false, req: req)
+    }
+
+    @Sendable static func removeTeamPlayer(_ req: Request) async throws -> HTTPStatus {
+        guard try req.auth.require(User.self).type == .team else { throw Abort(.forbidden) }
+        try PlayerTransferRollout.requireEnabled()
+        let teamID = try req.parameters.require("teamID", as: UUID.self)
+        let playerID = try req.parameters.require("playerID", as: UUID.self)
+        return try await departPlayer(playerID, input: DepartureRequest(teamId: teamID, reason: nil), manager: true, req: req)
+    }
+
+    private static func departPlayer(_ id: UUID, input: DepartureRequest, manager: Bool, req: Request) async throws -> HTTPStatus {
         let reason = input.reason?.trimmingCharacters(in: .whitespacesAndNewlines)
         guard (reason?.count ?? 0) <= 500 else { throw Abort(.badRequest, reason: "Maximal 500 Zeichen.") }
-        let id = try owner.requireID()
         try await req.db.transaction { db in
             guard let player = try await Player.find(id, on: db), !player.isFrozen else { throw Abort(.forbidden) }
-            if player.$team.id == nil, player.lastDepartureID != nil { return }
+            if player.$team.id == nil, let departureID = player.lastDepartureID {
+                if !manager { return }
+                if try await PlayerDeparture.find(departureID, on: db)?.teamID == input.teamId { return }
+            }
             guard player.$team.id == input.teamId, let team = try await Team.find(input.teamId, on: db) else {
-                throw Abort(.conflict, reason: "Deine Mannschaft hat sich geändert. Bitte aktualisieren.")
+                throw Abort(.conflict, reason: "Die Mannschaftszugehörigkeit hat sich geändert. Bitte aktualisieren.")
             }
             let departure = PlayerDeparture()
             departure.id = UUID()

@@ -36,6 +36,7 @@ extension AppController {
         ownedTeam.get(use: getTeamByID)
         ownedTeam.get("fixtures", use: getFixturesByTeamID)
         ownedTeam.patch("players", ":playerID", use: updateTeamPlayer)
+        ownedTeam.delete("players", ":playerID", "membership", use: PlayerAccounts.removeTeamPlayer)
         ownedTeam.get("balance", use: getTeamBalance)
         ownedTeam.get("overdraft", use: setOverdraftLimit)
         ownedTeam.get("overdraftInfo", use: getOverdraftInfo)

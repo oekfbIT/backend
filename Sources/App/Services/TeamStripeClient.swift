@@ -239,6 +239,11 @@ struct TeamStripeClient {
         ]
         if let customer = topUp.checkoutCustomerID {
             fields.append(("customer", customer))
+            // The dedicated card customer stores cards added in the team's explicit setup flow.
+            if topUp.checkoutReuseSetupCards == true {
+                fields.append(("saved_payment_method_options[allow_redisplay_filters][0]", "always"))
+                fields.append(("saved_payment_method_options[allow_redisplay_filters][1]", "unspecified"))
+            }
         } else {
             fields.append(("customer_email", topUp.recipient))
         }

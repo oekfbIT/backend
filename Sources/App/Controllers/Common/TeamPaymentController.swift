@@ -23,6 +23,7 @@ struct TeamPaymentController: RouteCollection {
         authed.get("teams", ":teamID", "invoices", use: invoices)
         authed.get("teams", ":teamID", "payment-methods", use: savedCards)
         authed.post("teams", ":teamID", "payment-methods", "setup", use: setupCard)
+        authed.post("teams", ":teamID", "payment-methods", "setup", "app", use: setupAppCard)
         authed.delete("teams", ":teamID", "payment-methods", ":methodID", use: removeCard)
     }
 
@@ -75,7 +76,7 @@ struct TeamPaymentController: RouteCollection {
             return ConfigurationResponse(publishableKey: "", currency: "eur",
                 minimumAmountMinor: 1000, maximumAmountMinor: 0, livemode: false, stripeMode: "disabled",
                 checkoutEnabled: false, paymentsEnabled: false,
-                creditPolicy: pulse ? .gross : .stripeNet, estimatedFeeBasisPoints: 150, estimatedFeeFixedMinor: 25)
+                creditPolicy: .gross, estimatedFeeBasisPoints: 150, estimatedFeeFixedMinor: 25)
         }
         let config = try TeamStripeConfiguration()
         let allowed: Bool
@@ -95,7 +96,7 @@ struct TeamPaymentController: RouteCollection {
             minimumAmountMinor: 1000, maximumAmountMinor: config.maximumMinor, livemode: config.livemode, stripeMode: config.mode,
             checkoutEnabled: allowed && (try? config.checkoutReturnURLs(topUpID: "configuration", pulse: pulse)) != nil,
             paymentsEnabled: allowed,
-            creditPolicy: pulse ? .gross : .stripeNet, estimatedFeeBasisPoints: 150, estimatedFeeFixedMinor: 25)
+            creditPolicy: .gross, estimatedFeeBasisPoints: 150, estimatedFeeFixedMinor: 25)
     }
     // The redirect is informational only. No payment or personal data is exposed here.
     func checkoutReturn(req: Request) -> Response {
@@ -142,7 +143,7 @@ struct TeamPaymentController: RouteCollection {
             <strong>Warten auf die Bestätigung in der App …</strong>
           </div>
           <p>Bitte warte einen Moment. Die ÖKFB App prüft deine Zahlung und aktualisiert
-          dein Guthaben, sobald die Zahlung und die Stripe-Gebühren bestätigt sind.</p>
+          dein Guthaben, sobald die Zahlung bestätigt ist.</p>
           <p class="note">Bitte nicht erneut bezahlen. Die Rückkehr von Stripe allein ist noch keine Zahlungsbestätigung.</p>
           \(pulseLink)
           <details class="note">
@@ -160,8 +161,12 @@ struct TeamPaymentController: RouteCollection {
     func create(req: Request) async throws -> TeamTopUpResponse {
         try await Self.requirePaymentsEnabled(on: req)
         let team = try await Self.team(req.parameters.require("teamID", as: UUID.self), on: req)
+        var input = try req.content.decode(TeamTopUpInput.self)
+        let minimum = input.creditPolicy == .stripeNet ? 1000 : 50
+        guard input.amountMinor >= minimum else { throw Abort(.badRequest, reason: "Deposit amount is below the minimum.") }
+        input.creditPolicy = .gross
         return try await TeamTopUpManager(application: req.application).create(team: team,
-            user: req.auth.require(User.self), input: req.content.decode(TeamTopUpInput.self))
+            user: req.auth.require(User.self), input: input)
     }
     func status(req: Request) async throws -> TeamTopUpResponse {
         let topUp = try await TeamTopUpStore(database: req.db).get(req.parameters.require("topUpID"))
@@ -179,10 +184,8 @@ struct TeamPaymentController: RouteCollection {
         try await Self.requirePaymentsEnabled(on: req, pulse: pulse)
         let team = try await Self.team(req.parameters.require("teamID", as: UUID.self), on: req)
         var input = try req.content.decode(TeamTopUpInput.self)
-        if pulse {
-            guard input.amountMinor >= 1000 else { throw Abort(.badRequest, reason: "Minimum deposit is €10.") }
-            input.creditPolicy = .gross
-        }
+        guard input.amountMinor >= 1000 else { throw Abort(.badRequest, reason: "Minimum deposit is €10.") }
+        input.creditPolicy = .gross
         return try await TeamTopUpManager(application: req.application).create(team: team,
             user: req.auth.require(User.self), input: input, flow: .checkout, pulse: pulse)
     }
@@ -273,6 +276,15 @@ struct TeamPaymentController: RouteCollection {
 
     func setupCard(req: Request) async throws -> CardSetupResponse {
         try await Self.requirePaymentsEnabled(on: req, pulse: true)
+        return try await createCardSetup(req)
+    }
+
+    func setupAppCard(req: Request) async throws -> CardSetupResponse {
+        try await Self.requirePaymentsEnabled(on: req)
+        return try await createCardSetup(req)
+    }
+
+    private func createCardSetup(_ req: Request) async throws -> CardSetupResponse {
         let (scope, stripe, store) = try await cardContext(req)
         let input = try req.content.decode(CardSetupInput.self)
         guard input.livemode == scope.livemode else { throw Abort(.conflict, reason: "Stripe payment mode has changed.") }
