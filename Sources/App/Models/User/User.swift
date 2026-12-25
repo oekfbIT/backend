@@ -18,6 +18,7 @@ final class User: Model, Content, Codable {
     @Field(key: FieldKeys.firstName) var firstName: String
     @Field(key: FieldKeys.lastName) var lastName: String
     @OptionalField(key: FieldKeys.verified) var verified: Bool?
+    @OptionalField(key: "poolApplicant") var poolApplicant: Bool?
     @OptionalField(key: FieldKeys.tel) var tel: String?
     @Field(key: FieldKeys.email) var email: String
     @Field(key: FieldKeys.passwordHash) var passwordHash: String

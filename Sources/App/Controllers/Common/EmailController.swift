@@ -360,7 +360,14 @@ extension EmailController {
         typealias Value = (String, String) throws -> Void
     }
 
+    struct PoolMailTransport: StorageKey {
+        typealias Value = (String, String, String) throws -> Void
+    }
+
     func sendPoolNotice(_ req: Request, to recipient: String, subject: String, body: String) async throws {
+        if let deliver = req.application.storage[PoolMailTransport.self] {
+            return try deliver(recipient, subject, body)
+        }
         try applySMTPConfig(req)
         let escaped = EmailTemplateService.escape(body).replacingOccurrences(of: "\n", with: "<br>")
         let mail = try Email(from: senderEmail(), to: [EmailAddress(address: recipient)],

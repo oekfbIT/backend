@@ -82,11 +82,6 @@ enum PlayerPool {
         try DisciplineService(db: db).collection(registrations)
     }
 
-    static func checkInsert(_ reply: InsertReply) throws {
-        guard reply.ok == 1, reply.insertCount == 1, reply.writeConcernError == nil,
-              (reply.writeErrors ?? []).isEmpty else { throw reply }
-    }
-
     @Sendable static func previewPortrait(_ req: Request) async throws -> Response {
         let row = try await owner(req)
         guard row.paidAt != nil, row.status == "draft" else { throw Abort(.forbidden) }
@@ -131,16 +126,25 @@ enum PlayerPool {
               input.password.count >= 10, input.password.utf8.count <= 72 else {
             throw Abort(.badRequest, reason: "Geburtsdatum oder Passwort prüfen. Das Passwort benötigt mindestens 10 Zeichen.")
         }
-        try await PlayerAccounts.available(email, req: req)
-        let hash = try await req.password.async.hash(input.password)
-        let id = UUID()
-        try await req.db.transaction { db in
-            try await User(id: id, userID: String.randomString(length: 10), type: .player, firstName: first,
-                lastName: last, verified: false, email: email, tel: phone, passwordHash: hash).create(on: db)
-            try checkInsert(try await store(db).insertEncoded(Registration(_id: id.uuidString, first: first, last: last,
-                nationality: nationality, birthday: input.birthday, email: email, phone: phone, created: Date(),
-                status: "draft")).get())
+        let user: User
+        if let existing = try await User.query(on: req.db).filter(\.$email == email).first() {
+            guard existing.type == .player, existing.poolApplicant == true,
+                  try await req.password.async.verify(input.password, created: existing.passwordHash) else {
+                throw Abort(.conflict, reason: "Diese E-Mail-Adresse ist bereits vergeben.")
+            }
+            user = existing
+        } else {
+            let hash = try await req.password.async.hash(input.password)
+            user = User(id: UUID(), userID: String.randomString(length: 10), type: .player, firstName: first,
+                lastName: last, verified: false, email: email, tel: phone, passwordHash: hash)
+            user.poolApplicant = true
+            try await user.create(on: req.db)
         }
+        let id = try user.requireID().uuidString
+        let draft = Registration(_id: id, first: user.firstName, last: user.lastName, nationality: nationality,
+            birthday: input.birthday, email: email, phone: user.tel ?? phone, created: Date(), status: "draft")
+        try MongoCommentaryStore.check(try await store(req.db).upsert(
+            ["$setOnInsert": try BSONEncoder().encode(draft)], where: ["_id": id]).get())
         return .created
     }
 
@@ -164,7 +168,14 @@ enum PlayerPool {
     struct Code: Content { let code: String }
     @Sendable static func verify(_ req: Request) async throws -> HTTPStatus {
         let row = try await owner(req)
-        guard row.verifiedAt == nil else { return .noContent }
+        let user = try req.auth.require(User.self)
+        if row.verifiedAt != nil {
+            if user.verified != true {
+                user.verified = true
+                try await user.update(on: req.db)
+            }
+            return .noContent
+        }
         let pin = try req.content.decode(Code.self).code
         let filter: Document = ["_id": row._id, "verifiedAt": Null(),
             "verificationSentAt": ["$gt": Date().addingTimeInterval(-900)] as Document,
@@ -177,16 +188,13 @@ enum PlayerPool {
               PlayerAccounts.digest(row._id + pin) == expected else {
             throw Abort(.badRequest, reason: "Der Code ist ungültig oder abgelaufen. Fordere bei Bedarf einen neuen Code an.")
         }
-        let user = try req.auth.require(User.self)
-        try await req.db.transaction { db in
-            guard try await DisciplineService(db: db).set(registrations,
-                where: ["_id": row._id, "verifiedAt": Null(), "verificationDigest": expected],
-                changes: ["$set": ["verifiedAt": Date()] as Document, "$unset": ["verificationDigest": 1] as Document]) else {
-                throw Abort(.conflict)
-            }
-            user.verified = true
-            try await user.update(on: db)
+        guard try await DisciplineService(db: req.db).set(registrations,
+            where: ["_id": row._id, "verifiedAt": Null(), "verificationDigest": expected],
+            changes: ["$set": ["verifiedAt": Date()] as Document, "$unset": ["verificationDigest": 1] as Document]) else {
+            throw Abort(.conflict)
         }
+        user.verified = true
+        try await user.update(on: req.db)
         return .noContent
     }
 }

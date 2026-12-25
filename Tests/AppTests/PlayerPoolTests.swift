@@ -1,4 +1,7 @@
 @testable import App
+import Fluent
+import FluentMongoDriver
+import MongoKitten
 import XCTVapor
 
 final class PlayerPoolTests: XCTestCase {
@@ -41,6 +44,116 @@ final class PlayerPoolTests: XCTestCase {
             session("cs_test_registration", reference: row._id, amount: 1000, attempt: UUID().uuidString),
         ] {
             XCTAssertThrowsError(try PlayerPool.validate(invalid, row: row, checkout: checkout, config: config))
+        }
+    }
+
+    func testRegistrationReviewOnStandaloneMongo() async throws {
+        guard let port = Environment.get("PLAYER_POOL_TEST_PORT").flatMap(Int.init) else { throw XCTSkip("Requires local MongoDB") }
+        let app = Application(.testing)
+        let dbName = "player_pool_test_" + UUID().uuidString
+        try app.databases.use(.mongo(connectionString: "mongodb://127.0.0.1:\(port)/\(dbName)"), as: .mongo)
+        let db = try XCTUnwrap(app.db as? MongoDatabaseRepresentable).raw
+        defer { try? db.drop().wait(); app.shutdown() }
+        app.passwords.use(.bcrypt)
+        app.middleware.use(ErrorMiddleware.default(environment: .testing))
+        PlayerPool.register(app, app.grouped(Token.authenticator(), User.guardMiddleware()))
+        let blocked = Player(id: UUID(), sid: "1", image: nil, team_oeid: nil, email: nil, name: "Ada Beispiel",
+            number: "9", birthday: "1998", teamID: nil, nationality: "Österreich", position: "Feldspieler",
+            eligibility: .Gesperrt, registerDate: "", identification: nil, status: true)
+        try await blocked.create(on: app.db)
+        try await FeeService(database: app.db).seed()
+        let admin = User(id: UUID(), userID: "review", type: .admin, firstName: "Admin", lastName: "Test",
+            email: "office@example.org", passwordHash: "")
+        admin.permissions = [.playersRead, .playersUpdate]
+        try await admin.create(on: app.db)
+        let adminToken = try admin.createToken(source: .login)
+        try await adminToken.create(on: app.db)
+        let adminHeaders: HTTPHeaders = ["Authorization": "Bearer " + adminToken.value]
+        var sent: [String] = []
+        app.storage[EmailController.PoolMailTransport.self] = { _, _, body in sent.append(body) }
+        app.storage[PlayerAccounts.UploadTransport.self] = { _, _ in "https://example.org/portrait.jpg" }
+        let input = PlayerPool.Input(first: "Ada", last: "Beispiel", nationality: "Österreich", birthday: "1998-07-14",
+            email: "candidate@example.org", phone: "0123456789", password: "example-12345")
+        for _ in 0..<2 {
+            try app.test(.POST, "player-account/pool", beforeRequest: { try $0.content.encode(input) }) { res in
+                XCTAssertEqual(res.status, .created, res.body.string)
+            }
+        }
+        let found = try await User.query(on: app.db).filter(\.$email == input.email).first()
+        let user = try XCTUnwrap(found)
+        let id = try user.requireID()
+        let session = try user.createToken(source: .login)
+        try await session.create(on: app.db)
+        let headers: HTTPHeaders = ["Authorization": "Bearer " + session.value]
+        try app.test(.POST, "player-account/pool/submit", headers: headers) { XCTAssertEqual($0.status, .forbidden) }
+        try app.test(.POST, "player-account/pool/send-code", headers: headers) { XCTAssertEqual($0.status, .noContent, $0.body.string) }
+        let pin = try XCTUnwrap(sent.last?.split(separator: " ").dropFirst(3).first?.prefix(8))
+        try app.test(.POST, "player-account/pool/verify", headers: headers, beforeRequest: {
+            try $0.content.encode(PlayerPool.Code(code: String(pin)))
+        }) { XCTAssertEqual($0.status, .noContent, $0.body.string) }
+        let verified = try await User.find(id, on: app.db)
+        XCTAssertEqual(verified?.verified, true)
+        _ = try await DisciplineService(db: app.db).set(PlayerPool.registrations, where: ["_id": id.uuidString],
+            changes: ["$set": ["paidAt": Date()] as Document])
+        let files = PlayerPool.Files(portrait: File(data: ByteBuffer(bytes: [255, 216, 255]), filename: "portrait.jpg"),
+            identification: File(data: ByteBuffer(string: "%PDF-"), filename: "id.pdf"))
+        try app.test(.POST, "player-account/pool/submit", headers: headers, beforeRequest: {
+            try $0.content.encode(files, as: .formData)
+        }) { XCTAssertEqual($0.status, .noContent, $0.body.string) }
+        try app.test(.GET, "admin/player-pool", headers: headers) { XCTAssertEqual($0.status, .forbidden) }
+        try app.test(.GET, "admin/player-pool", headers: adminHeaders) {
+            let row = try XCTUnwrap($0.content.decode([PlayerPool.Review].self).first)
+            XCTAssertEqual(row.candidates.first?.id, blocked.id)
+            XCTAssertEqual(row.candidates.first?.eligibility, .Gesperrt)
+        }
+        let document = "admin/player-pool/\(id)/document/identification"
+        try app.test(.GET, document, headers: adminHeaders) {
+            XCTAssertEqual(try $0.content.decode(PlayerPool.ReviewDocument.self).mimeType, "application/pdf")
+        }
+        let decision = "admin/player-pool/\(id)/decision"
+        try app.test(.POST, decision, headers: adminHeaders, beforeRequest: {
+            try $0.content.encode(PlayerPool.Decision(approved: true, reason: nil, reviewedCandidates: false))
+        }) { XCTAssertEqual($0.status, .conflict) }
+        let reason = "Bitte kontaktiere uns wegen des bestehenden Spielerprofils."
+        try app.test(.POST, decision, headers: adminHeaders, beforeRequest: {
+            try $0.content.encode(PlayerPool.Decision(approved: false, reason: reason, reviewedCandidates: true))
+        }) {
+            XCTAssertEqual($0.status, .ok, $0.body.string)
+            XCTAssertEqual(try $0.content.decode(PlayerPool.Review.self).decisionReason, reason)
+        }
+        XCTAssertEqual(sent.last, reason)
+        try app.test(.GET, document, headers: adminHeaders) { XCTAssertEqual($0.status, .notFound) }
+
+        let approvedInput = PlayerPool.Input(first: "Leon", last: "Neu", nationality: "Österreich", birthday: "1999-03-19",
+            email: "accepted@example.org", phone: "0123456789", password: "example-12345")
+        try app.test(.POST, "player-account/pool", beforeRequest: { try $0.content.encode(approvedInput) }) {
+            XCTAssertEqual($0.status, .created, $0.body.string)
+        }
+        let approvedUserRecord = try await User.query(on: app.db).filter(\.$email == approvedInput.email).first()
+        let approvedUser = try XCTUnwrap(approvedUserRecord)
+        let approvedID = try approvedUser.requireID()
+        let approvedToken = try approvedUser.createToken(source: .login)
+        try await approvedToken.create(on: app.db)
+        let approvedHeaders: HTTPHeaders = ["Authorization": "Bearer " + approvedToken.value]
+        _ = try await DisciplineService(db: app.db).set(PlayerPool.registrations, where: ["_id": approvedID.uuidString],
+            changes: ["$set": ["paidAt": Date(), "verifiedAt": Date()] as Document])
+        try app.test(.POST, "player-account/pool/submit", headers: approvedHeaders, beforeRequest: {
+            try $0.content.encode(files, as: .formData)
+        }) { XCTAssertEqual($0.status, .noContent, $0.body.string) }
+        let approvalPath = "admin/player-pool/\(approvedID)/decision"
+        try app.test(.POST, approvalPath, headers: adminHeaders, beforeRequest: {
+            try $0.content.encode(PlayerPool.Decision(approved: true, reason: nil, reviewedCandidates: false))
+        }) {
+            XCTAssertEqual($0.status, .ok, $0.body.string)
+            XCTAssertEqual(try $0.content.decode(PlayerPool.Review.self).status, "approved")
+        }
+        let approvedPlayer = try await Player.find(approvedID, on: app.db)
+        XCTAssertEqual(approvedPlayer?.eligibility, .Spielberechtigt)
+        XCTAssertEqual(approvedPlayer?.poolRegistration, true)
+        XCTAssertNil(approvedPlayer?.$team.id)
+        XCTAssertNil(approvedPlayer?.identification)
+        try app.test(.GET, "player-account/pool", headers: approvedHeaders) {
+            XCTAssertEqual(try $0.content.decode(PlayerPool.Status.self).poolOnly, true)
         }
     }
 }

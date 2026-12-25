@@ -34,7 +34,7 @@ extension PlayerPool {
 
         init(_ row: Registration) {
             id = row._id; first = row.first; last = row.last; birthday = row.birthday; nationality = row.nationality
-            email = row.email; phone = row.phone; status = row.status; submittedAt = row.submittedAt; paidAt = row.paidAt
+            email = row.email; phone = row.phone; status = row.status == "approving" ? "pending" : row.status; submittedAt = row.submittedAt; paidAt = row.paidAt
             amountMinor = row.checkout?.amountMinor; candidates = row.candidates ?? []
             decisionReason = row.decisionReason; decisionEmailSentAt = row.decisionEmailSentAt
         }
@@ -127,14 +127,15 @@ extension PlayerPool {
             identification: Data(upload.identification.data.readableBytesView).base64EncodedString(),
             identificationType: upload.identification.contentType!.description)
         let candidates = try await findCandidates(row, db: req.db)
-        try await req.db.transaction { db in
-            let service = DisciplineService(db: db)
-            let candidateDocs = try candidates.map { try BSONEncoder().encode($0) }
-            guard try await service.set(registrations, where: ["_id": row._id, "status": "draft"],
-                changes: ["$set": ["status": "pending", "submittedAt": Date(), "candidates": candidateDocs] as Document]) else {
-                throw Abort(.conflict)
-            }
-            try checkInsert(try await service.collection(documents).insertEncoded(files).get())
+        let service = DisciplineService(db: req.db)
+        // Keep the first accepted upload on retries. The request becomes reviewable only after both files are stored.
+        try MongoCommentaryStore.check(try await service.collection(documents).upsert(
+            ["$setOnInsert": try BSONEncoder().encode(files)], where: ["_id": row._id]).get())
+        let candidateDocs = try candidates.map { try BSONEncoder().encode($0) }
+        if try await service.set(registrations, where: ["_id": row._id, "status": "draft"],
+            changes: ["$set": ["status": "pending", "submittedAt": Date(), "candidates": candidateDocs] as Document]) == false,
+           try await lookup(row._id, on: req.db).status != "pending" {
+            throw Abort(.conflict)
         }
         return .noContent
     }
@@ -143,7 +144,8 @@ extension PlayerPool {
         let state = req.query[String.self, at: "status"] ?? "pending"
         guard ["pending", "approved", "rejected"].contains(state) else { throw Abort(.badRequest) }
         let page = max(1, min(10_000, req.query[Int.self, at: "page"] ?? 1))
-        let rows = try await store(req.db).find(["status": state], as: Registration.self)
+        let filter: Document = state == "pending" ? ["status": ["$in": ["pending", "approving"]] as Document] : ["status": state]
+        let rows = try await store(req.db).find(filter, as: Registration.self)
             .sort(["submittedAt": -1, "_id": 1]).skip((page - 1) * 50).limit(50).allResults().get()
         return rows.map(Review.init)
     }
@@ -157,7 +159,7 @@ extension PlayerPool {
     @Sendable static func document(_ req: Request) async throws -> ReviewDocument {
         let id = try req.parameters.require("id")
         let row = try await lookup(id, on: req.db)
-        guard row.status == "pending" else { throw Abort(.notFound) }
+        guard ["pending", "approving"].contains(row.status) else { throw Abort(.notFound) }
         let files = try await storedFiles(id, on: req.db)
         switch try req.parameters.require("kind") {
         case "portrait": return ReviewDocument(mimeType: files.portraitType, base64: files.portrait)
@@ -175,29 +177,33 @@ extension PlayerPool {
 
         if decision.approved {
             if row.status == "approved" { return Review(row) }
-            guard row.status == "pending", row.paidAt != nil, row.verifiedAt != nil else { throw Abort(.conflict) }
-            let candidates = try await findCandidates(row, db: req.db)
-            if candidates != (row.candidates ?? []) {
-                _ = try await service.set(registrations, where: ["_id": key, "status": "pending"],
-                    changes: ["$set": ["candidates": try candidates.map { try BSONEncoder().encode($0) }] as Document])
-                throw Abort(.conflict, reason: "Neue mögliche Duplikate gefunden. Bitte die Liste neu laden und prüfen.")
+            guard ["pending", "approving"].contains(row.status), row.paidAt != nil, row.verifiedAt != nil else {
+                throw Abort(.conflict)
             }
-            guard (row.candidates ?? []).isEmpty || decision.reviewedCandidates == true else {
-                throw Abort(.conflict, reason: "Bitte bestätige, dass du die möglichen Duplikate geprüft hast.")
-            }
-
-            let files = try await storedFiles(key, on: req.db)
-            guard let data = Data(base64Encoded: files.portrait) else { throw Abort(.conflict) }
-            let filename = files.portraitType == "image/png" ? "portrait.png" : "portrait.jpg"
-            let image = try await PlayerAccounts.upload(File(data: ByteBuffer(data: data), filename: filename),
-                path: "players/\(id)/pool-portrait", req: req)
-            let reviewer = try req.auth.require(User.self).requireID()
-            try await req.db.transaction { db in
-                let store = DisciplineService(db: db)
-                guard try await store.set(registrations, where: ["_id": key, "status": "pending"],
-                    changes: ["$set": ["status": "approved", "decidedAt": Date(), "decidedBy": reviewer.uuidString] as Document]) else {
+            if row.status == "pending" {
+                let candidates = try await findCandidates(row, db: req.db)
+                if candidates != (row.candidates ?? []) {
+                    _ = try await service.set(registrations, where: ["_id": key, "status": "pending"],
+                        changes: ["$set": ["candidates": try candidates.map { try BSONEncoder().encode($0) }] as Document])
+                    throw Abort(.conflict, reason: "Mögliche Duplikate wurden aktualisiert. Bitte die Liste neu laden und prüfen.")
+                }
+                guard candidates.isEmpty || decision.reviewedCandidates == true else {
+                    throw Abort(.conflict, reason: "Bitte bestätige, dass du die möglichen Duplikate geprüft hast.")
+                }
+                let reviewer = try req.auth.require(User.self).requireID()
+                guard try await service.set(registrations, where: ["_id": key, "status": "pending"],
+                    changes: ["$set": ["status": "approving", "decidedAt": Date(), "decidedBy": reviewer.uuidString] as Document]) else {
                     throw Abort(.conflict)
                 }
+            }
+
+            // The approval claim prevents a competing rejection. Fixed IDs make each remaining write resumable.
+            if try await Player.find(id, on: req.db) == nil {
+                let files = try await storedFiles(key, on: req.db)
+                guard let data = Data(base64Encoded: files.portrait) else { throw Abort(.conflict) }
+                let filename = files.portraitType == "image/png" ? "portrait.png" : "portrait.jpg"
+                let image = try await PlayerAccounts.upload(File(data: ByteBuffer(data: data), filename: filename),
+                    path: "players/\(id)/pool-portrait", req: req)
                 let formatter = ISO8601DateFormatter()
                 formatter.formatOptions = [.withFullDate]
                 let player = Player(id: id, sid: String(Int.random(in: 100_000..<1_000_000)), image: image,
@@ -205,9 +211,18 @@ extension PlayerPool {
                     birthday: String(row.birthday.prefix(4)), teamID: nil, nationality: row.nationality, position: "Feldspieler",
                     eligibility: .Spielberechtigt, registerDate: formatter.string(from: Date()), identification: nil, status: true)
                 player.poolRegistration = true
-                try await player.create(on: db)
-                try checkInsert(try await store.collection(PlayerAccounts.links)
-                    .insert(["_id": key, "userId": key]).get())
+                do { try await player.create(on: req.db) }
+                catch {
+                    guard try await Player.find(id, on: req.db)?.poolRegistration == true else { throw error }
+                }
+            }
+            let links = try service.collection(PlayerAccounts.links)
+            try MongoCommentaryStore.check(try await links.upsert(
+                ["$setOnInsert": ["userId": key] as Document], where: ["_id": key]).get())
+            guard try await links.findOne(["_id": key, "userId": key]).get() != nil else { throw Abort(.conflict) }
+            guard try await service.set(registrations, where: ["_id": key, "status": "approving"],
+                changes: ["$set": ["status": "approved"] as Document]) else {
+                return try await Review(lookup(key, on: req.db))
             }
             do {
                 try await EmailController().sendPoolNotice(req, to: row.email, subject: "Spielerpool-Freigabe",
