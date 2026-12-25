@@ -129,6 +129,33 @@ enum PlayerRecovery {
         return Progress(status: row.status, submittedAt: row.created_date, decidedAt: row.decided_at)
     }
 
+    private struct SetupRequest: Content { let email: String }
+
+    @Sendable static func requestSetup(_ req: Request) async -> HTTPStatus {
+        if let input = try? req.content.decode(SetupRequest.self),
+           let email = try? PlayerAccounts.address(input.email) {
+            Task { await sendSetupCode(to: email, on: req) }
+        }
+        // Keep account and recovery status private to the mailbox owner.
+        return .accepted
+    }
+
+    static func sendSetupCode(to email: String, on req: Request) async {
+        do {
+            let rows = try collection(req)
+            let approvals = try await rows.find(["email": email, "status": "approved"])
+                .project(["player_id": 1]).limit(2).allResults().get()
+            guard approvals.count == 1, let rawID = approvals.first?["player_id"] as? String,
+                  let id = UUID(uuidString: rawID), let player = try await Player.find(id, on: req.db),
+                  !player.isFrozen else { return }
+            try await PlayerAccounts.sendRecoverySetup(req, player: player, email: email)
+        } catch let error as AbortError where error.status == .conflict || error.status == .tooManyRequests {
+            // An activated account, an existing invitation, or a recent setup request.
+        } catch {
+            req.logger.warning("Player recovery setup could not send a code.")
+        }
+    }
+
     private static func context(id: String, type: String) -> Data {
         Data("player-recovery:v1:\(id):\(type)".utf8)
     }
@@ -367,7 +394,15 @@ struct PlayerRecoveryMailJob: AsyncScheduledJob {
             case .received:
                 return "Deine Anfrage zur Wiederherstellung deines ÖKFB-Spielerkontos ist eingegangen. Das ÖKFB-Team prüft deine Anfrage. Die Prüfung kann einige Werktage dauern."
             case .approved:
-                return "Der ÖKFB hat deine Anfrage zur Wiederherstellung deines Spielerkontos genehmigt. Sobald der Zugang zu deinem bestehenden Spielerprofil eingerichtet ist, meldet sich der ÖKFB unter dieser E-Mail-Adresse mit den nächsten Schritten."
+                return """
+                Der ÖKFB hat deine Anfrage zur Wiederherstellung deines Spielerkontos genehmigt.
+
+                1. Öffne in der ÖKFB-App den Tab Spieler und tippe auf „Passwort festlegen“. Auf Pulse findest du dieselbe Einrichtung hier:
+                https://pitch-pulse-pro-little.base44.app/spielerkonto?recovery=1
+
+                2. Gib die E-Mail-Adresse ein, an die diese Nachricht gesendet wurde, und fordere einen Code an.
+                3. Gib den Code aus der neuen E-Mail ein und lege dein Passwort fest. Danach kannst du dich mit deinem Spielerkonto anmelden.
+                """
             }
         }
     }

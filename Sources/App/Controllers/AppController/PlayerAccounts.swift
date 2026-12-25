@@ -16,6 +16,7 @@ enum PlayerAccounts {
         let open = app.grouped("player-account").grouped(ProtectedResponseMiddleware())
         open.post("preview", use: preview)
         open.on(.POST, "recovery", body: .collect(maxSize: "6mb"), use: PlayerRecovery.submit)
+        open.on(.POST, "recovery", "setup", body: .collect(maxSize: "2kb"), use: PlayerRecovery.requestSetup)
         open.on(.POST, "recovery", "status", body: .collect(maxSize: "1kb"), use: PlayerRecovery.progress)
         open.on(.POST, "request-activation", body: .collect(maxSize: "4kb"), use: requestActivation)
         open.on(.POST, "redeem-invitation", body: .collect(maxSize: "2kb"), use: redeemInvitationCode)
@@ -189,8 +190,13 @@ enum PlayerAccounts {
         }
     }
 
+    static func sendRecoverySetup(_ req: Request, player: Player, email: String) async throws {
+        try await issueLink(req, player: player, email: email, change: false,
+                            teamID: nil, selfService: false, recovery: true)
+    }
+
     private static func issueLink(_ req: Request, player: Player, email: String, change: Bool,
-                                  teamID: UUID?, selfService: Bool) async throws {
+                                  teamID: UUID?, selfService: Bool, recovery: Bool = false) async throws {
         let store = DisciplineService(db: req.db)
         let id = try player.requireID()
         try await available(email, req: req)
@@ -207,6 +213,7 @@ enum PlayerAccounts {
         var fields: Document = ["digest": digest(token), "address": email, "change": change,
                                 "expires": Date().addingTimeInterval(48 * 3600), "sent": Date(),
                                 "selfService": selfService]
+        if recovery { fields["registration"] = false }
         if let code {
             fields["codeDigest"] = invitationCodeDigest(code, email: email)
             fields["codeAttempts"] = 0
@@ -214,10 +221,10 @@ enum PlayerAccounts {
         if let teamID { fields["teamId"] = teamID.uuidString }
         else { fields["teamId"] = Null() }
         var filter: Document = ["_id": id.uuidString, "$or": [
-            ["sent": ["$lt": Date().addingTimeInterval(selfService ? -600 : -60)] as Document] as Document,
+            ["sent": ["$lt": Date().addingTimeInterval((selfService || recovery) ? -600 : -60)] as Document] as Document,
             ["sent": Null()] as Document
         ] as [Document]]
-        if selfService {
+        if selfService || recovery {
             // Leave an outstanding invitation to a different address under staff control.
             filter["$nor"] = [[
                 "digest": ["$ne": Null()] as Document,
@@ -231,7 +238,7 @@ enum PlayerAccounts {
             throw Abort(.tooManyRequests, reason: "Bitte eine Minute warten.")
         }
         do {
-            try await EmailController().sendPlayerLink(req, to: email, token: token, change: change, code: code)
+            try await EmailController().sendPlayerLink(req, to: email, token: token, change: change, code: code, recovery: recovery)
         } catch {
             _ = try? await store.set(links, where: ["digest": digest(token)], changes: ["$unset": ["digest": 1, "sent": 1, "codeDigest": 1] as Document])
             throw error

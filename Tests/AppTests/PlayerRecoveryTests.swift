@@ -105,6 +105,16 @@ final class PlayerRecoveryTests: XCTestCase {
             XCTAssertEqual($0.headers.first(name: .cacheControl), "no-store, private")
             XCTAssertEqual(try $0.content.decode(PlayerRecovery.Proof.self).bytes, input.proof)
         }
+        let setupRequest = Request(application: app, method: .POST, url: URI(path: "/player-account/recovery/setup"),
+                                   on: app.eventLoopGroup.next())
+        var setupCode: String?
+        app.storage[EmailController.PlayerInvitationCodeTransport.self] = { email, _, code in
+            XCTAssertEqual(email, input.email)
+            setupCode = code
+        }
+        await PlayerRecovery.sendSetupCode(to: input.email, on: setupRequest)
+        XCTAssertNil(setupCode)
+
         let job = PlayerRecoveryMailJob()
         var delivered: [PlayerRecoveryMailJob.Notice] = []
         app.storage[EmailController.RecoveryMailTransport.self] = { recipient, notice in
@@ -143,5 +153,34 @@ final class PlayerRecoveryTests: XCTestCase {
         try await job.deliverPending(on: app)
         try await job.deliverPending(on: app)
         XCTAssertEqual(delivered, [.received, .approved])
+
+        await PlayerRecovery.sendSetupCode(to: input.email, on: setupRequest)
+        let code = try XCTUnwrap(setupCode)
+        var activationToken: String?
+        try await app.test(.POST, "player-account/redeem-invitation", beforeRequest: {
+            try $0.content.encode(["email": input.email, "code": code])
+        }) {
+            XCTAssertEqual($0.status, .ok)
+            activationToken = try $0.content.decode([String: String].self)["token"]
+        }
+        for type in [LegalDocumentType.privacy, .regeln, .ligaordnung] {
+            let section = LegalSection(id: UUID(), documentType: type, heading: "Titel", content: "Text", position: 1)
+            try await section.create(on: app.db)
+        }
+        let terms = try await PlayerAccounts.SignupTerms.current(on: app.db)
+        let activation = PlayerAccounts.Activation(token: try XCTUnwrap(activationToken),
+            first: "Selected", last: "Profile", phone: input.phone, password: "example password",
+            accepted: true, revision: terms.revision)
+        try await app.test(.POST, "player-account/activate", beforeRequest: { try $0.content.encode(activation) }) {
+            XCTAssertEqual($0.status, .noContent)
+        }
+        let linked = try await database[PlayerAccounts.links].findOne(["_id": selectedID.uuidString]).get()
+        let rawUserID = try XCTUnwrap(linked?["userId"] as? String)
+        let user = try await User.find(UUID(uuidString: rawUserID), on: app.db)
+        XCTAssertEqual(user?.email, input.email)
+        XCTAssertEqual(user?.verified, true)
+        setupCode = nil
+        await PlayerRecovery.sendSetupCode(to: input.email, on: setupRequest)
+        XCTAssertNil(setupCode)
     }
 }

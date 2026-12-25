@@ -403,7 +403,7 @@ extension EmailController {
         typealias Value = (String, String, String?) throws -> Void
     }
 
-    func sendPlayerLink(_ req: Request, to recipient: String, token: String, change: Bool, code: String?) async throws {
+    func sendPlayerLink(_ req: Request, to recipient: String, token: String, change: Bool, code: String?, recovery: Bool = false) async throws {
         if let deliver = req.application.storage[PlayerInvitationCodeTransport.self] {
             return try deliver(recipient, token, code)
         }
@@ -412,11 +412,18 @@ extension EmailController {
         }
         try applySMTPConfig(req)
         let pulse = Environment.get("PLAYER_PULSE_URL") ?? "https://pitch-pulse-pro-little.base44.app"
-        let action = change ? "E-Mail-Adresse bestätigen" : "Spielerprofil erstellen"
+        let action = change ? "E-Mail-Adresse bestätigen" : recovery ? "Passwort für dein Spielerkonto festlegen" : "Spielerprofil erstellen"
         let codeFragment = code.map { "&code=\($0)" } ?? ""
-        let url = EmailTemplateService.escape("\(pulse)/spielerkonto#token=\(token)\(codeFragment)")
+        let setupQuery = recovery ? "?recovery=1" : ""
+        let url = EmailTemplateService.escape("\(pulse)/spielerkonto\(setupQuery)#token=\(token)\(codeFragment)")
         let codeInstructions = code.map {
-            """
+            if recovery {
+                return """
+                <p>Dein Code: <strong>\($0)</strong></p>
+                <p>Geh zurück in die ÖKFB-App zu <strong>Spieler → Passwort festlegen</strong>. Gib dort diese E-Mail-Adresse und den Code ein. Du kannst dein Passwort auch über den persönlichen Link unten auf Pulse festlegen.</p>
+                """
+            }
+            return """
             <p>Einladungscode: <strong>\($0)</strong></p>
             <p>So geht’s in der ÖKFB-App weiter:</p>
             <ol>
@@ -426,7 +433,7 @@ extension EmailController {
             </ol>
             """
         } ?? ""
-        let linkLabel = code == nil ? action : "Spielerprofil auf Pulse erstellen"
+        let linkLabel = code == nil || recovery ? action : "Spielerprofil auf Pulse erstellen"
         let body = """
         <h1>\(action)</h1>
         \(codeInstructions)
