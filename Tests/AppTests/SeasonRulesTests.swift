@@ -469,9 +469,58 @@ final class SeasonRulesTests: XCTestCase {
             XCTFail("Player departures must be unavailable before rollout")
         } catch let error as Abort { XCTAssertEqual(error.status, .serviceUnavailable) }
         setenv("PLAYER_SELF_SERVICE_TRANSFERS_ENABLED", "true", 1)
+        let originID = try origin.requireID()
+        req.parameters.set("teamId", to: originID.uuidString)
+        _ = try await TeamChat.status(req)
+        _ = try await TeamChat.roster(req)
+        _ = try await TeamInventory.access(req)
+        func assertPrivateTeamAccessRevoked(_ request: Request) async throws {
+            do {
+                _ = try await TeamChat.status(request)
+                XCTFail("Former members must lose Team Hub and chat authorization")
+            } catch let error as Abort { XCTAssertEqual(error.status, .forbidden) }
+            do {
+                _ = try await TeamChat.roster(request)
+                XCTFail("Former members must lose roster access")
+            } catch let error as Abort { XCTAssertEqual(error.status, .forbidden) }
+            do {
+                _ = try await TeamInventory.access(request)
+                XCTFail("Former members must lose inventory access")
+            } catch let error as Abort { XCTAssertEqual(error.status, .forbidden) }
+        }
         let status = try await PlayerAccounts.leaveTeam(req)
         XCTAssertEqual(status, .noContent)
         _ = try await PlayerAccounts.leaveTeam(req)
+        try await assertPrivateTeamAccessRevoked(req)
+
+        let removedPlayer = Player(sid: "REMOVED", image: nil, team_oeid: nil, email: nil, name: "Removed Player",
+            number: "2", birthday: "", teamID: originID, nationality: "", position: "", eligibility: .Spielberechtigt,
+            registerDate: "", identification: nil, status: true)
+        try await removedPlayer.create(on: app.db)
+        let removedPlayerID = try removedPlayer.requireID()
+        let removedUserID = UUID()
+        let removedUser = User(id: removedUserID, userID: "Removed", type: .player, firstName: "Test", lastName: "Removed",
+            email: "removed@example.com", passwordHash: "hash")
+        try await DisciplineService(db: app.db).insertOnce(PlayerAccounts.links, id: removedPlayerID,
+            fields: ["userId": removedUserID.uuidString])
+        let removedRequest = Request(application: app, on: app.eventLoopGroup.next())
+        removedRequest.parameters.set("teamId", to: originID.uuidString)
+        removedRequest.auth.login(removedUser)
+        _ = try await TeamChat.roster(removedRequest)
+
+        let managerID = UUID()
+        origin.$user.id = managerID
+        try await origin.update(on: app.db)
+        let manager = User(id: managerID, userID: "Manager", type: .team, firstName: "Test", lastName: "Manager",
+            email: "manager@example.com", passwordHash: "hash")
+        let managerRequest = Request(application: app, on: app.eventLoopGroup.next())
+        managerRequest.auth.login(manager)
+        managerRequest.parameters.set("teamID", to: originID.uuidString)
+        managerRequest.parameters.set("playerID", to: removedPlayerID.uuidString)
+        _ = try await ApplicationAccess.requireTeam(originID, req: managerRequest)
+        let removedStatus = try await PlayerAccounts.removeTeamPlayer(managerRequest)
+        XCTAssertEqual(removedStatus, .noContent)
+        try await assertPrivateTeamAccessRevoked(removedRequest)
         let departed = try await Player.find(id, on: app.db)
         XCTAssertNil(departed?.$team.id)
         let fixture = try await Match.find(upcoming.requireID(), on: app.db)

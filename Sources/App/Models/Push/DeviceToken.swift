@@ -36,6 +36,9 @@ final class DeviceToken: Model, Content {
     @OptionalField(key: "team_id")
     var teamId: UUID?
 
+    @OptionalField(key: "adminUserID")
+    var adminUserID: UUID?
+
     /// FCM registration token for this device.
     @Field(key: "fcm_token")
     var fcmToken: String

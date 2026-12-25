@@ -34,6 +34,21 @@ enum ApplicationAccess {
     }
 }
 
+extension ApplicationAccess {
+    static func conversationTeam(_ conversation: Conversation, req: Request) async throws -> Team? {
+        let user = try req.auth.require(User.self)
+        guard let teamID = conversation.$team.id else { throw Abort(.forbidden) }
+        if user.type == .admin { return nil }
+        if let opponent = conversation.opposingTeamID {
+            guard user.type == .team, let id = user.id,
+                  let team = try await Team.query(on: req.db).filter(\.$id ~~ [teamID, opponent])
+                    .filter(\.$user.$id == id).first() else { throw Abort(.forbidden) }
+            return team
+        }
+        return try await requireTeam(teamID, req: req)
+    }
+}
+
 struct TeamParameterAccessMiddleware: AsyncMiddleware {
     let parameter: String
 
@@ -62,10 +77,7 @@ struct ConversationParameterAccessMiddleware: AsyncMiddleware {
         guard let conversation = try await Conversation.find(id, on: req.db) else {
             throw Abort(.notFound, reason: "Conversation not found.")
         }
-        guard let teamID = conversation.$team.id else {
-            throw Abort(.forbidden, reason: "Conversation has no owning team.")
-        }
-        _ = try await ApplicationAccess.requireTeam(teamID, req: req)
+        _ = try await ApplicationAccess.conversationTeam(conversation, req: req)
         return try await next.respond(to: req)
     }
 }

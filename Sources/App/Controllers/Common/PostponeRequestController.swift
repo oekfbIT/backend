@@ -110,7 +110,11 @@ final class PostponeRequestController: RouteCollection {
         let teamID = try req.parameters.require("id", as: UUID.self)
         _ = try await ApplicationAccess.requireTeam(teamID, req: req)
 
-        return try await PostponeRequest.query(on: req.db)
+        return try await Self.requests(for: teamID, on: req.db)
+    }
+
+    static func requests(for teamID: UUID, on db: Database) async throws -> [PostponeRequest] {
+        try await PostponeRequest.query(on: db)
             .sort(\.$created, .descending)
             .all()
             .filter {

@@ -142,7 +142,19 @@ final class ConversationController: RouteCollection {
         return Conversation.find(conversationID, on: req.db)
             .unwrap(or: Abort(.notFound))
             .flatMap { conversation in
-                var updatedConversation = conversation
+                if conversation.fixtureIssueMatchID != nil {
+                    return req.eventLoop.makeFutureWithTask {
+                        message.senderTeam = false
+                        message.senderName = "ÖKFB-Verwaltung"
+                        message.senderTeamID = nil
+                        let appended = try await DisciplineService(db: req.db).set(Conversation.schema,
+                            where: ["_id": conversationID.uuidString, "open": true],
+                            changes: ["$push": ["messages": try BSONEncoder().encode(message)] as Document])
+                        guard appended else { throw Abort(.conflict, reason: "Das Gespräch ist geschlossen.") }
+                        return .ok
+                    }
+                }
+                let updatedConversation = conversation
                 updatedConversation.messages.append(message)
                 
                 return updatedConversation.save(on: req.db).transform(to: .ok)

@@ -155,6 +155,7 @@ extension AppController {
             assigned.get("resetHalftime", use: resetHalftime)
 
             assigned.post("toggle", use: toggleDress)
+            assigned.post("problem", use: FixtureIssue.report)
             assigned.post("goal", use: addGoal)
             assigned.put("goal", ":goalID", "assist", use: setGoalAssist)
             assigned.post("redCard", use: addRedCard)
@@ -246,6 +247,15 @@ extension AppController {
             .with(\.$awayTeam)
             .first()
         else { throw Abort(.notFound, reason: "Match not found") }
+
+        let user = try req.auth.require(User.self)
+        if user.type == .team {
+            try ApplicationAccess.authorize(team: match.homeTeam, req: req)
+            guard toggleRequest.team.lowercased() == "home", match.status == .pending,
+                  try await TransferSettings.query(on: req.db).first()?.isDressChangeOpen == true else {
+                throw Abort(.forbidden, reason: "Nur das Heimteam kann die Garnitur innerhalb des Änderungsfensters wechseln.")
+            }
+        }
 
         switch toggleRequest.team.lowercased() {
         case "home":

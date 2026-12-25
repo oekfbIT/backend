@@ -8,6 +8,7 @@
 import Foundation
 import Vapor
 import Fluent
+import MongoKitten
 
 // Reuses existing TeamInfo + ConversationWrapper from ConversationController:
 //  struct TeamInfo: Codable { ... }
@@ -78,7 +79,7 @@ extension AppController {
         }
 
         return Conversation.query(on: req.db)
-            .filter(\.$team.$id == teamID)
+            .group(.or) { $0.filter(\.$team.$id == teamID).filter(\.$opposingTeamID == teamID) }
             .with(\.$team)
             .all()
             .map { conversations in
@@ -92,7 +93,7 @@ extension AppController {
                                 icon: $0.logo
                             )
                         },
-                        messages: conversation.messages,
+                        messages: conversation.messagesForTeam(teamID),
                         subject: conversation.subject,
                         icon: conversation.icon,
                         open: conversation.open ?? true
@@ -183,6 +184,24 @@ extension AppController {
             }
         }
 
+        func append(_ message: Message, to conversation: Conversation) -> EventLoopFuture<Void> {
+            if conversation.fixtureIssueMatchID != nil {
+                return req.eventLoop.makeFutureWithTask {
+                    let team = try await ApplicationAccess.conversationTeam(conversation, req: req)
+                    var attributed = message
+                    attributed.senderTeam = team != nil
+                    attributed.senderTeamID = team?.id
+                    attributed.senderName = team?.teamName ?? "ÖKFB-Verwaltung"
+                    let stored = try await DisciplineService(db: req.db).set(Conversation.schema,
+                        where: ["_id": conversationID.uuidString, "open": true],
+                        changes: ["$push": ["messages": try BSONEncoder().encode(attributed)] as Document])
+                    guard stored else { throw Abort(.conflict, reason: "Das Gespräch ist geschlossen.") }
+                }
+            }
+            conversation.messages.append(message)
+            return conversation.save(on: req.db)
+        }
+
         // 1) If no file: save and push
         if !hasFile {
             return Conversation.query(on: req.db)
@@ -192,8 +211,7 @@ extension AppController {
                 .flatMap { conversation in
                     let teamId = conversation.$team.id
 
-                    conversation.messages.append(message)
-                    return conversation.save(on: req.db)
+                    return append(message, to: conversation)
                         .flatMap {
                             pushIfNeeded(teamId: teamId, bodyText: trimmedText)
                                 .transform(to: .ok)
@@ -229,8 +247,7 @@ extension AppController {
                     .flatMap { conversation in
                         let teamId = conversation.$team.id
 
-                        conversation.messages.append(message)
-                        return conversation.save(on: req.db)
+                        return append(message, to: conversation)
                             .flatMap {
                                 let pushBody = trimmedText.isEmpty
                                     ? "📎 Anhang erhalten"
@@ -257,10 +274,19 @@ extension AppController {
         }), let messageIndex = conversation.messages.firstIndex(where: { $0.id == messageID }) else {
             throw Abort(.notFound)
         }
-        guard let teamID = conversation.$team.id else {
-            throw Abort(.forbidden, reason: "Conversation has no owning team.")
+        let viewer = try await ApplicationAccess.conversationTeam(conversation, req: req)
+        if conversation.fixtureIssueMatchID != nil {
+            let changes: Document
+            if let teamID = viewer?.id {
+                changes = ["$addToSet": ["messages.$.readByTeamIDs": teamID.uuidString] as Document]
+            } else {
+                changes = ["$set": ["messages.$.read": true] as Document]
+            }
+            _ = try await DisciplineService(db: req.db).set(Conversation.schema,
+                where: ["_id": try conversation.requireID().uuidString, "messages.id": messageID.uuidString],
+                changes: changes)
+            return .ok
         }
-        _ = try await ApplicationAccess.requireTeam(teamID, req: req)
 
         conversation.messages[messageIndex].read = true
         try await conversation.save(on: req.db)
@@ -345,7 +371,7 @@ extension AppController {
 
             guard !teamIDs.isEmpty else { return [] }
             conversations = try await query
-                .filter(\.$team.$id ~~ teamIDs)
+                .group(.or) { $0.filter(\.$team.$id ~~ teamIDs).filter(\.$opposingTeamID ~~ teamIDs) }
                 .all()
         }
 
@@ -378,8 +404,9 @@ extension AppController {
             .filter(\.$id == id)
             .first()
             .unwrap(or: Abort(.notFound))
-            .map { conversation in
-                ConversationWrapper(
+            .flatMap { conversation in req.eventLoop.makeFutureWithTask {
+                let viewer = try await ApplicationAccess.conversationTeam(conversation, req: req)
+                return ConversationWrapper(
                     id: conversation.id,
                     team: conversation.team.map {
                         TeamInfo(
@@ -388,12 +415,12 @@ extension AppController {
                             icon: $0.logo
                         )
                     },
-                    messages: conversation.messages,
+                    messages: conversation.messagesForTeam(viewer?.id),
                     subject: conversation.subject,
                     icon: conversation.icon,
                     open: conversation.open ?? true
                 )
-            }
+            } }
     }
 
     /// GET /app/conversation/status/:conversationID
@@ -402,12 +429,23 @@ extension AppController {
             throw Abort(.badRequest)
         }
 
+        let user = try req.auth.require(User.self)
         return Conversation.query(on: req.db)
             .with(\.$team)
             .filter(\.$id == id)
             .first()
             .unwrap(or: Abort(.notFound))
             .flatMap { conversation in
+                if conversation.fixtureIssueMatchID != nil {
+                    guard user.type == .admin else { return req.eventLoop.makeFailedFuture(Abort(.forbidden)) }
+                    return req.eventLoop.makeFutureWithTask {
+                        _ = try await DisciplineService(db: req.db).set(Conversation.schema,
+                            where: ["_id": id.uuidString], changes: ["$set": ["open": false] as Document])
+                        let current = try await Conversation.find(id, on: req.db)
+                        return ConversationWrapper(id: id, team: nil, messages: current?.messages ?? [],
+                            subject: conversation.subject, icon: conversation.icon, open: false)
+                    }
+                }
                 if let currentOpen = conversation.open {
                     let toggled = !currentOpen
                     conversation.open = toggled

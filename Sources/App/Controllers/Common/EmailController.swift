@@ -51,6 +51,16 @@ final class EmailController {
         )
     }
 
+    func sendFixtureIssue(req: Request, to recipient: String, subject: String) async throws {
+        try applySMTPConfig(req)
+        let mail = try Email(from: senderEmail(), to: [EmailAddress(address: recipient)],
+            subject: "ÖKFB – Spielproblem gemeldet",
+            body: "\(subject)\n\nDas gemeinsame Gespräch findest du im Posteingang.", isBodyHtml: false)
+        if case .failure = try await req.smtp.send(mail).get() {
+            throw Abort(.badGateway, reason: "E-Mail konnte nicht gesendet werden.")
+        }
+    }
+
     func sendTeamTopUpConfirmation(application: Application, topUp: TeamTopUp) async throws {
         try applySMTPConfig(application)
         _ = try Self.teamTopUpBody(topUp) // Validate credited payment before preparing any message.
@@ -365,18 +375,16 @@ extension EmailController {
         try applySMTPConfig(req)
         let pulse = Environment.get("PLAYER_PULSE_URL") ?? "https://pitch-pulse-pro-little.base44.app"
         let action = change ? "E-Mail-Adresse bestätigen" : "Spielerprofil erstellen"
+        let url = EmailTemplateService.escape("\(pulse)/spielerkonto#token=\(token)")
         let body = """
-        \(action)
-
-        Öffne diesen persönlichen Link innerhalb von 48 Stunden.
-
-        \(pulse)/spielerkonto#token=\(token)
-
-        Dieser Link ist persönlich und nur einmal gültig. Falls du diese Nachricht nicht erwartet hast, ignoriere sie bitte.
+        <h1>\(action)</h1>
+        <p>Öffne diesen persönlichen Link innerhalb von 48 Stunden.</p>
+        <p><a href="\(url)">\(action)</a></p>
+        <p>Dieser Link ist persönlich und nur einmal gültig. Falls du diese Nachricht nicht erwartet hast, ignoriere sie bitte.</p>
         """
         // A bearer link must never be copied to the office mailbox.
         let mail = try Email(from: senderEmail(), to: [EmailAddress(address: recipient)],
-                             subject: "ÖKFB – \(action)", body: body)
+                             subject: "ÖKFB – \(action)", body: body, isBodyHtml: true)
         if case .failure = try await req.smtp.send(mail).get() {
             throw Abort(.badGateway, reason: "E-Mail konnte nicht gesendet werden.")
         }

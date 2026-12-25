@@ -162,6 +162,8 @@ extension AppController {
   /// Upserts by token (stored in DeviceToken.fcmToken).
   func registerDevice(req: Request) async throws -> HTTPStatus {
     let dto = try req.content.decode(RegisterDeviceRequest.self)
+    let user = try req.auth.require(User.self)
+    let adminID = user.hasPermission(.communicationsManage) ? user.id : nil
 
     let token = dto.pushToken.trimmingCharacters(in: .whitespacesAndNewlines)
     if token.isEmpty {
@@ -197,6 +199,7 @@ extension AppController {
       // into a different account or returns to guest mode.
       device.playerId = dto.playerId
       device.teamId = resolvedTeamId
+      device.adminUserID = adminID
       device.platform = dto.platform
       device.appVersion = dto.appVersion ?? device.appVersion
       device.locale = dto.locale ?? device.locale
@@ -213,6 +216,7 @@ extension AppController {
         locale: dto.locale,
         isActive: true
       )
+      new.adminUserID = adminID
       try await new.save(on: req.db)
     }
 
@@ -247,6 +251,7 @@ extension AppController {
     }
     if dto.clearPlayerId == true { device.playerId = nil }
 
+    device.adminUserID = nil
     try await device.save(on: req.db)
     return .ok
   }

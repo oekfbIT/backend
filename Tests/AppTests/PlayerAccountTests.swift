@@ -17,9 +17,24 @@ final class PlayerAccountTests: XCTestCase {
         var review = DisciplinaryReview(recordingId: nil, incidentType: nil, minute: nil, subjects: [subject])
         XCTAssertTrue(PlayerAccounts.decisions(review, for: id).isEmpty)
         subject.provisional = decision
+        let repliedAt = Date()
+        subject.replyBy = repliedAt.addingTimeInterval(3600)
+        subject.reply = .init(text: "Private team statement", receivedAt: repliedAt, authorId: UUID())
         review.subjects = [subject]
         XCTAssertTrue(PlayerAccounts.decisions(review, for: UUID()).isEmpty)
-        XCTAssertEqual(PlayerAccounts.decisions(review, for: id).first?.final, false)
+        let playerDecision = try XCTUnwrap(PlayerAccounts.decisions(review, for: id).first)
+        XCTAssertFalse(playerDecision.final)
+        XCTAssertEqual(playerDecision.replyBy, subject.replyBy)
+        XCTAssertEqual(playerDecision.replyReceivedAt, repliedAt)
+        let payload = String(decoding: try JSONEncoder().encode(playerDecision), as: UTF8.self)
+        XCTAssertFalse(payload.contains("Private team statement"))
+    }
+
+    func testInvitationTokenIgnoresCopiedEdgeCharacters() throws {
+        let token = UUID().uuidString + UUID().uuidString
+        XCTAssertEqual(try PlayerAccounts.invitationToken(token), token)
+        XCTAssertEqual(try PlayerAccounts.invitationToken("  " + token + "\\" + "\n"), token)
+        XCTAssertThrowsError(try PlayerAccounts.invitationToken(String(token.dropLast())))
     }
 
     func testInvitationAndAccount() async throws {

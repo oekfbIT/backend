@@ -15,6 +15,8 @@ final class Conversation: Model, Content {
 
     @ID(custom: FieldKeys.id) var id: UUID?
     @OptionalParent(key: FieldKeys.team) var team: Team?
+    @OptionalField(key: "opposingTeamID") var opposingTeamID: UUID?
+    @OptionalField(key: "fixtureIssueMatchID") var fixtureIssueMatchID: UUID?
     @Field(key: FieldKeys.messages) var messages: [Message]
     @Field(key: FieldKeys.subject) var subject: String
     @Field(key: FieldKeys.icon) var icon: String?
@@ -74,7 +76,21 @@ struct Message: Codable {
     var text: String
     var read: Bool?
     var attachments: [Attachment]?
+    var senderTeamID: UUID? = nil
+    var readByTeamIDs: [UUID]? = nil
     var created: Date?
+}
+
+extension Conversation {
+    func messagesForTeam(_ teamID: UUID?) -> [Message] {
+        guard fixtureIssueMatchID != nil, let teamID else { return messages }
+        return messages.map { message in
+            var displayed = message
+            displayed.senderTeam = message.senderTeamID == teamID
+            displayed.read = displayed.senderTeam || (message.readByTeamIDs?.contains(teamID) ?? false)
+            return displayed
+        }
+    }
 }
 
 struct Attachment: Codable {

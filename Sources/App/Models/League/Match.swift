@@ -104,6 +104,7 @@ final class Match: Model, Content, Codable {
     
     @Field(key: FieldKeys.score) var score: Score
     @Field(key: FieldKeys.status) var status: GameStatus
+    @OptionalField(key: "cancellationWinner") var cancellationWinner: String?
     
     // MID GAME TO DETERMINE THE TIMER
     @OptionalField(key: FieldKeys.firstHalfStartDate) var firstHalfStartDate: Date?

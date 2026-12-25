@@ -184,6 +184,9 @@ extension AppController {
         }
 
         let player = try await ApplicationAccess.requirePlayer(playerID, req: req)
+        if let email = payload.email {
+            try await PlayerAccounts.requireEditableEmail(email, for: player, on: req.db)
+        }
 
         if let image = payload.image {
             player.image = try await PlayerImageService.upload(image, playerID: playerID, req: req)

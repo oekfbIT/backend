@@ -72,6 +72,7 @@ func routes(_ app: Application) throws {
     Recruiting.register(protected)
     TeamChat.register(protected)
     TeamInventory.register(protected)
+    TeamMatchAllowances.register(protected)
     let adminOnly = protected.grouped(AdminOnlyMiddleware())
     protected.get("app", "session") { _ async -> HTTPStatus in
         .noContent

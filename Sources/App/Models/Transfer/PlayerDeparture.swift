@@ -100,6 +100,12 @@ extension PlayerAccounts {
                 transfer.status = .abgelaufen
                 try await transfer.update(on: db)
             }
+            let applications = try DisciplineService(db: db).collection(Recruiting.applications)
+            let cancelled = try await applications.updateMany(
+                where: ["player": id.uuidString, "status": "pending"],
+                to: ["$set": ["status": "withdrawn"] as Document]
+            ).get()
+            try MongoCommentaryStore.check(cancelled)
             // Remove upcoming lineup entries without modifying completed match history.
             let matches = try DisciplineService(db: db).collection(Match.schema)
             for (teamKey, side) in [("homeTeam", "homeBlanket"), ("awayTeam", "awayBlanket")] {
@@ -107,10 +113,16 @@ extension PlayerAccounts {
                     "details.date": ["$gt": Date()] as Document], to: ["$pull": ["\(side).players": ["id": id.uuidString] as Document] as Document]).get()
                 try MongoCommentaryStore.check(reply)
             }
+            if team.captain.flatMap(UUID.init(uuidString:)) == id {
+                team.captain = nil
+                try await team.update(on: db)
+            }
             try await DisciplineService(db: db).transferOpenFines(playerID: id, teamID: input.teamId)
             player.$team.id = nil
             player.team_oeid = nil
             player.isCaptain = false
+            player.bank = false
+            player.membershipRevision = UUID()
             player.lastDepartureID = try departure.requireID()
             try await player.update(on: db)
         }

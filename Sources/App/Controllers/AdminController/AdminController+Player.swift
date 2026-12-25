@@ -258,7 +258,10 @@ extension AdminController {
         if let teamId = patch.teamId { player.$team.id = teamId }
 
         if let image = patch.image { player.image = image }
-        if let email = patch.email { player.email = email }
+        if let email = patch.email {
+            try await PlayerAccounts.requireEditableEmail(email, for: player, on: req.db)
+            player.email = email
+        }
         if let balance = patch.balance { player.balance = balance }
 
         if let name = patch.name {
