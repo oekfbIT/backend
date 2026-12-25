@@ -16,11 +16,16 @@ extension AppController {
         let image: String?
         let homeLogo: String?
         let awayLogo: String?
+        let state: String?
+        let homeName: String?
+        let awayName: String?
+        let kickoff: Date?
         let isActive: Bool
     }
 
     private struct FollowList: Content {
         let items: [FollowItem]
+        let accountName: String?
     }
 
     private struct FollowDeviceRequest: Content {
@@ -65,7 +70,11 @@ extension AppController {
             guard let target = try await followTarget(row.targetType, id: row.targetId, on: req.db) else { continue }
             items.append(try followItem(row, target: target))
         }
-        return FollowList(items: items)
+        let accountName = req.auth.get(User.self).map { user in
+            let name = "\(user.firstName) \(user.lastName)".trimmingCharacters(in: .whitespacesAndNewlines)
+            return name.isEmpty ? user.userID : name
+        }
+        return FollowList(items: items, accountName: accountName)
     }
 
     private func upsertFollow(req: Request) async throws -> FollowItem {
@@ -134,12 +143,17 @@ extension AppController {
         var image: String?
         var homeLogo: String?
         var awayLogo: String?
+        var state: String?
+        var homeName: String?
+        var awayName: String?
+        var kickoff: Date?
     }
 
     private func followItem(_ row: FollowSubscription, target: FollowTarget?) throws -> FollowItem {
         try FollowItem(id: row.requireID(), targetType: row.targetType, targetId: row.targetId,
                        name: target?.name ?? "", image: target?.image, homeLogo: target?.homeLogo,
-                       awayLogo: target?.awayLogo, isActive: row.isActive)
+                       awayLogo: target?.awayLogo, state: target?.state, homeName: target?.homeName,
+                       awayName: target?.awayName, kickoff: target?.kickoff, isActive: row.isActive)
     }
 
     private func followTarget(_ type: FollowTargetType, id: UUID, on db: Database) async throws -> FollowTarget? {
@@ -152,13 +166,15 @@ extension AppController {
             return FollowTarget(name: player.name, image: player.image)
         case .league:
             guard let league = try await League.find(id, on: db) else { return nil }
-            return FollowTarget(name: league.name, image: league.logo)
+            return FollowTarget(name: league.name, image: league.logo, state: league.state?.rawValue)
         case .match:
             guard let match = try await Match.query(on: db)
                 .filter(\.$id == id).with(\.$homeTeam).with(\.$awayTeam).first(),
                 match.acceptsMatchFollows else { return nil }
             return FollowTarget(name: "\(match.homeTeam.teamName) – \(match.awayTeam.teamName)",
-                                homeLogo: match.homeTeam.logo, awayLogo: match.awayTeam.logo)
+                                homeLogo: match.homeTeam.logo, awayLogo: match.awayTeam.logo,
+                                homeName: match.homeTeam.teamName, awayName: match.awayTeam.teamName,
+                                kickoff: match.details.date)
         }
     }
 }

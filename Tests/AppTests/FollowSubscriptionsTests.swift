@@ -6,6 +6,7 @@ import XCTVapor
 final class FollowSubscriptionsTests: XCTestCase {
     private struct List: Content {
         let items: [AppController.FollowItem]
+        let accountName: String?
     }
 
     private struct Input: Content {
@@ -60,7 +61,7 @@ final class FollowSubscriptionsTests: XCTestCase {
         try await home.create(on: app.db)
         try await away.create(on: app.db)
         let teamIDs = try [home.requireID(), away.requireID()]
-        let match = Match(details: .init(gameday: 1), homeTeamId: teamIDs[0], awayTeamId: teamIDs[1],
+        let match = Match(details: .init(gameday: 1, date: Date().addingTimeInterval(3600)), homeTeamId: teamIDs[0], awayTeamId: teamIDs[1],
                           homeBlanket: nil, awayBlanket: nil, score: .init(home: 0, away: 0), status: .pending)
         try await match.create(on: app.db)
         let matchID = try match.requireID()
@@ -76,7 +77,10 @@ final class FollowSubscriptionsTests: XCTestCase {
         func list(_ headers: HTTPHeaders) async throws -> [AppController.FollowItem] {
             let response = try await app.sendRequest(.GET, "app/follow", headers: headers)
             XCTAssertEqual(response.status, .ok, response.body.string)
-            return try response.content.decode(List.self).items
+            let result = try response.content.decode(List.self)
+            if headers == guestHeaders { XCTAssertNil(result.accountName) }
+            if headers == adminHeaders { XCTAssertEqual(result.accountName, "Test Admin") }
+            return result.items
         }
 
         func bind(_ headers: HTTPHeaders) async throws {
@@ -108,6 +112,12 @@ final class FollowSubscriptionsTests: XCTestCase {
         }
         let guestFollows = try await list(guestHeaders)
         XCTAssertEqual(Set(guestFollows.map(\.id)), [guestMatch, guestLeague])
+
+        XCTAssertEqual(guestFollows.first { $0.id == guestLeague }?.state, "wien")
+        let fixture = try XCTUnwrap(guestFollows.first { $0.id == guestMatch })
+        XCTAssertEqual(fixture.homeName, "Home")
+        XCTAssertEqual(fixture.awayName, "Away")
+        XCTAssertNotNil(fixture.kickoff)
 
         try await bind(playerHeaders)
         let recipientsAfterSwitch = try await recipients()
