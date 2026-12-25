@@ -104,6 +104,8 @@ struct TeamPaymentController: RouteCollection {
         response.headers.contentType = .html
         response.headers.replaceOrAdd(name: .cacheControl, value: "no-store")
         response.headers.replaceOrAdd(name: "Referrer-Policy", value: "no-referrer")
+        let playerPayment = req.query[String.self, at: "player_payment"] == "return"
+        let label = playerPayment ? "Persönliche Geldstrafe" : "Guthaben aufladen"
         let pulseLink: String
         if let id = req.query[String.self, at: "top_up_id"], id.range(of: "^[a-f0-9]{64}$", options: .regularExpression) != nil {
             pulseLink = "<p><a href=\"https://pitch-pulse-pro-little.base44.app/mannschaft/finanzen/zahlung-rueckkehr?top_up_id=\(id)\">Zurück zu Pulse</a></p>"
@@ -136,7 +138,7 @@ struct TeamPaymentController: RouteCollection {
           </style>
         </head>
         <body><main>
-          <div class="label">ÖKFB · Guthaben aufladen</div>
+          <div class="label">ÖKFB · \(label)</div>
           <h1>Zahlungsbestätigung wird erwartet</h1>
           <div class="hint waiting" role="status" aria-live="polite">
             <span class="spinner" aria-hidden="true"></span>
@@ -171,7 +173,7 @@ struct TeamPaymentController: RouteCollection {
     func status(req: Request) async throws -> TeamTopUpResponse {
         let topUp = try await TeamTopUpStore(database: req.db).get(req.parameters.require("topUpID"))
         _ = try await Self.team(topUp.teamID, on: req)
-        guard topUp.sponsorCheckout == nil else { throw Abort(.notFound) }
+        guard topUp.sponsorCheckout == nil, topUp.playerDebtID == nil else { throw Abort(.notFound) }
         return TeamTopUpResponse(topUp, publishableKey: try TeamStripeConfiguration().publishableKey)
     }
     func createCheckout(req: Request) async throws -> TeamTopUpResponse {
@@ -215,7 +217,7 @@ struct TeamPaymentController: RouteCollection {
             .find(["livemode": livemode, "creditedAt": ["$ne": Null()] as Document])
             .decode(TeamTopUp.self).allResults().get()
         var summary = FinanceSummary()
-        for record in records where record.creditedAt != nil {
+        for record in records where record.creditedAt != nil && record.playerDebtID == nil {
             if record.sponsorCheckout != nil {
                 summary.sponsorGrossMinor += record.amountMinor
                 if let fee = record.feeMinor, let net = record.netAmountMinor {
@@ -302,7 +304,7 @@ struct TeamPaymentController: RouteCollection {
         let store = TeamTopUpStore(database: req.db)
         var topUp = try await store.get(req.parameters.require("topUpID"))
         _ = try await Self.team(topUp.teamID, on: req)
-        guard topUp.sponsorCheckout == nil else { throw Abort(.notFound) }
+        guard topUp.sponsorCheckout == nil, topUp.playerDebtID == nil else { throw Abort(.notFound) }
         if topUp.creditedAt == nil {
             // Reconcile under the existing worker lease instead of waiting for webhook delivery.
             do {

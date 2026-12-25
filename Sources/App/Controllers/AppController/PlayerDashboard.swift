@@ -39,6 +39,8 @@ extension PlayerAccounts {
         let onTransferMarket: Bool
         let transfers: [Transfer]
         let departures: [PlayerDeparture]
+        let personalFineBalanceMinor: Int?
+        let personalFineBlocked: Bool
     }
 
     static func validateEntry(_ player: Player, match: Match, date: Date, db: Database) async throws {
@@ -79,11 +81,15 @@ extension PlayerAccounts {
                     taken: roster.filter { $0.id != id }.map(\.number), restriction: restriction)
             }
         }
+        let wallet = PlayerDebtWallet(db: req.db)
+        let pending = try await wallet.hasPendingPersonalFine(for: id)
+        let balance = try await wallet.state(for: id).balance
         return try await Dashboard(id: id, name: player.name, image: player.image, position: player.position,
             number: player.number, team: club, stats: player.getStats(on: req.db).get(), fixture: fixture,
             teamChatEnabled: TeamChat.enabled, teamChatUnread: chatUnread, playerTransfersEnabled: PlayerTransferRollout.enabled, transferWindowOpen: SeasonTransfers.isOpen(on: req.db), onTransferMarket: player.$team.id == nil && player.lastDepartureID != nil,
             transfers: Transfer.query(on: req.db).filter(\.$player == id).sort(\.$created, .descending).all(),
-            departures: PlayerDeparture.query(on: req.db).filter(\.$playerID == id).sort(\.$departedAt, .descending).all())
+            departures: PlayerDeparture.query(on: req.db).filter(\.$playerID == id).sort(\.$departedAt, .descending).all(),
+            personalFineBalanceMinor: balance < 0 ? balance : nil, personalFineBlocked: balance < 0 || pending)
     }
 
     struct Jersey: Content { let number: Int }

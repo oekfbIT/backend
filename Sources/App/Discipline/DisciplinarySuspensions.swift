@@ -212,6 +212,7 @@ struct DisciplinarySuspensions {
 
     func requireEligible(_ ids: [UUID], for match: Match, at date: Date) async throws {
         guard !ids.isEmpty else { return }
+        try await PlayerDebtWallet(db: db).requireClear(ids)
         let legacyDate = date.addingTimeInterval(TimeInterval(
             TimeZone(identifier: "Europe/Vienna")?.secondsFromGMT(for: date) ?? 0
         ))

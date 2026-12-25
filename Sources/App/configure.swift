@@ -214,7 +214,7 @@ public func configure(_ app: Application) throws {
         .hourly()
         .at(0)
     
-    app.queues.schedule(CloseDisciplinaryReplyWindowsJob()).hourly().at(10)
+    app.queues.schedule(CloseDisciplinaryReplyWindowsJob()).minutely().at(10)
 
     app.queues.schedule(DressLockJob())
         .weekly()

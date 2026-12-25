@@ -18,13 +18,20 @@ final class TeamTopUpTests: XCTestCase {
             input: TeamTopUpInput(amountMinor: amount, idempotencyKey: key), livemode: false)
     }
 
+    private func paymentMetadata(_ topUp: TeamTopUp) -> [String: String] {
+        var metadata = ["kind": topUp.stripeKind, "top_up_id": topUp.id, "team_id": topUp.teamID.uuidString]
+        metadata["player_id"] = topUp.playerDebtID?.uuidString
+        return metadata
+    }
+
     private func intentData(_ topUp: TeamTopUp, status: String = "succeeded", amount: Int? = nil, failed: Bool = false) throws -> Data {
-        try JSONSerialization.data(withJSONObject: ["id": "pi_\(topUp.id)", "amount": amount ?? topUp.amountMinor,
+        let paymentAmount: Int = amount ?? topUp.amountMinor
+        return try JSONSerialization.data(withJSONObject: ["id": "pi_\(topUp.id)", "amount": paymentAmount,
             "amount_received": status == "succeeded" ? topUp.amountMinor : 0,
             "currency": "eur", "livemode": false, "status": status, "client_secret": "pi_fixture_secret_private",
-            "metadata": ["kind": topUp.stripeKind, "top_up_id": topUp.id, "team_id": topUp.teamID.uuidString],
+            "metadata": paymentMetadata(topUp),
             "latest_charge": ["id": "ch_fixture", "created": 1789480800],
-            "last_payment_error": failed ? ["code": "card_declined"] : NSNull()])
+            "last_payment_error": failed ? ["code": "card_declined"] as Any : NSNull()])
     }
 
     private func checkoutRecord(teamID: UUID = UUID(), userID: UUID = UUID(), key: String = UUID().uuidString) throws -> TeamTopUp {
@@ -37,12 +44,13 @@ final class TeamTopUpTests: XCTestCase {
 
     private func checkoutData(_ topUp: TeamTopUp, status: String = "open", paymentStatus: String = "unpaid",
                               hasIntent: Bool = false, amount: Int? = nil) throws -> Data {
-        try JSONSerialization.data(withJSONObject: ["id": "cs_test_\(topUp.id)", "mode": "payment",
-            "amount_total": amount ?? topUp.amountMinor, "currency": "eur", "livemode": false,
-            "client_reference_id": topUp.id, "metadata": ["kind": topUp.stripeKind, "top_up_id": topUp.id, "team_id": topUp.teamID.uuidString],
+        let paymentAmount: Int = amount ?? topUp.amountMinor
+        return try JSONSerialization.data(withJSONObject: ["id": "cs_test_\(topUp.id)", "mode": "payment",
+            "amount_total": paymentAmount, "currency": "eur", "livemode": false,
+            "client_reference_id": topUp.id, "metadata": paymentMetadata(topUp),
             "status": status, "payment_status": paymentStatus,
-            "payment_intent": hasIntent ? "pi_\(topUp.id)" : NSNull(),
-            "url": status == "open" ? "https://checkout.stripe.com/c/pay/cs_test_\(topUp.id)" : NSNull(),
+            "payment_intent": hasIntent ? "pi_\(topUp.id)" as Any : NSNull(),
+            "url": status == "open" ? "https://checkout.stripe.com/c/pay/cs_test_\(topUp.id)" as Any : NSNull(),
             "expires_at": topUp.createdAt.addingTimeInterval(24 * 3600).timeIntervalSince1970])
     }
 
@@ -648,6 +656,41 @@ final class TeamTopUpTests: XCTestCase {
             XCTAssertEqual(invoices.count, 1)
             XCTAssertEqual(invoices.first?.kennzeichen, "Sponsoring – Stripe")
             XCTAssertEqual(invoices.first?.summ, -200)
+        }
+    }
+
+    func testMongoPersonalFineCheckoutCreditsOnlyPlayerOnce() async throws {
+        try await withMongo { app, store, team, user in
+            let playerID = UUID()
+            let wallet = PlayerDebtWallet(db: app.db)
+            _ = try await store.collection(Player.schema).insert(["_id": playerID.uuidString]).get()
+            let configuration = try self.config()
+            try await wallet.book(playerID: playerID, key: "fine-fixture", delta: -10000)
+            let checkout = try await wallet.reserve(playerID: playerID, teamID: team.requireID(),
+                userID: user.requireID(), config: configuration)
+            var topUp = try self.checkoutRecord(teamID: team.requireID(), userID: user.requireID(), key: checkout.key)
+            topUp.playerDebtID = playerID
+            _ = try await store.insertOrGet(topUp)
+            let mock = TopUpMockClient(eventLoop: app.eventLoopGroup.next(),
+                response: try self.checkoutData(topUp, status: "complete", hasIntent: true),
+                paymentResponse: try self.intentData(topUp, status: "processing"))
+            let manager = TeamTopUpManager(application: app, configuration: configuration, client: mock)
+            try await manager.process(id: topUp.id)
+            let unpaid = try await wallet.state(for: playerID)
+            XCTAssertEqual(unpaid.balance, -10000)
+            XCTAssertEqual(unpaid.disciplinaryWalletCheckout?.id, topUp.id)
+
+            mock.setResponses(try self.checkoutData(topUp, status: "complete", paymentStatus: "paid", hasIntent: true),
+                payment: try self.intentData(topUp))
+            try await manager.process(id: topUp.id)
+            try await manager.process(id: topUp.id)
+            let repaid = try await wallet.state(for: playerID)
+            let teamBalance = try await Team.find(team.id, on: app.db)?.balance
+            let invoices = try await Rechnung.query(on: app.db).count()
+            XCTAssertEqual(repaid.balance, 0)
+            XCTAssertNil(repaid.disciplinaryWalletCheckout)
+            XCTAssertEqual(teamBalance, -50)
+            XCTAssertEqual(invoices, 0)
         }
     }
 

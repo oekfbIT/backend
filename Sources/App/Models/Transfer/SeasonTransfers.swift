@@ -281,6 +281,7 @@ enum SeasonTransfers {
                   let target = try await Team.find(targetID, on: db) else {
                 throw Abort(.notFound, reason: "Spieler oder Mannschaft nicht gefunden.")
             }
+            try await PlayerDebtWallet(db: db).requireClear(playerID)
             let originID = player.$team.id
             let origin: Team?
             if let originID { origin = try await Team.find(originID, on: db) }
@@ -421,6 +422,7 @@ enum SeasonTransfers {
                       let target = try await Team.find(transfer.team, on: db) else {
                     throw Abort(.conflict, reason: "Die Mannschaften des Transfers stimmen nicht mehr überein.")
                 }
+                try await PlayerDebtWallet(db: db).requireClear(transfer.player)
                 if let originID = transfer.origin {
                     guard try await Team.find(originID, on: db) != nil else {
                         throw Abort(.conflict, reason: "Die Mannschaften des Transfers stimmen nicht mehr überein.")

@@ -28,7 +28,9 @@ struct UnlockPlayerJob: AsyncScheduledJob {
 
 struct CloseDisciplinaryReplyWindowsJob: AsyncScheduledJob {
     func run(context: QueueContext) async throws {
-        try await DisciplineService(db: context.application.db).closeExpiredReplies(logger: context.logger)
+        let service = DisciplineService(db: context.application.db)
+        try await service.closeExpiredReplies(logger: context.logger)
+        try await service.recoverFines(logger: context.logger)
     }
 }
 

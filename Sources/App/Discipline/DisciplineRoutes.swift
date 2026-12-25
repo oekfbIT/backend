@@ -220,10 +220,13 @@ enum DisciplineRoutes {
             }
             if current.verdict == input.verdict { return }
             review.subjects[index].previousFinals = (review.subjects[index].previousFinals ?? []) + [current]
-            review.subjects[index].final = .init(verdict: input.verdict, issuedAt: Date(), authorId: author, competitionId: league)
+            let now = Date()
+            review.subjects[index].assessFine(input.verdict, at: now)
+            review.subjects[index].final = .init(verdict: input.verdict, issuedAt: now, authorId: author, competitionId: league)
             review.suspensionPending = true
         }
         try await service.syncSuspensions(id)
+        try await service.syncFines(id)
         return .ok
     }
 
@@ -245,6 +248,8 @@ enum DisciplineRoutes {
     static func provisional(req: Request) async throws -> HTTPStatus {
         let input = try req.content.decode(DecisionInput.self)
         try input.verdict.validate()
+        let issuedAt = Date()
+        let verdict = try input.verdict.effectiveProvisionally(at: issuedAt)
         guard input.verdict.matchCount == nil || input.verdict.matchIds != nil else {
             throw Abort(.badRequest, reason: "Bitte die gesperrten Spiele auswählen.")
         }
@@ -266,10 +271,10 @@ enum DisciplineRoutes {
             guard review.subjects[index].provisional == nil else {
                 throw Abort(.conflict, reason: "Die vorläufige Entscheidung wurde bereits zugestellt.")
             }
-            review.subjects[index].provisional = .init(verdict: input.verdict, issuedAt: Date(), authorId: author, competitionId: competition)
+            review.subjects[index].provisional = .init(verdict: verdict, issuedAt: issuedAt, authorId: author, competitionId: competition)
             review.subjects[index].replyBy = deadline
             review.subjects[index].recipientUserId = recipient
-            if competition != nil { review.suspensionPending = true }
+            if verdict.kind == .suspension { review.suspensionPending = true }
         }
         try await service.syncSuspensions(id)
         return .ok
@@ -291,6 +296,7 @@ enum DisciplineRoutes {
                 throw Abort(.conflict, reason: "Für diesen Spieler wurde bereits eine andere endgültige Entscheidung gespeichert.")
             }
             try await service.syncSuspensions(id)
+            try await service.syncFines(id)
             return .ok
         }
         try await validateFixtures(input.verdict, id: id, subject: subject, db: req.db)
@@ -305,16 +311,18 @@ enum DisciplineRoutes {
                 }
                 return
             }
-            guard let deadline = subject.replyBy,
-                  deadline <= now || subject.reply != nil else {
+            let withdrawingSuspension = subject.provisional?.verdict.kind == .suspension && input.verdict.kind == .dismissed
+            guard withdrawingSuspension || subject.replyBy.map({ $0 <= now || subject.reply != nil }) == true else {
                 throw Abort(.conflict, reason: "Die Stellungnahme oder der Ablauf der Frist muss abgewartet werden.")
             }
+            review.subjects[index].assessFine(input.verdict, at: now)
             review.subjects[index].final = .init(verdict: input.verdict, issuedAt: now, authorId: author, competitionId: competition)
-            if input.verdict.kind == .suspension || subject.provisional?.verdict.matchCount != nil {
+            if input.verdict.kind == .suspension || subject.provisional?.verdict.kind == .suspension {
                 review.suspensionPending = true
             }
         }
         try await service.syncSuspensions(id)
+        try await service.syncFines(id)
         return .ok
     }
 
@@ -428,12 +436,15 @@ enum DisciplineRoutes {
             guard let id = player.id, let image = player.image else { return nil }
             return (id, image)
         })
+        let currentRoster = Set(players.filter { $0.$team.id == team }.compactMap(\.id))
         var cases: [TeamCase] = []
         let store = DisciplinarySuspensions(db: req.db)
         for entry in entries {
             let match = try await Match.find(entry.matchID, on: req.db)
             var notices: [SubjectNotice] = []
             for subject in entry.review.subjects where subject.teamId == team && subject.provisional != nil {
+                // Existing decisions remain part of team history; open cases follow current membership.
+                guard subject.final != nil || currentRoster.contains(subject.playerId) else { continue }
                 let remaining: Int?
                 if let count = (subject.final ?? subject.provisional)?.verdict.matchCount {
                     remaining = try await store.remaining(caseId: entry.id, playerId: subject.playerId)
@@ -466,6 +477,7 @@ enum DisciplineRoutes {
         _ = try await ApplicationAccess.requireTeam(team, req: req)
         let player = try req.parameters.require("playerId", as: UUID.self)
         let id = try req.parameters.require("caseId", as: UUID.self)
+        guard try await Player.find(player, on: req.db)?.$team.id == team else { throw Abort(.notFound) }
         let author = try req.auth.require(User.self).requireID()
         let text = try req.content.decode(Conclusion.self).text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, text.count <= 6000 else {

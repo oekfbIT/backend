@@ -107,6 +107,7 @@ extension PlayerAccounts {
                     "details.date": ["$gt": Date()] as Document], to: ["$pull": ["\(side).players": ["id": id.uuidString] as Document] as Document]).get()
                 try MongoCommentaryStore.check(reply)
             }
+            try await DisciplineService(db: db).transferOpenFines(playerID: id, teamID: input.teamId)
             player.$team.id = nil
             player.team_oeid = nil
             player.isCaptain = false

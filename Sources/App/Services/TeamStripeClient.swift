@@ -54,7 +54,7 @@ struct TeamStripeConfiguration {
         sandboxTeamIDs?.contains(teamID) ?? true
     }
 
-    func checkoutReturnURLs(topUpID: String, pulse: Bool = false, sponsor: Bool = false) throws -> (success: String, cancel: String) {
+    func checkoutReturnURLs(topUpID: String, pulse: Bool = false, sponsor: Bool = false, playerDebt: Bool = false) throws -> (success: String, cancel: String) {
         func validated(_ value: String?) throws -> String {
             guard let value = value,
                   var url = URLComponents(string: value), let host = url.host, !host.isEmpty,
@@ -64,7 +64,7 @@ struct TeamStripeConfiguration {
             }
             var query = url.queryItems ?? []
             query.removeAll { $0.name == "top_up_id" }
-            query.append(URLQueryItem(name: "top_up_id", value: topUpID))
+            query.append(URLQueryItem(name: playerDebt ? "player_payment" : "top_up_id", value: playerDebt ? "return" : topUpID))
             url.queryItems = query
             return url.string!
         }
@@ -147,6 +147,7 @@ struct TeamStripeIntent: Decodable {
         guard id.hasPrefix("pi_"), amount == topUp.amountMinor,
               currency == "eur", livemode == topUp.livemode,
               metadata["kind"] == topUp.stripeKind, metadata["top_up_id"] == topUp.id,
+              topUp.playerDebtID?.uuidString == metadata["player_id"],
               metadata["team_id"] == topUp.teamID.uuidString,
               topUp.paymentIntentID == nil || topUp.paymentIntentID == id,
               status != "succeeded" || amount_received == topUp.amountMinor else {
@@ -174,6 +175,7 @@ struct TeamStripeCheckoutSession: Decodable {
         guard topUp.flow == .checkout, id.hasPrefix("cs_"), mode == "payment",
               amount_total == topUp.amountMinor, currency == "eur", livemode == topUp.livemode,
               client_reference_id == topUp.id, metadata["kind"] == topUp.stripeKind,
+              topUp.playerDebtID?.uuidString == metadata["player_id"],
               metadata["top_up_id"] == topUp.id, metadata["team_id"] == topUp.teamID.uuidString,
               topUp.checkoutSessionID == nil || topUp.checkoutSessionID == id,
               topUp.checkoutCustomerID == nil || topUp.checkoutCustomerID == customer,
@@ -237,6 +239,12 @@ struct TeamStripeClient {
             ("payment_intent_data[description]", topUp.sponsorCheckout == nil ? "ÖKFB Guthaben Einzahlung – \(topUp.teamName)" : "ÖKFB Sponsoring – \(topUp.teamName)"),
             ("payment_intent_data[receipt_email]", topUp.recipient)
         ]
+        if let player = topUp.playerDebtID {
+            fields.removeAll { $0.0 == "line_items[0][price_data][product_data][name]" || $0.0 == "payment_intent_data[description]" }
+            fields += [("line_items[0][price_data][product_data][name]", "ÖKFB – Persönliche Geldstrafe"),
+                       ("payment_intent_data[description]", "ÖKFB – Persönliche Geldstrafe"),
+                       ("metadata[player_id]", player.uuidString), ("payment_intent_data[metadata][player_id]", player.uuidString)]
+        }
         if let customer = topUp.checkoutCustomerID {
             fields.append(("customer", customer))
             // The dedicated card customer stores cards added in the team's explicit setup flow.

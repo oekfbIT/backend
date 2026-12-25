@@ -67,8 +67,12 @@ struct TeamTopUp: Codable {
     var balanceTransactionID: String?
     var paymentMethodDetails: StripeReceiptPaymentMethod?
     var sponsorCheckout: TeamSponsorCheckout?
+    var playerDebtID: UUID?
 
-    var stripeKind: String { sponsorCheckout == nil ? "oekfb_team_top_up" : "oekfb_team_sponsor" }
+    var stripeKind: String {
+        if playerDebtID != nil { return "oekfb_player_debt" }
+        return sponsorCheckout == nil ? "oekfb_team_top_up" : "oekfb_team_sponsor"
+    }
 
     // Legacy attempts keep the amount their users were promised when they started Checkout.
     var effectiveCreditPolicy: TeamTopUpCreditPolicy { creditPolicy ?? .gross }
@@ -110,7 +114,7 @@ struct TeamTopUp: Codable {
         case balanceBefore, balanceAfter, emailSentAt, lastError, needsReview, nextAttemptAt, leaseUntil
         case paymentFlow, checkoutSessionID, checkoutURL, checkoutStatus, checkoutExpiresAt
         case checkoutSuccessURL, checkoutCancelURL, checkoutCustomerID, checkoutReuseSetupCards, paymentFailed
-        case creditPolicy, feeMinor, netAmountMinor, balanceTransactionID, paymentMethodDetails, sponsorCheckout
+        case creditPolicy, feeMinor, netAmountMinor, balanceTransactionID, paymentMethodDetails, sponsorCheckout, playerDebtID
     }
 
     init(teamID: UUID, userID: UUID, teamName: String, recipient: String, input: TeamTopUpInput, livemode: Bool, now: Date = Date()) {

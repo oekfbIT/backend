@@ -5,6 +5,26 @@ import MongoKitten
 import XCTVapor
 
 final class DisciplinaryExpiryTests: XCTestCase {
+    func testSuspensionStartsOnIssueButFineNeedsFinalVerdict() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let verdict = DisciplinaryVerdict(kind: .suspension, reason: "Test", amountCents: 2_500,
+            startsAt: now.addingTimeInterval(3600), endsAt: now.addingTimeInterval(7200))
+        let effective = try verdict.effectiveProvisionally(at: now)
+        XCTAssertEqual(effective.startsAt, now)
+        XCTAssertEqual(effective.endsAt, verdict.endsAt)
+        let decision = DisciplinaryDecision(verdict: effective, issuedAt: now, authorId: UUID())
+        var subject = DisciplinarySubject(playerId: UUID(), teamId: UUID(), name: "Player", number: 9,
+                                         side: .home, provisional: decision)
+        XCTAssertNil(subject.fineBookings)
+        subject.assessFine(effective, at: now)
+        subject.final = decision
+        subject.assessFine(effective, at: now)
+        XCTAssertEqual(subject.fineBookings?.map(\.deltaCents), [2500])
+        subject.assessFine(.init(kind: .dismissed, reason: "Corrected", amountCents: nil,
+                                startsAt: nil, endsAt: nil), at: now)
+        XCTAssertEqual(subject.fineBookings?.map(\.deltaCents), [2500, -2500])
+    }
+
     func testSubjectNoticeIncludesRecordedDates() {
         let issued = Date(timeIntervalSince1970: 1_800_000_000)
         let deadline = issued.addingTimeInterval(3600)
@@ -42,6 +62,11 @@ final class DisciplinaryExpiryTests: XCTestCase {
 
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         let staff = UUID(), team = UUID()
+        let bookedTeam = Team(id: team, sid: "TEST", userId: nil, leagueId: nil, leagueCode: nil,
+            points: 0, coverimg: "", logo: "", teamName: "Test Team", foundationYear: nil, membershipSince: nil,
+            averageAge: "0", coach: nil, captain: nil, trikot: Trikot(home: "", away: ""), balance: 10,
+            usremail: nil, usrpass: nil, usrtel: nil)
+        try await bookedTeam.create(on: app.db)
         let verdict = DisciplinaryVerdict(kind: .fine, reason: "Test", amountCents: 2_500, startsAt: nil, endsAt: nil)
         let proposed = DisciplinaryDecision(verdict: verdict, issuedAt: now.addingTimeInterval(-3600), authorId: staff)
         func subject(deadline: Date, replied: Bool = false) -> DisciplinarySubject {
@@ -74,6 +99,60 @@ final class DisciplinaryExpiryTests: XCTestCase {
         let record = try await cases.findOne(["_id": onlyExpired.uuidString]).get()
         XCTAssertEqual(record?["offen"] as? Bool, false)
         let closedReview = try await service.review(onlyExpired)
-        XCTAssertEqual(closedReview?.version, 1)
+        XCTAssertTrue(closedReview?.subjects.allSatisfy { $0.fineBookings == nil } == true)
+        let balance = try await Team.find(team, on: app.db)?.balance
+        XCTAssertEqual(balance, -65)
+        let invoices = try await Rechnung.query(on: app.db).filter(\.$team.$id == team).all()
+        XCTAssertEqual(invoices.count, 3)
+        XCTAssertTrue(invoices.allSatisfy { $0.summ == -25 && $0.status == .bezahlt && $0.topay == 0 })
+
+        let reversed = DisciplinaryVerdict(kind: .dismissed, reason: "Corrected", amountCents: nil,
+                                          startsAt: nil, endsAt: nil)
+        try await service.change(onlyExpired) { review in
+            review.subjects[0].assessFine(reversed, at: now)
+            review.subjects[0].final = .init(verdict: reversed, issuedAt: now, authorId: staff)
+        }
+        try await service.syncFines(onlyExpired)
+        try await service.syncFines(onlyExpired)
+        let adjustedBalance = try await Team.find(team, on: app.db)?.balance
+        let adjustedInvoices = try await Rechnung.query(on: app.db).filter(\.$team.$id == team).all()
+        XCTAssertEqual(adjustedBalance, -40)
+        XCTAssertEqual(adjustedInvoices.filter { $0.summ == 25 }.count, 1)
+
+        let personalCase = UUID()
+        let departing = subject(deadline: now.addingTimeInterval(60))
+        try await service.collection(Player.schema).insert(["_id": departing.playerId.uuidString]).get()
+        let personalReview = DisciplinaryReview(recordingId: nil, incidentType: nil, minute: nil, subjects: [departing])
+        try await cases.insert(["_id": personalCase.uuidString, "offen": true, "review": BSONEncoder().encode(personalReview)]).get()
+        let wallet = PlayerDebtWallet(db: app.db)
+        try await service.transferOpenFines(playerID: departing.playerId, teamID: team)
+        let beforeFinal = try await wallet.state(for: departing.playerId).balance
+        let pending = try await wallet.hasPendingPersonalFine(for: departing.playerId)
+        XCTAssertEqual(beforeFinal, 0)
+        XCTAssertTrue(pending)
+
+        let later = now.addingTimeInterval(90)
+        try await service.closeExpiredReplies(at: later, logger: app.logger)
+        try await service.syncFines(personalCase)
+        let afterFinal = try await wallet.state(for: departing.playerId).balance
+        // The other future subject's fine is still the team's responsibility.
+        let teamAfterFinal = try await Team.find(team, on: app.db)?.balance
+        XCTAssertEqual(teamAfterFinal, -65)
+        XCTAssertEqual(afterFinal, -2500)
+
+        try await wallet.book(playerID: departing.playerId, key: "stripe-test-first", delta: 1000)
+        try await wallet.book(playerID: departing.playerId, key: "stripe-test-first", delta: 1000)
+        let afterPartial = try await wallet.state(for: departing.playerId).balance
+        XCTAssertEqual(afterPartial, -1500)
+        do {
+            try await wallet.requireClear(departing.playerId)
+            XCTFail("Partial repayment lifted the hold")
+        } catch let error as Abort {
+            XCTAssertEqual(error.status, .forbidden)
+        }
+        try await wallet.book(playerID: departing.playerId, key: "stripe-test-second", delta: 1500)
+        try await wallet.requireClear(departing.playerId)
+        let afterRepayment = try await wallet.state(for: departing.playerId).balance
+        XCTAssertEqual(afterRepayment, 0)
     }
 }

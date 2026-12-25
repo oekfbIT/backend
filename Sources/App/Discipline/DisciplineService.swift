@@ -13,6 +13,12 @@ struct DisciplinaryVerdict: Content, Equatable {
     var matchCount: Int? = nil
     var matchIds: [UUID]? = nil
 
+    func effectiveProvisionally(at issuedAt: Date) throws -> Self {
+        guard kind == .suspension, let startsAt, let endsAt else { return self }
+        guard endsAt > issuedAt else { throw Abort(.badRequest, reason: "Das Ende der Sperre muss in der Zukunft liegen.") }
+        return .init(kind: kind, reason: reason, amountCents: amountCents, startsAt: min(startsAt, issuedAt), endsAt: endsAt)
+    }
+
     func validate() throws {
         guard !reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, reason.count <= 6000 else {
             throw Abort(.badRequest, reason: "Bitte eine Begründung eingeben (max. 6.000 Zeichen).")
@@ -64,6 +70,9 @@ struct DisciplinarySubject: Content {
     var final: DisciplinaryDecision? = nil
     var closedOnReplyExpiryAt: Date? = nil
     var previousFinals: [DisciplinaryDecision]? = nil
+    var assessedFineCents: Int? = nil
+    var fineBookings: [DisciplinaryFineBooking]? = nil
+    var personalFine: Bool? = nil
 }
 
 enum IncidentType: String, Codable { case altercation, abusiveLanguage, dangerousPlay, other }
@@ -133,7 +142,7 @@ struct DisciplineService {
         let store = DisciplinarySuspensions(db: db)
         for subject in review.subjects {
             let initial = subject.provisional
-            let provisionalSuspension = initial?.verdict.matchCount != nil ? initial : nil
+            let provisionalSuspension = initial?.verdict.kind == .suspension ? initial : nil
             let effective = subject.final ?? provisionalSuspension
             guard let effective else { continue }
             let cancelled = effective.verdict.kind != .suspension
@@ -185,6 +194,7 @@ struct DisciplineService {
                         guard subject.final == nil,
                               let deadline = subject.replyBy, deadline <= now,
                               let provisional = subject.provisional else { continue }
+                        review.subjects[index].assessFine(provisional.verdict, at: now)
                         review.subjects[index].final = .init(verdict: provisional.verdict, issuedAt: now,
                             authorId: provisional.authorId, competitionId: provisional.competitionId)
                         review.subjects[index].closedOnReplyExpiryAt = now
@@ -194,6 +204,7 @@ struct DisciplineService {
                     guard changed else { throw AlreadyHandled() }
                 }
                 try await syncSuspensions(item.id)
+                try await syncFines(item.id)
             } catch is AlreadyHandled {
                 continue
             } catch {

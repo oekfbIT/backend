@@ -88,7 +88,7 @@ struct TeamTopUpManager {
         let checkoutEvent = ["checkout.session.completed", "checkout.session.async_payment_succeeded",
             "checkout.session.async_payment_failed", "checkout.session.expired"].contains(event.type)
         guard checkoutEvent || ["payment_intent.succeeded", "payment_intent.payment_failed", "payment_intent.canceled"].contains(event.type),
-              ["oekfb_team_top_up", "oekfb_team_sponsor"].contains(event.data.object.metadata?["kind"] ?? ""),
+              ["oekfb_team_top_up", "oekfb_team_sponsor", "oekfb_player_debt"].contains(event.data.object.metadata?["kind"] ?? ""),
               let id = event.data.object.metadata?["top_up_id"] else { return }
         let events = try store.collection("team_stripe_events")
         var document: Document = ["_id": event.id, "topUpID": id, "eventType": event.type,
@@ -198,7 +198,18 @@ struct TeamTopUpManager {
                 }
                 topUp = try await store.get(id)
             }
-            if topUp.sponsorCheckout != nil {
+            if let playerID = topUp.playerDebtID {
+                let wallet = PlayerDebtWallet(db: application.db)
+                if topUp.stripeStatus == "succeeded" {
+                    if topUp.creditedAt == nil {
+                        try await wallet.book(playerID: playerID, key: "stripe-\(topUp.id)", delta: topUp.amountMinor)
+                        try await store.set(id, ["creditedAt": Date()])
+                    }
+                    try await wallet.release(playerID: playerID, checkoutID: id)
+                } else if topUp.status == "expired" || topUp.status == "canceled" {
+                    try await wallet.release(playerID: playerID, checkoutID: id)
+                }
+            } else if topUp.sponsorCheckout != nil {
                 if topUp.stripeStatus == "succeeded", topUp.creditedAt == nil {
                     try await TeamSponsorship(db: application.db).finishCheckout(topUp, paid: true)
                     try await store.set(id, ["creditedAt": Date()])
@@ -207,7 +218,7 @@ struct TeamTopUpManager {
                 }
             } else if topUp.stripeStatus == "succeeded" { try await store.credit(id) }
             topUp = try await store.get(id)
-            if sendEmail, topUp.sponsorCheckout == nil, topUp.creditedAt != nil, topUp.emailSentAt == nil {
+            if sendEmail, topUp.playerDebtID == nil, topUp.sponsorCheckout == nil, topUp.creditedAt != nil, topUp.emailSentAt == nil {
                 // SMTP is at-least-once: a crash after delivery but before this write may repeat the email.
                 if let send = emailOverride { try await send(topUp) }
                 else { try await EmailController().sendTeamTopUpConfirmation(application: application, topUp: topUp) }
@@ -220,7 +231,7 @@ struct TeamTopUpManager {
                 catch { application.logger.warning("Stripe payment fee reconciliation deferred.") }
                 topUp = try await store.get(id)
             }
-            let finished = (topUp.creditedAt != nil && (topUp.sponsorCheckout != nil || topUp.emailSentAt != nil) && topUp.balanceTransactionID != nil) ||
+            let finished = (topUp.creditedAt != nil && (topUp.playerDebtID != nil || topUp.sponsorCheckout != nil || topUp.emailSentAt != nil) && topUp.balanceTransactionID != nil) ||
                 topUp.stripeStatus == "canceled" || topUp.status == "expired"
             let delay: TimeInterval = topUp.creditedAt != nil ? 60 : min(3600, max(60, Date().timeIntervalSince(topUp.createdAt) / 4))
             try await store.set(id, ["nextAttemptAt": finished ? Date.distantFuture : Date().addingTimeInterval(delay), "lastError": Null()])

@@ -146,6 +146,7 @@ enum Recruiting {
                   player.$team.id != target, player.$team.id != nil || player.lastDepartureID != nil else {
                 throw Abort(.forbidden, reason: "Für dieses Spielerprofil ist keine Bewerbung möglich.")
             }
+            try await PlayerDebtWallet(db: db).requireClear(playerID)
             let store = DisciplineService(db: db)
             if let pending = try await store.collection(applications).findOne([
                 "player": playerID.uuidString, "status": "pending"

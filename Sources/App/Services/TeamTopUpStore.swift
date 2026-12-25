@@ -82,7 +82,9 @@ struct TeamTopUpStore {
     /// even after the recovery marker is removed. Never reverse that read order.
     func credit(_ id: String) async throws {
         let initial = try await get(id)
-        guard initial.sponsorCheckout == nil else { throw Abort(.conflict, reason: "Sponsor orders cannot credit team wallets.") }
+        guard initial.sponsorCheckout == nil, initial.playerDebtID == nil else {
+            throw Abort(.conflict, reason: "This payment cannot credit a team wallet.")
+        }
         let teams = try collection(Team.schema)
         let teamKey = try Self.uuid(initial.teamID)
         for _ in 0..<20 {
