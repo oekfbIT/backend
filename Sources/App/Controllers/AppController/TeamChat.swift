@@ -37,6 +37,7 @@ enum TeamChat {
         }
     }
     struct MessageView: Content {
+        let senderIsPlayer: Bool
         let id: String; let sender: String; let name: String; let image: String?; let text: String; let created: Date
         let options: [String]?; let counts: [Int]?; let selected: Int?; let readBy: [String]
         let attachment: Media?
@@ -186,6 +187,7 @@ enum TeamChat {
         let page = Array(entries.prefix(100).reversed())
         let members = try await store.collection(presence).find(scope(m), as: Presence.self).allResults().get()
         let participants = try await participants(m, req: req, presenceRows: members)
+        let playerIDs = Set(participants.filter { !$0.management }.map(\.id))
         let current = Set(participants.map(\.id))
         let active = members.filter { current.contains($0.user) }
         guard let team = try await Team.find(m.team, on: req.db) else { throw Abort(.notFound) }
@@ -209,7 +211,8 @@ enum TeamChat {
                 let ids = Set(votes.filter { $0.selections.contains(index) }.map(\.user))
                 return participants.filter { ids.contains($0.id) }
             } : nil
-            return MessageView(id: entry._id, sender: entry.sender, name: entry.name, image: entry.image, text: entry.text, created: entry.created,
+            return MessageView(senderIsPlayer: playerIDs.contains(entry.sender),
+                id: entry._id, sender: entry.sender, name: entry.name, image: entry.image, text: entry.text, created: entry.created,
                 options: entry.options, counts: entry.options.map { options in options.indices.map { index in votes.filter { $0.selections.contains(index) }.count } },
                 selected: votes.first { $0.user == m.user }?.selections.first,
                 readBy: (entry.audience == nil ? active : members).filter { $0.user != entry.sender && (entry.audience?.contains($0.user) ?? true) && ($0.readAt ?? .distantPast) >= entry.created }.map { $0.name }, attachment: entry.attachment, readByEveryone: !recipients.isEmpty && recipients.isSubset(of: readers), poll: entry.poll,
