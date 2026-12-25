@@ -402,13 +402,22 @@ extension EmailController {
         let codeFragment = code.map { "&code=\($0)" } ?? ""
         let url = EmailTemplateService.escape("\(pulse)/spielerkonto#token=\(token)\(codeFragment)")
         let codeInstructions = code.map {
-            "<p>Einladungscode: <strong>\($0)</strong></p><p>Du kannst den Code zusammen mit deiner E-Mail-Adresse in der ÖKFB-App oder auf Pulse eingeben.</p>"
+            """
+            <p>Einladungscode: <strong>\($0)</strong></p>
+            <p>So geht’s in der ÖKFB-App weiter:</p>
+            <ol>
+              <li>Geh zurück in die ÖKFB-App und öffne unten den Tab <strong>Spieler</strong>.</li>
+              <li>Tippe auf <strong>Spielerkonto aktivieren oder Hilfe</strong> und wähle <strong>Einladung erhalten</strong>.</li>
+              <li>Gib die E-Mail-Adresse ein, an die diese Nachricht gesendet wurde, und den Einladungscode von oben. Tippe auf <strong>Einladung öffnen</strong>, um dein Konto in der App einzurichten.</li>
+            </ol>
+            """
         } ?? ""
+        let linkLabel = code == nil ? action : "Spielerprofil auf Pulse erstellen"
         let body = """
         <h1>\(action)</h1>
-        <p>Öffne diesen persönlichen Link innerhalb von 48 Stunden.</p>
-        <p><a href="\(url)">\(action)</a></p>
         \(codeInstructions)
+        <p>Öffne diesen persönlichen Link innerhalb von 48 Stunden.</p>
+        <p><a href="\(url)">\(linkLabel)</a></p>
         <p>Dieser Link ist persönlich und nur einmal gültig. Falls du diese Nachricht nicht erwartet hast, ignoriere sie bitte.</p>
         """
         // A bearer link must never be copied to the office mailbox.
