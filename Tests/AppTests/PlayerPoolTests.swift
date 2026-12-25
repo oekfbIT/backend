@@ -88,7 +88,16 @@ final class PlayerPoolTests: XCTestCase {
         }
         app.storage[PlayerAccounts.UploadTransport.self] = { _, _ in "https://example.org/portrait.jpg" }
         let input = PlayerPool.Input(first: "Ada", last: "Beispiel", nationality: "at", birthday: "1998-07-14",
-            email: "candidate@example.org", phone: "0123456789", password: "example-12345")
+            email: "candidate@example.org", phone: "0123456789", password: "example-12345", privacyAccepted: true)
+        for acceptance in [nil, false] as [Bool?] {
+            var withoutConsent = input
+            withoutConsent.privacyAccepted = acceptance
+            try app.test(.POST, "player-account/pool", beforeRequest: { try $0.content.encode(withoutConsent) }) {
+                XCTAssertEqual($0.status, .badRequest)
+            }
+        }
+        let accountBeforeConsent = try await User.query(on: app.db).filter(\.$email == input.email).first()
+        XCTAssertNil(accountBeforeConsent)
         for _ in 0..<2 {
             try app.test(.POST, "player-account/pool", beforeRequest: { try $0.content.encode(input) }) { res in
                 XCTAssertEqual(res.status, .created, res.body.string)
@@ -99,6 +108,7 @@ final class PlayerPoolTests: XCTestCase {
         let id = try user.requireID()
         let savedRegistration = try await PlayerPool.lookup(id.uuidString, on: app.db)
         XCTAssertEqual(savedRegistration.nationality, "AT")
+        XCTAssertNotNil(savedRegistration.privacyAcceptedAt)
         let session = try user.createToken(source: .login)
         try await session.create(on: app.db)
         let headers: HTTPHeaders = ["Authorization": "Bearer " + session.value]
@@ -156,7 +166,7 @@ final class PlayerPoolTests: XCTestCase {
         try app.test(.GET, document, headers: adminHeaders) { XCTAssertEqual($0.status, .notFound) }
 
         let approvedInput = PlayerPool.Input(first: "Leon", last: "Neu", nationality: "Österreich", birthday: "1999-03-19",
-            email: "accepted@example.org", phone: "0123456789", password: "example-12345")
+            email: "accepted@example.org", phone: "0123456789", password: "example-12345", privacyAccepted: true)
         try app.test(.POST, "player-account/pool", beforeRequest: { try $0.content.encode(approvedInput) }) {
             XCTAssertEqual($0.status, .created, $0.body.string)
         }

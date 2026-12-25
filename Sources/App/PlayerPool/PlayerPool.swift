@@ -16,6 +16,7 @@ enum PlayerPool {
         let phone: String
         let created: Date
         let status: String
+        var privacyAcceptedAt: Date?
         var verificationSentAt: Date?
         var verifiedAt: Date?
         var checkout: Checkout?
@@ -77,6 +78,7 @@ enum PlayerPool {
         let email: String
         let phone: String
         let password: String
+        var privacyAccepted: Bool?
     }
 
     static func store(_ db: Database) throws -> MongoCollection {
@@ -149,6 +151,9 @@ enum PlayerPool {
 
     @Sendable static func create(_ req: Request) async throws -> HTTPStatus {
         let input = try req.content.decode(Input.self)
+        guard input.privacyAccepted == true else {
+            throw Abort(.badRequest, reason: "Bitte die Datenschutzerklärung akzeptieren.")
+        }
         let first = try trimmed(input.first, max: 80), last = try trimmed(input.last, max: 80)
         let country = try trimmed(input.nationality, max: 80)
         guard let nationality = nationalityCode(country) else {
@@ -179,8 +184,10 @@ enum PlayerPool {
             try await user.create(on: req.db)
         }
         let id = try user.requireID().uuidString
+        let now = Date()
         let draft = Registration(_id: id, first: user.firstName, last: user.lastName, nationality: nationality,
-            birthday: input.birthday, email: email, phone: user.tel ?? phone, created: Date(), status: "draft")
+            birthday: input.birthday, email: email, phone: user.tel ?? phone, created: now, status: "draft",
+            privacyAcceptedAt: now)
         try MongoCommentaryStore.check(try await store(req.db).upsert(
             ["$setOnInsert": try BSONEncoder().encode(draft)], where: ["_id": id]).get())
         return .created
