@@ -377,6 +377,20 @@ extension EmailController {
         }
     }
 
+    struct RecoveryMailTransport: StorageKey {
+        typealias Value = (String, PlayerRecoveryMailJob.Notice) throws -> Void
+    }
+
+    func sendRecoveryNotice(_ app: Application, to recipient: String, notice: PlayerRecoveryMailJob.Notice) async throws {
+        if let deliver = app.storage[RecoveryMailTransport.self] {
+            return try deliver(recipient, notice)
+        }
+        try applySMTPConfig(app)
+        let mail = try Email(from: senderEmail(), to: [EmailAddress(address: recipient)],
+                             subject: "ÖKFB – " + notice.subject, body: notice.body)
+        try await app.smtp.send(mail)
+    }
+
     func sendRecruitingApplication(_ req: Request, to recipient: String, playerName: String) async throws {
         try applySMTPConfig(req)
         let body = "\(playerName) hat sich bei deiner Mannschaft beworben. Öffne in der ÖKFB-App Team → Transfers → Bewerbungen, um die Bewerbung anzusehen."

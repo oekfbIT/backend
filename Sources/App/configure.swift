@@ -265,6 +265,7 @@ public func configure(_ app: Application) throws {
     configureGoogleAnalytics(app)
 
     // Start the scheduled jobs
+    app.queues.schedule(PlayerRecoveryMailJob()).minutely().at(30)
     app.queues.schedule(TeamTopUpRecoveryJob()).minutely().at(15)
     app.asyncCommands.use(HomeFeedBackfillCommand(), as: "home-feed-backfill")
     app.queues.schedule(HomeFeedWeeklyJob()).hourly().at(0)

@@ -105,21 +105,43 @@ final class PlayerRecoveryTests: XCTestCase {
             XCTAssertEqual($0.headers.first(name: .cacheControl), "no-store, private")
             XCTAssertEqual(try $0.content.decode(PlayerRecovery.Proof.self).bytes, input.proof)
         }
+        let job = PlayerRecoveryMailJob()
+        var delivered: [PlayerRecoveryMailJob.Notice] = []
+        app.storage[EmailController.RecoveryMailTransport.self] = { recipient, notice in
+            XCTAssertEqual(recipient, input.email)
+            throw Abort(.badGateway)
+        }
+        try await job.deliverPending(on: app)
+        let retrying = try await rows.findOne(["_id": id]).get()
+        XCTAssertNotNil(retrying?[PlayerRecoveryMailJob.Notice.received.dueField] as? Date)
+        XCTAssertNil(retrying?[PlayerRecoveryMailJob.Notice.received.sentField])
+
+        app.storage[EmailController.RecoveryMailTransport.self] = { recipient, notice in
+            XCTAssertEqual(recipient, input.email)
+            delivered.append(notice)
+        }
+        try await job.deliverPending(on: app)
+        XCTAssertTrue(delivered.isEmpty)
+        try await job.deliverPending(on: app, now: Date().addingTimeInterval(301))
+        XCTAssertEqual(delivered, [.received])
         try await app.test(.POST, "admin/player-recovery/\(id)/decide", headers: headers, beforeRequest: {
-            try $0.content.encode(["decision": "rejected", "reason": "unreadable_proof"])
+            try $0.content.encode(PlayerRecovery.Decision(decision: "approved", reason: nil, player_id: selectedID, confirmed: true))
         }) {
             XCTAssertEqual($0.status, .ok)
         }
         try await app.test(.POST, "player-account/recovery/status", beforeRequest: {
             try $0.content.encode(PlayerRecovery.TrackingRequest(token: receipt))
         }) {
-            XCTAssertEqual(try $0.content.decode(PlayerRecovery.Progress.self).status, "rejected")
+            XCTAssertEqual(try $0.content.decode(PlayerRecovery.Progress.self).status, "approved")
         }
         try await app.test(.GET, "admin/attention-counts", headers: headers) {
             XCTAssertEqual(try $0.content.decode([String: Int].self)["recovery"], 0)
         }
         let reviewed = try await rows.findOne(["_id": id]).get()
-        XCTAssertEqual(reviewed?["status"] as? String, "rejected")
+        XCTAssertEqual(reviewed?["status"] as? String, "approved")
         XCTAssertNil(reviewed?["proof_ciphertext_v1"])
+        try await job.deliverPending(on: app)
+        try await job.deliverPending(on: app)
+        XCTAssertEqual(delivered, [.received, .approved])
     }
 }

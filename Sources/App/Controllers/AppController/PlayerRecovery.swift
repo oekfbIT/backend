@@ -1,6 +1,7 @@
 import Crypto
 import Fluent
 import MongoKitten
+import Queues
 import Vapor
 
 enum PlayerRecovery {
@@ -196,6 +197,7 @@ enum PlayerRecovery {
         document["proof_ciphertext_v1"] = encrypted.base64EncodedString()
         document["proof_type"] = type
         document["submission_proof_hash"] = hash
+        document[PlayerRecoveryMailJob.Notice.received.dueField] = entry.created_date
         try MongoCommentaryStore.check(try await rows.upsert(["$setOnInsert": document], where: ["_id": id]).get())
         guard let saved = try await rows.find(["_id": id]).project(["submission_proof_hash": 1]).limit(1).firstResult().get(),
               saved["submission_proof_hash"] as? String == hash else { throw Abort(.conflict) }
@@ -317,6 +319,7 @@ enum PlayerRecovery {
                 throw Abort(.badRequest, reason: "Bitte Identität und Profil zuerst abgleichen.")
             }
             values["player_id"] = playerID.uuidString
+            values[PlayerRecoveryMailJob.Notice.approved.dueField] = Date()
         case "rejected":
             guard let reason = input.reason, reasons.contains(reason) else {
                 throw Abort(.badRequest, reason: "Bitte wähle einen Ablehnungsgrund.")
@@ -341,5 +344,65 @@ enum PlayerRecovery {
         reviewers.get(":id", "proof", use: proof)
         reviewers.get(":id", "lookup", use: lookup)
         reviewers.post(":id", "decide", use: decide)
+    }
+}
+
+
+struct PlayerRecoveryMailJob: AsyncScheduledJob {
+    enum Notice: String, CaseIterable {
+        case received, approved
+
+        var dueField: String { "mail_\(rawValue)_due_at" }
+        var sentField: String { "mail_\(rawValue)_sent_at" }
+
+        var subject: String {
+            switch self {
+            case .received: return "Anfrage zur Spielerkonto-Wiederherstellung eingegangen"
+            case .approved: return "Spielerkonto-Wiederherstellung genehmigt"
+            }
+        }
+
+        var body: String {
+            switch self {
+            case .received:
+                return "Deine Anfrage zur Wiederherstellung deines ÖKFB-Spielerkontos ist eingegangen. Das ÖKFB-Team prüft deine Anfrage. Die Prüfung kann einige Werktage dauern."
+            case .approved:
+                return "Der ÖKFB hat deine Anfrage zur Wiederherstellung deines Spielerkontos genehmigt. Sobald der Zugang zu deinem bestehenden Spielerprofil eingerichtet ist, meldet sich der ÖKFB unter dieser E-Mail-Adresse mit den nächsten Schritten."
+            }
+        }
+    }
+
+    func run(context: QueueContext) async throws {
+        try await deliverPending(on: context.application)
+    }
+
+    func deliverPending(on app: Application, now: Date = Date()) async throws {
+        let service = DisciplineService(db: app.db)
+        let rows = try service.collection(PlayerRecovery.schema)
+        for notice in Notice.allCases {
+            var due: Document = [notice.dueField: ["$lte": now] as Document]
+            if notice == .approved {
+                due[Notice.received.dueField] = ["$exists": false] as Document
+            }
+            let batch = try await rows.find(due).project(["_id": 1, "email": 1])
+                .sort([notice.dueField: 1]).limit(50).allResults().get()
+            for row in batch {
+                guard let id = row["_id"] as? String, let email = row["email"] as? String else { continue }
+                var claim = due
+                claim["_id"] = id
+                let retryAt = Date().addingTimeInterval(300)
+                guard try await service.set(PlayerRecovery.schema, where: claim,
+                    changes: ["$set": [notice.dueField: retryAt] as Document]) else { continue }
+                do {
+                    try await EmailController().sendRecoveryNotice(app, to: email, notice: notice)
+                    _ = try await service.set(PlayerRecovery.schema, where: ["_id": id, notice.dueField: retryAt],
+                        changes: ["$set": [notice.sentField: Date()] as Document,
+                                  "$unset": [notice.dueField: 1] as Document])
+                } catch {
+                    app.logger.warning("Player recovery email delivery or confirmation failed; will retry.",
+                                       metadata: ["notice": .string(notice.rawValue)])
+                }
+            }
+        }
     }
 }
