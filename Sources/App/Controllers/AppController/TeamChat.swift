@@ -12,7 +12,13 @@ enum TeamChat {
     static let votes = "team_chat_votes"
     static var enabled: Bool { Environment.get("TEAM_CHAT_ENABLED")?.lowercased() == "true" }
 
-    struct Member { let team: UUID; let user: String; let name: String; let image: String? }
+    struct Member {
+        let team: UUID
+        let user: String
+        let name: String
+        let image: String?
+        var joinedAt: Date?
+    }
     struct Entry: Content {
         let _id: String; let team: String; let sender: String; let name: String; let image: String?
         let text: String; var options: [String]?; let created: Date
@@ -126,11 +132,29 @@ enum TeamChat {
         if user.type == .player {
             let (_, player) = try await PlayerAccounts.owner(req)
             guard !player.isFrozen, player.$team.id == teamID else { throw Abort(.forbidden) }
-            return Member(team: teamID, user: uid, name: player.name, image: player.image)
+            return try await playerMember(player, teamID: teamID, userID: uid, on: req.db)
         }
         guard user.type == .team, let team = try await Team.find(teamID, on: req.db), team.$user.id == user.id else { throw Abort(.forbidden) }
         return Member(team: teamID, user: uid, name: team.teamName, image: team.logo)
     }
+    static func playerMember(_ player: Player, teamID: UUID, userID: String, on db: Database) async throws -> Member {
+        let joinedAt: Date?
+        if let recorded = player.teamJoinedAt {
+            joinedAt = recorded
+        } else {
+            // Transfers completed before the player document recorded the join date.
+            let transfer = try await Transfer.query(on: db)
+                .filter(\.$player == player.requireID())
+                .filter(\.$team == teamID)
+                .filter(\.$status == .angenommen)
+                .filter(\.$completedAt != nil)
+                .sort(\.$completedAt, .descending)
+                .first()
+            joinedAt = transfer?.completedAt
+        }
+        return Member(team: teamID, user: userID, name: player.name, image: player.image, joinedAt: joinedAt)
+    }
+
     struct RosterPlayer: Content {
         let id: UUID
         let name: String
@@ -154,10 +178,11 @@ enum TeamChat {
 
     static func store(_ req: Request) -> DisciplineService { DisciplineService(db: req.db) }
     static func scope(_ member: Member) -> Document { ["team": member.team.uuidString] }
-    static func visibleMessages(_ member: Member, id: String? = nil) -> Document {
+    static func visibleMessages(_ member: Member, id: String? = nil, sinceJoining: Bool = true) -> Document {
         var query = scope(member)
         // Missing audience marks a legacy message, created before recipient tracking.
         query["audience"] = ["$in": [member.user, Null()] as Document] as Document
+        if sinceJoining, let joinedAt = member.joinedAt { query["created"] = ["$gt": joinedAt] as Document }
         if let id { query["_id"] = id }
         return query
     }
@@ -165,7 +190,7 @@ enum TeamChat {
     static func unread(_ m: Member, req: Request) async throws -> Int {
         let store = store(req)
         let row = try await store.collection(presence).findOne(["_id": key(m)]).get()
-        let last = row?["readAt"] as? Date ?? .distantPast
+        let last = max(row?["readAt"] as? Date ?? .distantPast, m.joinedAt ?? .distantPast)
         var query = visibleMessages(m)
         query["sender"] = ["$ne": m.user] as Document
         query["created"] = ["$gt": last] as Document
@@ -347,7 +372,7 @@ enum TeamChat {
     }
     @Sendable static func calendar(_ req: Request) async throws -> [CalendarAppointment] {
         let member = try await member(req)
-        var filter = visibleMessages(member)
+        var filter = visibleMessages(member, sinceJoining: false)
         filter["appointment.startsAt"] = ["$exists": true] as Document
         let entries = try await store(req).collection(messages).find(filter, as: Entry.self)
             .sort(["appointment.startsAt": 1, "_id": 1]).allResults().get()
@@ -363,7 +388,7 @@ enum TeamChat {
 
     @Sendable static func joinedAppointments(_ req: Request) async throws -> [ScheduledAppointment] {
         let member = try await member(req)
-        var filter = visibleMessages(member)
+        var filter = visibleMessages(member, sinceJoining: false)
         filter["attendees"] = member.user
         filter["appointment.startsAt"] = ["$exists": true] as Document
         let entries = try await store(req).collection(messages).find(filter, as: Entry.self)
@@ -376,7 +401,7 @@ enum TeamChat {
     @Sendable static func appointmentDetails(_ req: Request) async throws -> AppointmentDetails {
         let member = try await member(req)
         let id = try req.parameters.require("message")
-        guard let entry = try await store(req).collection(messages).findOne(visibleMessages(member, id: id), as: Entry.self).get(),
+        guard let entry = try await store(req).collection(messages).findOne(visibleMessages(member, id: id, sinceJoining: false), as: Entry.self).get(),
               let appointment = entry.appointment else { throw Abort(.notFound) }
         let attending = Set(entry.attendees ?? [])
         let attendees = try await participants(member, req: req, presenceRows: []).filter { attending.contains($0.id) }
@@ -388,7 +413,7 @@ enum TeamChat {
         let member = try await member(req)
         let id = try req.parameters.require("message")
         let input = try req.content.decode(RSVP.self)
-        var filter = visibleMessages(member, id: id)
+        var filter = visibleMessages(member, id: id, sinceJoining: false)
         filter["appointment.endsAt"] = ["$gt": Date()] as Document
         let update: Document = [input.attending ? "$addToSet" : "$pull": ["attendees": member.user] as Document]
         guard try await store(req).set(messages, where: filter, changes: update) else {

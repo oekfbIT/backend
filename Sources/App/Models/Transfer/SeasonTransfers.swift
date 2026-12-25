@@ -395,11 +395,12 @@ enum SeasonTransfers {
                 reservation.transferID = transferID
                 try await reservation.create(on: db)
             }
+            if admin || fromApplication { placeInDestinationSquad(player, for: transfer) }
             try await transfer.create(on: db)
-            if admin || fromApplication { player.$team.id = targetID }
             // When self-service is enabled, serialize requests with departures via the player document.
             if PlayerTransferRollout.enabled || includeDeparted { player.membershipRevision = UUID() }
             if admin || PlayerTransferRollout.enabled || includeDeparted { try await player.update(on: db) }
+            if admin { try await Recruiting.expirePending(for: playerID, on: db) }
             return transfer
         }
     }
@@ -488,8 +489,9 @@ enum SeasonTransfers {
                 try await releasePendingReservation(for: transfer, on: db)
                 transfer.completedAt = now
                 transfer.seasonID = try await primarySeason(for: target, on: db)?.id ?? transfer.seasonID
-                player.$team.id = transfer.team
+                placeInDestinationSquad(player, for: transfer)
                 try await player.update(on: db)
+                try await Recruiting.expirePending(for: transfer.player, on: db)
                 transfer.status = .angenommen
             } else {
                 try await releasePendingReservation(for: transfer, on: db)
@@ -505,6 +507,13 @@ enum SeasonTransfers {
             try await transfer.update(on: db)
             return transfer
         }
+    }
+
+    private static func placeInDestinationSquad(_ player: Player, for transfer: Transfer) {
+        transfer.originBank = player.bank == true
+        player.$team.id = transfer.team
+        player.teamJoinedAt = transfer.completedAt
+        player.bank = false
     }
 
     static func canRevoke(_ transfer: Transfer, on db: Database) async throws -> Bool {
@@ -544,6 +553,8 @@ enum SeasonTransfers {
         }
         try await claim.delete(on: db)
         player.$team.id = transfer.origin
+        player.teamJoinedAt = transfer.origin == nil ? nil : Date()
+        if let originBank = transfer.originBank { player.bank = originBank }
         try await player.update(on: db)
         transfer.status = .abgelehnt
         transfer.revokedAt = Date()

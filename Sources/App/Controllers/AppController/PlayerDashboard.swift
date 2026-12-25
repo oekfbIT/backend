@@ -56,8 +56,9 @@ extension PlayerAccounts {
         let id = try player.requireID()
         var chatUnread = 0
         if TeamChat.enabled, let teamID = player.$team.id {
-            let member = TeamChat.Member(team: teamID, user: try user.requireID().uuidString, name: player.name, image: player.image)
-            chatUnread = (try? await TeamChat.unread(member, req: req)) ?? 0
+            if let member = try? await TeamChat.playerMember(player, teamID: teamID, userID: user.requireID().uuidString, on: req.db) {
+                chatUnread = (try? await TeamChat.unread(member, req: req)) ?? 0
+            }
         }
         var club: Club?
         var fixture: Fixture?

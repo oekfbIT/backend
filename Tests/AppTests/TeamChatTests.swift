@@ -1,6 +1,7 @@
 @testable import App
 import Fluent
 import FluentMongoDriver
+import MongoKitten
 import XCTVapor
 
 final class TeamChatTests: XCTestCase {
@@ -164,6 +165,34 @@ final class TeamChatTests: XCTestCase {
         XCTAssertEqual(full?.canJoin, false)
         do { _ = try await TeamChat.joinNextMatch(req); XCTFail("The lineup cannot exceed 12 players") }
         catch let abort as Abort { XCTAssertEqual(abort.status, .conflict) }
+        let joinDate = Date().addingTimeInterval(1)
+        let transfer = Transfer(team: teamID, player: try player.requireID(), status: .angenommen,
+            playerName: player.name, playerImage: "", teamName: team.teamName, teamImage: "")
+        transfer.completedAt = joinDate
+        try await transfer.create(on: app.db)
+        // Older transfers lack the join timestamp on the player document.
+        player.teamJoinedAt = nil
+        try await player.update(on: app.db)
+        let justJoined = try await TeamChat.snapshot(req)
+        XCTAssertTrue(justJoined.messages.isEmpty)
+        XCTAssertEqual(justJoined.unread, 0)
+        do { _ = try await TeamChat.mediaFile(req); XCTFail("Pre-join attachments must not be accessible") }
+        catch let abort as Abort { XCTAssertEqual(abort.status, .notFound) }
+        let welcomeID = UUID()
+        let afterJoining = TeamChat.Entry(_id: welcomeID.uuidString, team: teamID.uuidString,
+            sender: try manager.requireID().uuidString, name: team.teamName, image: nil,
+            text: "Welcome", options: nil, created: joinDate.addingTimeInterval(1))
+        try await DisciplineService(db: app.db).insertOnce(TeamChat.messages, id: welcomeID,
+            fields: try BSONEncoder().encode(afterJoining))
+        let welcome = try await TeamChat.snapshot(req)
+        XCTAssertEqual(welcome.messages.map(\.id), [afterJoining._id])
+        XCTAssertEqual(welcome.unread, 1)
+        player.teamJoinedAt = joinDate
+        try await player.update(on: app.db)
+        try req.content.encode(TeamChat.Read(message: afterJoining._id))
+        _ = try await TeamChat.read(req)
+        let afterReading = try await TeamChat.status(req)
+        XCTAssertEqual(afterReading.unread, 0)
         player.$team.id = nil
         try await player.update(on: app.db)
         req.auth.login(playerUser)

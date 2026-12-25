@@ -234,6 +234,7 @@ final class SeasonRulesTests: XCTestCase {
         XCTAssertNotNil(completed.completedAt)
         let transferredPlayer = try await Player.find(crossLeaguePlayerID, on: app.db)
         XCTAssertEqual(transferredPlayer?.$team.id, crossLeagueTargetID)
+        XCTAssertEqual(transferredPlayer?.bank, false)
         let afterTransfer = try await SeasonTransfers.options(for: origin, on: app.db)
         XCTAssertFalse(afterTransfer.contains { $0.id == crossLeaguePlayerID })
         do {
@@ -248,6 +249,7 @@ final class SeasonRulesTests: XCTestCase {
         XCTAssertNotNil(revoked.revokedAt)
         let restored = try await Player.find(crossLeaguePlayerID, on: app.db)
         XCTAssertEqual(restored?.$team.id, originID)
+        XCTAssertEqual(restored?.bank, true)
         let replacement = try await SeasonTransfers.create(playerID: crossLeaguePlayerID, targetID: crossLeagueTargetID, req: req)
         _ = try await SeasonTransfers.respond(id: replacement.requireID(), accept: true, req: req, fromEmail: true)
 
@@ -342,6 +344,8 @@ final class SeasonRulesTests: XCTestCase {
         let override = try await SeasonTransfers.create(playerID: playerID, targetID: targetID, req: req, admin: true)
         XCTAssertEqual(override.adminOverride, true)
         XCTAssertEqual(override.seasonID, primary.id)
+        let transferredPlayer = try await Player.find(playerID, on: app.db)
+        XCTAssertEqual(transferredPlayer?.bank, false)
         let superseded = try await Transfer.find(pending.requireID(), on: app.db)
         XCTAssertEqual(superseded?.status, .abgelaufen)
         let eligibleAfterOverride = try await SeasonTransfers.options(for: origin, on: app.db)
@@ -349,7 +353,7 @@ final class SeasonRulesTests: XCTestCase {
         XCTAssertNotNil(override.completedAt)
     }
 
-    func testRecruitingMarketAllowsBrowsingAndEnforcesOpenWindowAndSingleApplication() async throws {
+    func testRecruitingAcceptExpiresOtherApplications() async throws {
         guard let port = Environment.get("SEASON_TEST_MONGO_PORT") else { throw XCTSkip("Isolated MongoDB required") }
         let app = Application(.testing)
         try app.databases.use(.mongo(connectionString: "mongodb://127.0.0.1:\(port)/oekfb_recruiting_\(UUID())"), as: .mongo)
@@ -361,15 +365,21 @@ final class SeasonRulesTests: XCTestCase {
             else { unsetenv("PLAYER_SELF_SERVICE_TRANSFERS_ENABLED") }
         }
         let league = UUID()
+        try await League(id: league, state: nil, teamcount: 6, code: "REC", name: "Recruiting Test", visibility: true)
+            .create(on: app.db)
         let origin = makeTeam(leagueID: league, name: "Old Team")
         let team = makeTeam(leagueID: league, name: "Recruiting Team")
         let manager = User(id: UUID(), userID: "manager", type: .team, firstName: "Team", lastName: "Manager", email: "manager@example.com", passwordHash: "hash")
         team.$user.id = manager.id
         try await origin.create(on: app.db)
         try await team.create(on: app.db)
-        let other = makeTeam(leagueID: league, name: "Other Team")
-        try await other.create(on: app.db)
-        let otherID = try other.requireID()
+        var otherIDs: [UUID] = []
+        for index in 1...4 {
+            let other = makeTeam(leagueID: league, name: "Other Team \(index)")
+            other.$user.id = manager.id
+            try await other.create(on: app.db)
+            otherIDs.append(try other.requireID())
+        }
         let teamID = try team.requireID()
         let player = try Player(sid: "RECRUIT", image: nil, team_oeid: nil, email: nil, name: "Applicant", number: "12",
                                 birthday: "", teamID: origin.requireID(), nationality: "", position: "", eligibility: .Spielberechtigt,
@@ -390,7 +400,7 @@ final class SeasonRulesTests: XCTestCase {
         req.auth.login(account)
         let market = try await Recruiting.market(req)
         XCTAssertFalse(market.transferOpen)
-        XCTAssertEqual(market.clubs.count, 3)
+        XCTAssertEqual(market.clubs.count, 6)
         XCTAssertEqual(market.clubs.filter(\.profile.open).map(\.id), [teamID.uuidString])
         try req.content.encode(Recruiting.Apply(note: "Ich möchte mitspielen."))
         do { _ = try await Recruiting.apply(req); XCTFail("Closed window must block new applications") }
@@ -398,12 +408,27 @@ final class SeasonRulesTests: XCTestCase {
         try await SeasonTransfers.setOpen(true, on: app.db)
         _ = try await Recruiting.apply(req)
         _ = try await Recruiting.apply(req)
-        req.parameters.set("teamId", to: otherID.uuidString)
-        do { _ = try await Recruiting.apply(req); XCTFail("A pending application must block applications to other teams") }
-        catch let abort as Abort { XCTAssertEqual(abort.status, .conflict) }
+        for otherID in otherIDs {
+            req.parameters.set("teamId", to: otherID.uuidString)
+            req.auth.login(manager)
+            try req.content.encode(Recruiting.Profile(open: true))
+            _ = try await Recruiting.save(req)
+            req.auth.login(account)
+            try req.content.encode(Recruiting.Apply(note: nil))
+            _ = try await Recruiting.apply(req)
+        }
         req.parameters.set("teamId", to: teamID.uuidString)
         let playerHistory = try await Recruiting.market(req)
-        XCTAssertEqual(playerHistory.applications.map(\.status), ["pending"])
+        XCTAssertEqual(playerHistory.applications.map(\.status), Array(repeating: "pending", count: 5))
+        let cancelTeam = try XCTUnwrap(otherIDs.first)
+        let toCancel = try XCTUnwrap(playerHistory.applications.first { $0.team == cancelTeam.uuidString })
+        req.parameters.set("id", to: toCancel.id)
+        _ = try await Recruiting.cancel(req)
+        _ = try await Recruiting.cancel(req)
+        req.parameters.set("teamId", to: cancelTeam.uuidString)
+        _ = try await Recruiting.apply(req)
+        req.parameters.set("teamId", to: teamID.uuidString)
+
         try await SeasonTransfers.setOpen(false, on: app.db)
 
         req.auth.login(manager)
@@ -421,11 +446,29 @@ final class SeasonRulesTests: XCTestCase {
         _ = try await Recruiting.accept(req)
         let moved = try await Player.find(playerID, on: app.db)
         XCTAssertEqual(moved?.$team.id, teamID)
+        XCTAssertEqual(moved?.bank, false)
         let transfers = try await Transfer.query(on: app.db).filter(\.$player == playerID).all()
         XCTAssertEqual(transfers.count, 1)
         XCTAssertEqual(transfers.first?.status, .angenommen)
         let resolved = try await Recruiting.settings(req)
         XCTAssertEqual(resolved.applications.first?.status, "accepted")
+        for otherID in otherIDs {
+            req.parameters.set("teamId", to: otherID.uuidString)
+            let otherInbox = try await Recruiting.settings(req)
+            let application = try XCTUnwrap(otherInbox.applications.first { $0.status != "cancelled" })
+            XCTAssertEqual(application.status, "expired")
+            req.parameters.set("id", to: application.id)
+            do { _ = try await Recruiting.accept(req); XCTFail("An expired application cannot be accepted") }
+            catch let abort as Abort { XCTAssertEqual(abort.status, .conflict) }
+        }
+        req.auth.login(account)
+        let finalHistory = try await Recruiting.market(req)
+        XCTAssertEqual(finalHistory.applications.filter { $0.status == "accepted" }.count, 1)
+        XCTAssertEqual(finalHistory.applications.filter { $0.status == "expired" }.count, 4)
+        XCTAssertEqual(finalHistory.applications.first { $0.id == toCancel.id }?.status, "cancelled")
+        req.parameters.set("id", to: try XCTUnwrap(finalHistory.applications.first { $0.status == "accepted" }?.id))
+        do { _ = try await Recruiting.cancel(req); XCTFail("An accepted application cannot be cancelled") }
+        catch let abort as Abort { XCTAssertEqual(abort.status, .conflict) }
     }
 
     func testDepartedPlayerWaitsForOpenWindowAndCanTransferOnce() async throws {

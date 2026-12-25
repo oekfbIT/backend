@@ -119,6 +119,7 @@ extension PlayerAccounts {
             }
             try await DisciplineService(db: db).transferOpenFines(playerID: id, teamID: input.teamId)
             player.$team.id = nil
+            player.teamJoinedAt = nil
             player.team_oeid = nil
             player.isCaptain = false
             player.bank = false

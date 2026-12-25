@@ -73,6 +73,7 @@ enum Recruiting {
         let player = protected.grouped("player-account", "recruiting")
         player.get(use: market)
         player.post(":teamId", "apply", use: apply)
+        player.post("applications", ":id", "cancel", use: cancel)
     }
 
     static func profile(_ id: String, on db: Database) async throws -> Profile {
@@ -148,12 +149,9 @@ enum Recruiting {
             }
             try await PlayerDebtWallet(db: db).requireClear(playerID)
             let store = DisciplineService(db: db)
-            if let pending = try await store.collection(applications).findOne([
-                "player": playerID.uuidString, "status": "pending"
-            ], as: Application.self).get() {
-                if pending.team == target.uuidString { return nil }
-                throw Abort(.conflict, reason: "Du hast bereits eine offene Bewerbung.")
-            }
+            if try await store.collection(applications).findOne([
+                "player": playerID.uuidString, "team": target.uuidString, "status": "pending"
+            ]).get() != nil { return nil }
             guard try await SeasonTransfers.isOpen(on: db) else {
                 throw Abort(.forbidden, reason: "Das Transferfenster ist geschlossen.")
             }
@@ -203,6 +201,33 @@ enum Recruiting {
         }
     }
 
+    @Sendable static func cancel(_ req: Request) async throws -> HTTPStatus {
+        let (_, player) = try await PlayerAccounts.owner(req)
+        let id = try req.parameters.require("id", as: UUID.self)
+        let store = DisciplineService(db: req.db)
+        let ownerFilter: Document = ["_id": id.uuidString, "player": try player.requireID().uuidString]
+        var pendingFilter = ownerFilter
+        pendingFilter["status"] = "pending"
+        if try await store.set(applications, where: pendingFilter,
+            changes: ["$set": ["status": "cancelled"] as Document]) { return .noContent }
+        guard let row = try await store.collection(applications).findOne(ownerFilter, as: Application.self).get() else {
+            throw Abort(.notFound)
+        }
+        guard row.status == "cancelled" else {
+            throw Abort(.conflict, reason: "Diese Bewerbung ist nicht mehr offen.")
+        }
+        return .noContent
+    }
+
+    static func expirePending(for playerID: UUID, on db: Database) async throws {
+        let collection = try DisciplineService(db: db).collection(applications)
+        let result = try await collection.updateMany(
+            where: ["player": playerID.uuidString, "status": "pending"],
+            to: ["$set": ["status": "expired"] as Document]
+        ).get()
+        try MongoCommentaryStore.check(result)
+    }
+
     @Sendable static func accept(_ req: Request) async throws -> HTTPStatus {
         try PlayerTransferRollout.requireEnabled()
         let teamID = try req.parameters.require("teamId", as: UUID.self)
@@ -221,9 +246,12 @@ enum Recruiting {
                 throw Abort(.conflict, reason: "Die Bewerbung ist nicht mehr aktuell.")
             }
             let transfer = try await SeasonTransfers.completeApplication(playerID: playerID, teamID: teamID, req: req, on: db)
-            guard try await store.set(applications, where: filter, changes: ["$set": [
+            var pendingFilter = filter
+            pendingFilter["status"] = "pending"
+            guard try await store.set(applications, where: pendingFilter, changes: ["$set": [
                 "status": "accepted", "transfer": try transfer.requireID().uuidString
             ] as Document]) else { throw Abort(.conflict) }
+            try await expirePending(for: playerID, on: db)
         }
         return .noContent
     }

@@ -41,6 +41,7 @@ final class Player: Model, Content, Codable {
     @OptionalField(key: FieldKeys.identification) var identification: String?
     @OptionalField(key: FieldKeys.status) var status: Bool?
     @OptionalField(key: FieldKeys.isCaptain) var isCaptain: Bool?
+    @OptionalField(key: "teamJoinedAt") var teamJoinedAt: Date?
     @OptionalField(key: FieldKeys.bank) var bank: Bool?
     @OptionalField(key: FieldKeys.transferred) var transferred: Bool?
     @OptionalField(key: FieldKeys.blockdate) var blockdate: Date?
@@ -108,6 +109,7 @@ final class Player: Model, Content, Codable {
         self.status = status
         self.isCaptain = isCaptain
         self.bank = bank
+        self.teamJoinedAt = teamID == nil ? nil : Date()
         self.blockdate = blockdate
         self.nameLower = name.lowercased()
     }

@@ -102,6 +102,7 @@ final class Transfer: Model, Content {
     @OptionalField(key: "adminOverride") var adminOverride: Bool?
     @OptionalField(key: "withdrawn") var withdrawn: Bool?
     @OptionalField(key: "completedAt") var completedAt: Date?
+    @OptionalField(key: "originBank") var originBank: Bool?
     @OptionalField(key: "revokedAt") var revokedAt: Date?
 
     // Keep this non-optional because DB column is required
