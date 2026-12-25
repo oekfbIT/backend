@@ -13,6 +13,9 @@ extension AppController {
         let targetType: FollowTargetType
         let targetId: UUID
         let name: String
+        let image: String?
+        let homeLogo: String?
+        let awayLogo: String?
         let isActive: Bool
     }
 
@@ -59,8 +62,8 @@ extension AppController {
             .all()
         var items: [FollowItem] = []
         for row in rows {
-            guard let name = try await followTargetName(row.targetType, id: row.targetId, on: req.db) else { continue }
-            items.append(try followItem(row, name: name))
+            guard let target = try await followTarget(row.targetType, id: row.targetId, on: req.db) else { continue }
+            items.append(try followItem(row, target: target))
         }
         return FollowList(items: items)
     }
@@ -68,8 +71,8 @@ extension AppController {
     private func upsertFollow(req: Request) async throws -> FollowItem {
         let owner = try followOwner(req)
         let input = try req.content.decode(FollowRequest.self)
-        let name = try await followTargetName(input.targetType, id: input.targetId, on: req.db)
-        guard !input.isActive || name != nil else {
+        let target = try await followTarget(input.targetType, id: input.targetId, on: req.db)
+        guard !input.isActive || target != nil else {
             throw Abort(.notFound, reason: "Dieses Profil oder Spiel kann nicht mehr abonniert werden.")
         }
 
@@ -80,20 +83,20 @@ extension AppController {
         if let existing = try await query.first() {
             existing.isActive = input.isActive
             try await existing.update(on: req.db)
-            return try followItem(existing, name: name ?? "")
+            return try followItem(existing, target: target)
         }
 
         let row = FollowSubscription(guestId: owner, targetType: input.targetType,
                                      targetId: input.targetId, isActive: input.isActive)
         do {
             try await row.create(on: req.db)
-            return try followItem(row, name: name ?? "")
+            return try followItem(row, target: target)
         } catch {
             // A concurrent first follow can win the unique insert.
             guard let existing = try await query.first() else { throw error }
             existing.isActive = input.isActive
             try await existing.update(on: req.db)
-            return try followItem(existing, name: name ?? "")
+            return try followItem(existing, target: target)
         }
     }
 
@@ -126,21 +129,36 @@ extension AppController {
         return .noContent
     }
 
-    private func followItem(_ row: FollowSubscription, name: String) throws -> FollowItem {
-        try FollowItem(id: row.requireID(), targetType: row.targetType, targetId: row.targetId,
-                       name: name, isActive: row.isActive)
+    private struct FollowTarget {
+        let name: String
+        var image: String?
+        var homeLogo: String?
+        var awayLogo: String?
     }
 
-    private func followTargetName(_ type: FollowTargetType, id: UUID, on db: Database) async throws -> String? {
+    private func followItem(_ row: FollowSubscription, target: FollowTarget?) throws -> FollowItem {
+        try FollowItem(id: row.requireID(), targetType: row.targetType, targetId: row.targetId,
+                       name: target?.name ?? "", image: target?.image, homeLogo: target?.homeLogo,
+                       awayLogo: target?.awayLogo, isActive: row.isActive)
+    }
+
+    private func followTarget(_ type: FollowTargetType, id: UUID, on db: Database) async throws -> FollowTarget? {
         switch type {
-        case .team: return try await Team.find(id, on: db)?.teamName
-        case .player: return try await Player.find(id, on: db)?.name
-        case .league: return try await League.find(id, on: db)?.name
+        case .team:
+            guard let team = try await Team.find(id, on: db) else { return nil }
+            return FollowTarget(name: team.teamName, image: team.logo)
+        case .player:
+            guard let player = try await Player.find(id, on: db) else { return nil }
+            return FollowTarget(name: player.name, image: player.image)
+        case .league:
+            guard let league = try await League.find(id, on: db) else { return nil }
+            return FollowTarget(name: league.name, image: league.logo)
         case .match:
             guard let match = try await Match.query(on: db)
                 .filter(\.$id == id).with(\.$homeTeam).with(\.$awayTeam).first(),
                 match.acceptsMatchFollows else { return nil }
-            return "\(match.homeTeam.teamName) – \(match.awayTeam.teamName)"
+            return FollowTarget(name: "\(match.homeTeam.teamName) – \(match.awayTeam.teamName)",
+                                homeLogo: match.homeTeam.logo, awayLogo: match.awayTeam.logo)
         }
     }
 }
