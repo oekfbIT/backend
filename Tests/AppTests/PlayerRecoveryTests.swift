@@ -11,6 +11,9 @@ final class PlayerRecoveryTests: XCTestCase {
             throw XCTSkip("Requires local MongoDB and an identity proof test key")
         }
         let savedContent = ContentConfiguration.global
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        ContentConfiguration.global.use(encoder: encoder, for: .json)
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         ContentConfiguration.global.use(decoder: decoder, for: .json)
@@ -50,7 +53,9 @@ final class PlayerRecoveryTests: XCTestCase {
             XCTAssertEqual($0.status, .unauthorized)
         }
         try await app.test(.GET, "admin/player-recovery", headers: headers) {
-            let page = try $0.content.decode(PlayerRecovery.Page.self, using: JSONDecoder())
+            let responseDecoder = JSONDecoder()
+            responseDecoder.dateDecodingStrategy = .iso8601
+            let page = try $0.content.decode(PlayerRecovery.Page.self, using: responseDecoder)
             XCTAssertEqual(page.pending, 1)
             XCTAssertEqual(page.rows.first?.id, id)
             XCTAssertFalse($0.body.string.contains("proof_ciphertext"))
