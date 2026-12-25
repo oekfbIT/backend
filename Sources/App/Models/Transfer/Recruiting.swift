@@ -12,7 +12,14 @@ enum Recruiting {
         var requirements: String?
         var costs: String?
     }
-    struct Club: Content { let id: String; let name: String; let logo: String; let profile: Profile }
+    struct Club: Content {
+        let id: String
+        let name: String
+        let logo: String
+        let profile: Profile
+        let leagueID: UUID?
+        let leagueName: String?
+    }
     struct Apply: Content { let note: String? }
     struct Application: Content {
         let _id: String
@@ -110,12 +117,13 @@ enum Recruiting {
         guard !player.isFrozen else { throw Abort(.forbidden) }
         let store = DisciplineService(db: req.db)
         let candidates = try await store.collection(profiles).find().allResults().get()
-        let teams = try await Team.query(on: req.db).sort(\.$teamName).all()
+        let teams = try await Team.query(on: req.db).with(\.$league).sort(\.$teamName).all()
         let byID = Dictionary(uniqueKeysWithValues: candidates.compactMap { row in (row["_id"] as? String).map { ($0, row) } })
         let clubs = try teams.map { team -> Club in
             let id = try team.requireID().uuidString
             let profile = try byID[id].map { try BSONDecoder().decode(Profile.self, from: $0) } ?? Profile(open: false)
-            return Club(id: id, name: team.teamName, logo: team.logo, profile: profile)
+            return Club(id: id, name: team.teamName, logo: team.logo, profile: profile,
+                        leagueID: team.$league.id, leagueName: team.league?.name)
         }
         let history = try await store.collection(applications).find(["player": try player.requireID().uuidString], as: Application.self)
             .sort(["created": -1]).allResults().get()
