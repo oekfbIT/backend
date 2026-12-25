@@ -64,8 +64,60 @@ final class PulseCommunityTests: XCTestCase {
         }
         let tipCount = try await store.collection(PulseTip.collection).count().get()
         XCTAssertEqual(tipCount, 1)
+
+        let appPath = "/app/pulse/tips"
+        let install = UUID(), otherInstall = UUID(), leagueID = try league.requireID()
+        func appTip(_ device: UUID, _ home: Int, _ away: Int) -> PulseCommunityController.AppTipSubmit {
+            .init(matchId: id, device: device, homeGoals: home, awayGoals: away)
+        }
+        try app.test(.GET, "\(appPath)/leagues") { response in
+            XCTAssertEqual(response.status, .ok)
+            XCTAssertEqual(try response.content.decode([AppModels.AppLeagueOverview].self).first?.id, leagueID)
+        }
+        try app.test(.POST, "\(appPath)/submit", beforeRequest: { try $0.content.encode(appTip(install, 21, 0)) }) {
+            XCTAssertEqual($0.status, .badRequest)
+        }
+        for goals in [2, 5] {
+            try app.test(.POST, "\(appPath)/submit", beforeRequest: { try $0.content.encode(appTip(install, goals, 1)) }) { response in
+                XCTAssertEqual(response.status, .ok)
+                let result = try response.content.decode(PulseCommunityController.AppTipState.self)
+                XCTAssertEqual(result.mine?.home, 2)
+                XCTAssertEqual(result.community.total, 2)
+                XCTAssertFalse(response.body.string.contains(install.uuidString))
+            }
+        }
+        try app.test(.POST, "\(appPath)/submit", beforeRequest: { try $0.content.encode(appTip(otherInstall, 0, 0)) }) {
+            XCTAssertEqual($0.status, .ok)
+        }
+        try app.test(.POST, tPath, beforeRequest: { try $0.content.encode(tip("matchStats")) }) {
+            XCTAssertEqual(try $0.content.decode(PulseCommunityController.TipStats.self).n, 3)
+        }
+        match.details.date = Date.viennaNow.addingTimeInterval(-3600)
+        try await match.update(on: app.db)
+        try app.test(.POST, "\(appPath)/submit", beforeRequest: { try $0.content.encode(appTip(UUID(), 1, 1)) }) {
+            XCTAssertEqual($0.status, .conflict)
+        }
         match.status = .done; match.score = .init(home: 2, away: 1)
         try await match.update(on: app.db)
+        let round = PulseCommunityController.AppTipRoundRequest(leagueId: leagueID, gameday: nil, device: install)
+        try app.test(.POST, "\(appPath)/round", beforeRequest: { try $0.content.encode(round) }) { response in
+            XCTAssertEqual(response.status, .ok)
+            let result = try response.content.decode(PulseCommunityController.AppTipRound.self)
+            let fixture = try XCTUnwrap(result.matches.first)
+            XCTAssertEqual(result.gamedays, [1])
+            XCTAssertEqual(result.gameday, 1)
+            XCTAssertFalse(fixture.tip.open)
+            XCTAssertEqual(fixture.tip.actual?.home, 2)
+            XCTAssertEqual(fixture.tip.points, 4)
+            XCTAssertEqual(fixture.tip.community.home, 2)
+            XCTAssertEqual(fixture.tip.community.draw, 1)
+        }
+        try app.test(.POST, "\(appPath)/submit", beforeRequest: { try $0.content.encode(appTip(UUID(), 1, 1)) }) {
+            XCTAssertEqual($0.status, .conflict)
+        }
+        try app.test(.POST, "\(appPath)/submit", beforeRequest: { try $0.content.encode(appTip(install, 3, 1)) }) {
+            XCTAssertEqual(try $0.content.decode(PulseCommunityController.AppTipState.self).mine?.home, 2)
+        }
         try app.test(.POST, tPath, beforeRequest: { try $0.content.encode(tip("tip", 4)) }) { XCTAssertEqual($0.status, .conflict) }
         try app.test(.POST, tPath, beforeRequest: { try $0.content.encode(tip("mine")) }) { response in
             XCTAssertEqual(response.status, .ok)
@@ -75,7 +127,9 @@ final class PulseCommunityTests: XCTestCase {
         }
         try app.test(.POST, tPath, beforeRequest: { try $0.content.encode(tip("leaderboard")) }) { response in
             XCTAssertEqual(response.status, .ok)
-            XCTAssertEqual(try response.content.decode(PulseCommunityController.Leaderboard.self).rows.first?.points, 4)
+            let result = try response.content.decode(PulseCommunityController.Leaderboard.self)
+            XCTAssertEqual(result.rows.first?.points, 4)
+            XCTAssertEqual(result.players, 1)
         }
         match.score = .init(home: 3, away: 0); try await match.update(on: app.db)
         try app.test(.POST, tPath, beforeRequest: { try $0.content.encode(tip("mine")) }) { response in

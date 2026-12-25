@@ -25,12 +25,12 @@ extension AppController {
 
 //        league.get(":leagueID", "table", use: getLeagueTableByID)
         league.get(":leagueID", "table", use: getLeagueCurrentSeasonTable_CLONE)
-        league.get("primary", use: getAllPrimaryLeagueOverviews)
+        league.get("primary", use: Self.getAllPrimaryLeagueOverviews)
     }
 
     
     // GET /app/league/primary
-    func getAllPrimaryLeagueOverviews(req: Request) async throws -> [AppModels.AppLeagueOverview] {
+    static func getAllPrimaryLeagueOverviews(req: Request) async throws -> [AppModels.AppLeagueOverview] {
         // 1️⃣ Fetch all primary seasons and preload their leagues
         let primarySeasons = try await Season.query(on: req.db)
             .filter(\.$primary == true)

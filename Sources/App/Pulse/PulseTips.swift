@@ -23,9 +23,10 @@ struct PulseTip: Codable {
     var legacyAway: Int? = nil
     var legacyPoints: Int? = nil
     var legacyVoid: Bool? = nil
+    var anonymous: Bool? = nil
 
     enum CodingKeys: String, CodingKey {
-        case id = "_id", matchId, deviceKey, nick, league, seasonId, hs, awayGoals, kickoff, home, away, homeLogo, awayLogo, updatedAt, notified, legacyHome, legacyAway, legacyPoints, legacyVoid
+        case id = "_id", matchId, deviceKey, nick, league, seasonId, hs, awayGoals, kickoff, home, away, homeLogo, awayLogo, updatedAt, notified, legacyHome, legacyAway, legacyPoints, legacyVoid, anonymous
     }
 }
 
@@ -91,34 +92,48 @@ extension PulseCommunityController {
         return sanitized
     }
 
-    private func publicMatch(_ id: UUID, req: Request) async throws -> (Match, Season, League) {
+    func publicMatch(_ id: UUID, req: Request) async throws -> (Match, Season, League) {
         guard let match = try await Match.find(id, on: req.db), let sid = match.$season.id,
               let season = try await Season.find(sid, on: req.db), let lid = season.$league.id,
               let league = try await League.find(lid, on: req.db), league.visibility == true else { throw Abort(.notFound) }
         return (match, season, league)
+    }
+
+    static func tipIsOpen(_ match: Match, kickoff: Date?, now: Date) -> Bool {
+        match.status == .pending && (kickoff.map { $0 > now } ?? false)
+    }
+
+    static func officialTipScore(_ match: Match) -> Score? {
+        [.completed, .submitted, .done].contains(match.status) ? match.score : nil
+    }
+
+    static func tipIsVoid(_ match: Match) -> Bool {
+        match.status == .cancelled || match.status == .abbgebrochen
     }
     private func tipRecord(req: Request, input: TipRequest) async throws -> TipPublic {
         guard let id = input.matchId, let h = input.hs, let a = input.as, let nick = input.nick else { throw Abort(.badRequest) }
         let key = try Self.deviceKey(input.device)
         let name = try Self.validateTip(hs: h, away: a, nick: nick)
         let (match, season, league) = try await publicMatch(id, req: req)
-        guard match.status == .pending, let kickoff = PulseStore.kickoff(match.details.date), kickoff > Date() else { throw Abort(.conflict, reason: "Die Tippfrist ist abgelaufen.") }
+        guard let kickoff = PulseStore.kickoff(match.details.date), Self.tipIsOpen(match, kickoff: kickoff, now: Date()) else { throw Abort(.conflict, reason: "Die Tippfrist ist abgelaufen.") }
         let home = try await match.$homeTeam.get(on: req.db)
         let away = try await match.$awayTeam.get(on: req.db)
         let recordID = PulseStore.key(id.uuidString, key)
         let row = PulseTip(id: recordID, matchId: id, deviceKey: key, nick: name, league: league.code ?? "", seasonId: season.id, hs: h, awayGoals: a, kickoff: kickoff,
             home: home.teamName, away: away.teamName, homeLogo: home.logo, awayLogo: away.logo, updatedAt: Date(), notified: false)
         // Catch a start/status change while loading related records. The score is validated against the official match on every read.
-        guard let latest = try await Match.find(id, on: req.db), latest.status == .pending,
-              let date = PulseStore.kickoff(latest.details.date), date > Date() else { throw Abort(.conflict, reason: "Die Tippfrist ist abgelaufen.") }
+        guard let latest = try await Match.find(id, on: req.db),
+              Self.tipIsOpen(latest, kickoff: PulseStore.kickoff(latest.details.date), now: Date()) else {
+            throw Abort(.conflict, reason: "Die Tippfrist ist abgelaufen.")
+        }
         try await PulseStore(db: req.db).save(row, collection: PulseTip.collection, id: recordID)
         return Self.project(row, match: latest)
     }
 
     static func project(_ tip: PulseTip, match: Match?) -> TipPublic {
-        let played = match.map { [.completed, .submitted, .done].contains($0.status) } ?? false
-        let h = played ? match?.score.home : match == nil ? tip.legacyHome : nil
-        let a = played ? match?.score.away : match == nil ? tip.legacyAway : nil
+        let score = match.flatMap(officialTipScore)
+        let h = match == nil ? tip.legacyHome : score?.home
+        let a = match == nil ? tip.legacyAway : score?.away
         let void = match?.status == .cancelled || (match == nil && (tip.legacyVoid ?? (tip.legacyPoints == nil)))
         let points = void ? nil : h.flatMap { rh in a.map { predictionPoints(tip.hs, tip.awayGoals, rh, $0) } } ?? (match == nil ? tip.legacyPoints : nil)
         return .init(matchId: tip.matchId, league: tip.league, hs: tip.hs, as: tip.awayGoals, nick: tip.nick,
@@ -175,7 +190,8 @@ extension PulseCommunityController {
         }
     }
     private func leaderboard(input: TipRequest, req: Request) async throws -> Leaderboard {
-        let filter: Document = (input.league ?? "").isEmpty ? [:] : ["league": input.league!]
+        var filter: Document = ["anonymous": ["$ne": true] as Document]
+        if let league = input.league, !league.isEmpty { filter["league"] = league }
         let rows = try await PulseStore(db: req.db).collection(PulseTip.collection).find(filter, as: PulseTip.self).allResults().get()
         let projected = try await projections(rows, req: req)
         let activeSeasons = Set(try await Season.query(on: req.db).filter(\.$primary == true).all().compactMap(\.id))
