@@ -98,6 +98,7 @@ enum TeamChat {
         protected.post("team-chat", "device", use: registerPush)
         let group = protected.grouped("team-chat", ":teamId")
         group.get("status", use: status)
+        group.get("roster", use: roster)
         group.get(use: snapshot)
         group.get("details", use: details)
         group.get("calendar", use: calendar)
@@ -129,6 +130,27 @@ enum TeamChat {
         guard user.type == .team, let team = try await Team.find(teamID, on: req.db), team.$user.id == user.id else { throw Abort(.forbidden) }
         return Member(team: teamID, user: uid, name: team.teamName, image: team.logo)
     }
+    struct RosterPlayer: Content {
+        let id: UUID
+        let name: String
+        let image: String?
+        let position: String
+        let bank: Bool
+    }
+
+    @Sendable static func roster(_ req: Request) async throws -> [RosterPlayer] {
+        let access = try await member(req, requireEnabled: false)
+        let players = try await Player.query(on: req.db)
+            .filter(\.$team.$id == access.team)
+            .filter(\.$frozenHistoryTargetID == nil)
+            .sort(\.$name)
+            .all()
+        return try players.map { player in
+            RosterPlayer(id: try player.requireID(), name: player.name, image: player.image,
+                position: player.position, bank: player.bank == true)
+        }
+    }
+
     static func store(_ req: Request) -> DisciplineService { DisciplineService(db: req.db) }
     static func scope(_ member: Member) -> Document { ["team": member.team.uuidString] }
     static func visibleMessages(_ member: Member, id: String? = nil) -> Document {
