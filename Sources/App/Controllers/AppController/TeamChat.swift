@@ -77,6 +77,11 @@ enum TeamChat {
         let created: Date
         let appointment: Appointment
     }
+    struct CalendarAppointment: Content {
+        let event: ScheduledAppointment
+        let joined: Bool
+        let attendeeCount: Int
+    }
     struct AppointmentDetails: Content {
         let event: ScheduledAppointment
         let me: String
@@ -95,6 +100,7 @@ enum TeamChat {
         group.get("status", use: status)
         group.get(use: snapshot)
         group.get("details", use: details)
+        group.get("calendar", use: calendar)
         group.get("appointments", use: joinedAppointments)
         group.get("appointments", ":message", use: appointmentDetails)
         group.get("next-match", use: nextMatch)
@@ -314,6 +320,22 @@ enum TeamChat {
         try MongoCommentaryStore.check(result)
         return .noContent
     }
+    @Sendable static func calendar(_ req: Request) async throws -> [CalendarAppointment] {
+        let member = try await member(req)
+        var filter = visibleMessages(member)
+        filter["appointment.startsAt"] = ["$exists": true] as Document
+        let entries = try await store(req).collection(messages).find(filter, as: Entry.self)
+            .sort(["appointment.startsAt": 1, "_id": 1]).allResults().get()
+        return entries.compactMap { entry in
+            guard let appointment = entry.appointment else { return nil }
+            let attendees = entry.attendees ?? []
+            return CalendarAppointment(
+                event: ScheduledAppointment(id: entry._id, text: entry.text, created: entry.created, appointment: appointment),
+                joined: attendees.contains(member.user), attendeeCount: attendees.count
+            )
+        }
+    }
+
     @Sendable static func joinedAppointments(_ req: Request) async throws -> [ScheduledAppointment] {
         let member = try await member(req)
         var filter = visibleMessages(member)
