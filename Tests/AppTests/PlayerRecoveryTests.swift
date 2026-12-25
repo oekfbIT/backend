@@ -38,10 +38,18 @@ final class PlayerRecoveryTests: XCTestCase {
         try await session.create(on: app.db)
         let headers: HTTPHeaders = ["Authorization": "Bearer " + session.value]
 
+        let selectedID = UUID()
+        for (id, name) in [(UUID(), "Test Player"), (selectedID, "Selected Profile"), (UUID(), "Another Profile")] {
+            let profile = Player(id: id, sid: "123456", image: "https://example.org/player.png", team_oeid: nil,
+                email: nil, name: name, number: "", birthday: "1990", teamID: nil, nationality: "AT",
+                position: "Feldspieler", eligibility: .Spielberechtigt, registerDate: "", identification: nil, status: true)
+            try await profile.create(on: app.db)
+        }
+
         let source = Data([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]) + Data(repeating: 42, count: 4 * 1024 * 1024 - 8)
         let input = PlayerRecovery.Input(first_name: "Test", last_name: "Player", birth_date: "1990-01-01",
             nationality: "AT", email: "recovery@example.org", phone: "0123456789", sid: "123456",
-            submission_key: UUID(), proof: source.base64EncodedString())
+            submission_key: UUID(), proof: source.base64EncodedString(), selected_player_id: selectedID)
         var receipts: [String] = []
         for _ in 0..<2 {
             try await app.test(.POST, "player-account/recovery", beforeRequest: { try $0.content.encode(input) }) {
@@ -74,6 +82,12 @@ final class PlayerRecoveryTests: XCTestCase {
         let stored = try await rows.findOne(["_id": id]).get()
         let ciphertext = try XCTUnwrap(stored?["proof_ciphertext_v1"] as? String)
         XCTAssertNotEqual(ciphertext, input.proof)
+        XCTAssertEqual(stored?["selected_player_id"] as? String, selectedID.uuidString)
+        try await app.test(.GET, "admin/player-recovery/\(id)/lookup", headers: headers) {
+            let matches = try $0.content.decode(PlayerRecovery.ProfileMatches.self)
+            XCTAssertEqual(matches.candidates.count, 3)
+            XCTAssertEqual(matches.player?.id, selectedID)
+        }
         try await app.test(.GET, "admin/player-recovery/\(id)/proof") {
             XCTAssertEqual($0.status, .unauthorized)
         }
@@ -83,6 +97,7 @@ final class PlayerRecoveryTests: XCTestCase {
             let page = try $0.content.decode(PlayerRecovery.Page.self, using: responseDecoder)
             XCTAssertEqual(page.pending, 1)
             XCTAssertEqual(page.rows.first?.id, id)
+            XCTAssertEqual(page.rows.first?.profile_image, "https://example.org/player.png")
             XCTAssertFalse($0.body.string.contains("proof_ciphertext"))
         }
         try await app.test(.GET, "admin/player-recovery/\(id)/proof", headers: headers) {

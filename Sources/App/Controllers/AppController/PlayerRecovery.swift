@@ -18,6 +18,7 @@ enum PlayerRecovery {
         let sid: String
         let submission_key: UUID
         let proof: String
+        var selected_player_id: UUID? = nil
     }
 
     struct Receipt: Content {
@@ -44,6 +45,8 @@ enum PlayerRecovery {
         let sid: String
         let created_date: Date
         let status: String
+        var selected_player_id: String?
+        var profile_image: String?
         var reason: String?
         var player_id: UUID?
         var decided_at: Date?
@@ -67,6 +70,15 @@ enum PlayerRecovery {
         let id: UUID
         let name: String
         let birthday: String
+        let image: String?
+        let nationality: String
+        let position: String
+        let teamName: String?
+    }
+
+    struct ProfileMatches: Content {
+        let player: Profile?
+        let candidates: [Profile]
     }
 
     struct Decision: Content {
@@ -167,11 +179,18 @@ enum PlayerRecovery {
         }
         let recent = try await rows.count(["email": email, "created_date": ["$gte": Date().addingTimeInterval(-3600)] as Document]).get()
         guard recent < 3 else { throw Abort(.tooManyRequests, reason: "Zu viele Anfragen. Bitte versuche es später erneut.") }
+        if let selectedID = input.selected_player_id {
+            guard let player = try await Player.find(selectedID, on: req.db),
+                  !player.isFrozen, player.sid == sid else {
+                throw Abort(.conflict, reason: "Das ausgewählte Profil passt nicht mehr zur Spieler-ID. Bitte wähle es erneut aus.")
+            }
+        }
         let type = try fileType(bytes)
         let sealed = try AES.GCM.seal(bytes, using: key(), authenticating: context(id: id, type: type))
         guard let encrypted = sealed.combined else { throw Abort(.internalServerError) }
         let entry = Case(id: id, first_name: first, last_name: last, birth_date: input.birth_date,
-            nationality: nationality, email: email, phone: phone, sid: sid, created_date: Date(), status: "pending")
+            nationality: nationality, email: email, phone: phone, sid: sid, created_date: Date(), status: "pending",
+            selected_player_id: input.selected_player_id?.uuidString)
         var document = try BSONEncoder().encode(entry)
         document["_id"] = id
         document["proof_ciphertext_v1"] = encrypted.base64EncodedString()
@@ -194,7 +213,31 @@ enum PlayerRecovery {
         let filter: Document = state.flatMap { ["pending", "approved", "rejected"].contains($0) ? ["status": $0] : nil } ?? [:]
         let results = try await rows.find(filter).project(["proof_ciphertext_v1": 0, "proof_type": 0, "submission_proof_hash": 0])
             .sort(["created_date": -1, "_id": 1]).skip(offset).limit(26).decode(Case.self).allResults().get()
-        return try await Page(rows: Array(results.prefix(25)), total: total, pending: pending,
+        let visible = Array(results.prefix(25))
+        let selectedIDs = Set(visible.compactMap { $0.player_id ?? $0.selected_player_id.flatMap(UUID.init(uuidString:)) })
+        let images: [UUID: String]
+        if selectedIDs.isEmpty {
+            images = [:]
+        } else {
+            let players = try await Player.query(on: req.db)
+                .filter(\.$id ~~ Array(selectedIDs))
+                .filter(\.$frozenHistoryTargetID == nil)
+                .field(\.$id)
+                .field(\.$image)
+                .all()
+            images = Dictionary(uniqueKeysWithValues: players.compactMap { player in
+                guard let id = player.id, let image = player.image else { return nil }
+                return (id, image)
+            })
+        }
+        let cases = visible.map { entry in
+            var entry = entry
+            if let id = entry.player_id ?? entry.selected_player_id.flatMap(UUID.init(uuidString:)) {
+                entry.profile_image = images[id]
+            }
+            return entry
+        }
+        return try await Page(rows: cases, total: total, pending: pending,
             more: results.count > 25, approved: approved, rejected: rejected)
     }
 
@@ -219,18 +262,44 @@ enum PlayerRecovery {
         return Proof(bytes: bytes.base64EncodedString(), type: type)
     }
 
-    private static func profile(_ row: Document, on db: Database) async throws -> Profile {
-        guard let sid = row["sid"] as? String else { throw Abort(.notFound) }
-        let players = try await Player.query(on: db).filter(\.$sid == sid).limit(2).all()
-        guard players.count == 1, let player = players.first else {
-            throw Abort(.notFound, reason: "Zu dieser SID wurde kein eindeutiges Profil gefunden.")
-        }
-        return Profile(id: try player.requireID(), name: player.name, birthday: player.birthday)
+    private static func linkedProfileID(_ row: Document) -> UUID? {
+        ((row["player_id"] as? String) ?? (row["selected_player_id"] as? String)).flatMap(UUID.init(uuidString:))
     }
 
-    @Sendable private static func lookup(_ req: Request) async throws -> [String: Profile] {
+    private static func profiles(_ row: Document, on db: Database) async throws -> [Profile] {
+        guard let sid = row["sid"] as? String else { throw Abort(.notFound) }
+        let selectedID = linkedProfileID(row)
+        let players = try await Player.query(on: db)
+            .filter(\.$frozenHistoryTargetID == nil)
+            .group(.or) { query in
+                query.filter(\.$sid == sid)
+                if let selectedID { query.filter(\.$id == selectedID) }
+            }
+            .with(\.$team)
+            .sort(\.$name)
+            .sort(\.$id)
+            .all()
+        return try players.map { player in
+            Profile(id: try player.requireID(), name: player.name, birthday: player.birthday,
+                image: player.image, nationality: player.nationality, position: player.position,
+                teamName: player.team?.teamName)
+        }
+    }
+
+    private static func normalizedName(_ value: String) -> String {
+        value.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "de_AT"))
+            .split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
+
+    @Sendable private static func lookup(_ req: Request) async throws -> ProfileMatches {
         let (_, row) = try await entry(req)
-        return ["player": try await profile(row, on: req.db)]
+        let candidates = try await profiles(row, on: req.db)
+        let requestedName = [row["first_name"] as? String, row["last_name"] as? String].compactMap { $0 }.joined(separator: " ")
+        let names = candidates.filter { normalizedName($0.name) == normalizedName(requestedName) }
+        let selectedID = linkedProfileID(row)
+        let selected = candidates.first { $0.id == selectedID }
+        let suggested = selected ?? (candidates.count == 1 ? candidates.first : names.count == 1 ? names.first : nil)
+        return ProfileMatches(player: suggested, candidates: candidates)
     }
 
     @Sendable private static func decide(_ req: Request) async throws -> [String: Bool] {
@@ -242,11 +311,12 @@ enum PlayerRecovery {
         var values: Document = ["status": input.decision, "decided_at": Date()]
         switch input.decision {
         case "approved":
-            let player = try await profile(row, on: req.db)
-            guard input.confirmed == true, input.player_id == player.id else {
+            guard input.confirmed == true, let playerID = input.player_id, let sid = row["sid"] as? String,
+                  let player = try await Player.find(playerID, on: req.db), !player.isFrozen,
+                  player.sid == sid || row["selected_player_id"] as? String == playerID.uuidString else {
                 throw Abort(.badRequest, reason: "Bitte Identität und Profil zuerst abgleichen.")
             }
-            values["player_id"] = player.id.uuidString
+            values["player_id"] = playerID.uuidString
         case "rejected":
             guard let reason = input.reason, reasons.contains(reason) else {
                 throw Abort(.badRequest, reason: "Bitte wähle einen Ablehnungsgrund.")
