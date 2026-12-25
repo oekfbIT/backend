@@ -30,6 +30,7 @@ extension TeamChat {
         let date: Date
         let location: String?
         let stadium: UUID?
+        let jersey: String?
         let homeLineup: [FixturePlayer]
         let awayLineup: [FixturePlayer]
         let joined: Bool
@@ -63,7 +64,7 @@ extension TeamChat {
     }
 
     @Sendable static func nextMatch(_ req: Request) async throws -> NextMatch {
-        let m = try await member(req)
+        let m = try await member(req, requireEnabled: false)
         let requestedID = req.query[UUID.self, at: "match_id"]
         guard let match = try await DisciplinarySuspensions(db: req.db).nextFixture(for: m.team),
               let date = match.details.date else { return NextMatch(fixture: nil) }
@@ -73,13 +74,28 @@ extension TeamChat {
         let away = try await match.$awayTeam.get(on: req.db)
         let homeLineup = match.homeBlanket?.players ?? []
         let awayLineup = match.awayBlanket?.players ?? []
+        let isHome = home.id == m.team
+        let ownKit = isHome ? home.trikot : away.trikot
+        let opponentKit = isHome ? away.trikot : home.trikot
+        let opponentDress = isHome ? match.awayBlanket?.dress : match.homeBlanket?.dress
+        let ownDress = isHome ? match.homeBlanket?.dress : match.awayBlanket?.dress
+        let defaultDress = isHome ? ownKit.home : ownKit.away
+        var oppositeDress: String?
+        if let opponentDress = opponentDress?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !opponentDress.isEmpty, opponentKit.home != opponentKit.away {
+            if opponentDress == opponentKit.home { oppositeDress = ownKit.away }
+            if opponentDress == opponentKit.away { oppositeDress = ownKit.home }
+        }
+        let jersey = [oppositeDress, ownDress, defaultDress]
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first { !$0.isEmpty }
         var joined = false
         var restriction: String?
         let isPlayer = try req.auth.require(User.self).type == .player
         if isPlayer {
             let (_, player) = try await PlayerAccounts.owner(req)
             let playerID = try player.requireID()
-            let lineup = home.id == m.team ? homeLineup : awayLineup
+            let lineup = isHome ? homeLineup : awayLineup
             joined = lineup.contains { $0.id == playerID }
             if !joined {
                 if try await !selfManagedLineup(m.team, req: req) {
@@ -93,13 +109,13 @@ extension TeamChat {
             }
         }
         return try NextMatch(fixture: ChatFixture(id: id, home: PlayerAccounts.Club(home), away: PlayerAccounts.Club(away),
-            date: date, location: match.details.location, stadium: match.details.stadium,
+            date: date, location: match.details.location, stadium: match.details.stadium, jersey: jersey,
             homeLineup: homeLineup.map(FixturePlayer.init), awayLineup: awayLineup.map(FixturePlayer.init),
             joined: joined, canJoin: isPlayer && !joined && restriction == nil, restriction: restriction))
     }
 
     @Sendable static func joinNextMatch(_ req: Request) async throws -> HTTPStatus {
-        _ = try await member(req)
+        _ = try await member(req, requireEnabled: false)
         return try await PlayerAccounts.edit(req, number: nil, joinOnly: true)
     }
 }
