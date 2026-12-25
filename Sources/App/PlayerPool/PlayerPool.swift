@@ -40,6 +40,7 @@ enum PlayerPool {
     struct Status: Content {
         let status: String
         let verified: Bool
+        let verificationSentAt: Date?
         let first: String
         let email: String
         let amountMinor: Int
@@ -112,10 +113,47 @@ enum PlayerPool {
         return value
     }
 
+    private static let countryCodes = Set(Locale.isoRegionCodes).union(["XK"])
+
+    private static let countryNameCodes: [String: String] = {
+        let locales = [Locale(identifier: "de_AT"), Locale(identifier: "en")]
+        var names: [String: String] = [:]
+        for code in countryCodes.sorted() {
+            for locale in locales {
+                if let name = locale.localizedString(forRegionCode: code) {
+                    names[countryNameKey(name)] = code
+                }
+            }
+        }
+        names["kosovo"] = "XK"
+        names["grossbritannien"] = "GB"
+        names["tschechische republik"] = "CZ"
+        return names
+    }()
+
+    private static func countryNameKey(_ value: String) -> String {
+        value.trimmingCharacters(in: .whitespacesAndNewlines)
+            .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "de_AT"))
+    }
+
+    static func nationalityCode(_ value: String) -> String? {
+        let code = value.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        if countryCodes.contains(code) { return code }
+        return countryNameCodes[countryNameKey(value)]
+    }
+
+    static func sameNationality(_ first: String, _ second: String) -> Bool {
+        if let code = nationalityCode(first) { return code == nationalityCode(second) }
+        return first.caseInsensitiveCompare(second) == .orderedSame
+    }
+
     @Sendable static func create(_ req: Request) async throws -> HTTPStatus {
         let input = try req.content.decode(Input.self)
         let first = try trimmed(input.first, max: 80), last = try trimmed(input.last, max: 80)
-        let nationality = try trimmed(input.nationality, max: 80)
+        let country = try trimmed(input.nationality, max: 80)
+        guard let nationality = nationalityCode(country) else {
+            throw Abort(.badRequest, reason: "Bitte eine gültige Nationalität auswählen.")
+        }
         let email = try PlayerAccounts.address(input.email), phone = try PlayerAccounts.phone(input.phone)
         let format = DateFormatter()
         format.locale = Locale(identifier: "en_US_POSIX")
@@ -151,17 +189,49 @@ enum PlayerPool {
     @Sendable static func sendCode(_ req: Request) async throws -> HTTPStatus {
         let row = try await owner(req)
         guard row.verifiedAt == nil else { return .noContent }
+        let initial = req.query[Bool.self, at: "initial"] == true
         let now = Date()
         let pin = String(format: "%08d", Int.random(in: 0...99_999_999))
-        let filter: Document = ["_id": row._id, "verifiedAt": Null(), "$or": [
-            ["verificationSentAt": Null()] as Document,
-            ["verificationSentAt": ["$lt": now.addingTimeInterval(-60)] as Document] as Document,
-        ]]
-        guard try await DisciplineService(db: req.db).set(registrations, where: filter, changes: ["$set": [
-            "verificationSentAt": now, "verificationDigest": PlayerAccounts.digest(row._id + pin), "verificationTries": 0,
-        ] as Document]) else { throw Abort(.tooManyRequests, reason: "Bitte warte eine Minute, bevor du einen neuen Code anforderst.") }
-        try await EmailController().sendPoolNotice(req, to: row.email, subject: "E-Mail bestätigen",
-            body: "Dein Bestätigungscode lautet \(pin). Er ist 15 Minuten gültig.")
+        let digest = PlayerAccounts.digest(row._id + pin)
+        var filter: Document = ["_id": row._id, "verifiedAt": Null()]
+        if initial {
+            filter["verificationSentAt"] = Null()
+        } else {
+            filter["$or"] = Document(array: [
+                ["verificationSentAt": Null()] as Document,
+                ["verificationSentAt": ["$lt": now.addingTimeInterval(-60)] as Document] as Document,
+            ])
+        }
+
+        let collection = try store(req.db)
+        let claimed = try await collection.findOneAndUpdate(where: filter, to: ["$set": [
+            "verificationSentAt": now, "verificationDigest": digest, "verificationTries": 0,
+        ] as Document]).execute().get()
+        guard claimed.ok == 1 else { throw claimed }
+        guard let previous = claimed.value else {
+            if initial { return .noContent }
+            throw Abort(.tooManyRequests, reason: "Bitte warte eine Minute, bevor du einen neuen Code anforderst.")
+        }
+
+        do {
+            try await EmailController().sendPoolNotice(req, to: row.email, subject: "E-Mail bestätigen",
+                body: "Dein Bestätigungscode lautet \(pin). Er ist 15 Minuten gültig.")
+        } catch {
+            // Restore the prior code and cooldown if this delivery failed.
+            let previousFields: Document = [
+                "verificationSentAt": previous["verificationSentAt"] ?? Null(),
+                "verificationDigest": previous["verificationDigest"] ?? Null(),
+                "verificationTries": previous["verificationTries"] ?? Null(),
+            ]
+            do {
+                _ = try await DisciplineService(db: req.db).set(registrations,
+                    where: ["_id": row._id, "verifiedAt": Null(), "verificationDigest": digest],
+                    changes: ["$set": previousFields])
+            } catch {
+                req.logger.warning("Could not restore player pool verification state after mail failure.")
+            }
+            throw Abort(.badGateway, reason: "Der Code konnte nicht per E-Mail gesendet werden. Bitte versuche es erneut.")
+        }
         return .noContent
     }
 

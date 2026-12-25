@@ -1,122 +1,146 @@
-//
-//  AppController+Follow.swift
-//  oekfbbackend
-//
-//  Follow API for:
-//  - Following a team, player, or match
-//  - Listing follows by guestId
-//  - Deleting a follow subscription
-//
-//  Binding: guestId
-//
-//  Routes (base /app):
-//    POST   /app/follow                 -> upsert follow
-//    GET    /app/follow/guest/:guestId  -> list follows for a guest
-//    DELETE /app/follow/:id             -> delete follow by id
-//
-
-import Vapor
 import Fluent
-import Foundation
+import Vapor
 
 extension AppController {
-
-  // MARK: - DTOs
-
-  struct UpsertFollowRequest: Content {
-    let guestId: String
-    let targetType: FollowTargetType // team | player | match
-    let targetId: UUID
-    let isActive: Bool?
-  }
-
-  struct FollowListResponse: Content {
-    let items: [FollowSubscription]
-  }
-
-  // MARK: - Route registration
-
-  func setupFollowRoutes(on route: RoutesBuilder) {
-    let follow = route.grouped("follow")
-
-    follow.post(use: upsertFollow)
-    follow.get("guest", ":guestId", use: listFollowsForGuest)
-    follow.delete(":id", use: deleteFollow)
-  }
-
-  // MARK: - Handlers
-
-  /// POST /app/follow
-  ///
-  /// Idempotent upsert keyed by (guestId, targetType, targetId)
-  /// - If exists: update isActive
-  /// - Else: create
-  func upsertFollow(req: Request) async throws -> FollowSubscription {
-    let dto = try req.content.decode(UpsertFollowRequest.self)
-
-    let guestId = dto.guestId.trimmingCharacters(in: .whitespacesAndNewlines)
-    if guestId.isEmpty {
-      throw Abort(.badRequest, reason: "guestId is empty.")
+    private struct FollowRequest: Content {
+        let targetType: FollowTargetType
+        let targetId: UUID
+        let isActive: Bool
     }
 
-    // Guard: only allow team/player/match (enum enforces, but explicit is ok)
-    switch dto.targetType {
-    case .team, .player, .match:
-      break
+    struct FollowItem: Content {
+        let id: UUID
+        let targetType: FollowTargetType
+        let targetId: UUID
+        let name: String
+        let isActive: Bool
     }
 
-    if let existing = try await FollowSubscription.query(on: req.db)
-      .filter(\.$guestId == guestId)
-      .filter(\.$targetType == dto.targetType)
-      .filter(\.$targetId == dto.targetId)
-      .first()
-    {
-      existing.isActive = dto.isActive ?? true
-      try await existing.save(on: req.db)
-      return existing
+    private struct FollowList: Content {
+        let items: [FollowItem]
     }
 
-    let created = FollowSubscription(
-      guestId: guestId,
-      targetType: dto.targetType,
-      targetId: dto.targetId,
-      isActive: dto.isActive ?? true
-    )
-    try await created.save(on: req.db)
-    return created
-  }
-
-  /// GET /app/follow/guest/:guestId
-  func listFollowsForGuest(req: Request) async throws -> FollowListResponse {
-    guard let guestIdRaw = req.parameters.get("guestId") else {
-      throw Abort(.badRequest, reason: "Missing guestId param.")
+    private struct FollowDeviceRequest: Content {
+        let expoPushToken: String
     }
 
-    let guestId = guestIdRaw.trimmingCharacters(in: .whitespacesAndNewlines)
-    if guestId.isEmpty {
-      throw Abort(.badRequest, reason: "guestId is empty.")
+    func setupFollowRoutes(on route: RoutesBuilder) {
+        let follow = route.grouped("follow").grouped(Token.authenticator(), ProtectedResponseMiddleware())
+        follow.get(use: listFollows)
+        follow.post(use: upsertFollow)
+        follow.delete(":id", use: deleteFollow)
+        follow.put("device", use: bindFollowDevice)
+        follow.delete("device", use: unbindFollowDevice)
     }
 
-    let items = try await FollowSubscription.query(on: req.db)
-      .filter(\.$guestId == guestId)
-      .sort(\.$updatedAt, .descending)
-      .all()
-
-    return FollowListResponse(items: items)
-  }
-
-  /// DELETE /app/follow/:id
-  func deleteFollow(req: Request) async throws -> HTTPStatus {
-    guard let id = req.parameters.get("id", as: UUID.self) else {
-      throw Abort(.badRequest, reason: "Invalid follow subscription id.")
+    private func followOwner(_ req: Request) throws -> String {
+        if let user = req.auth.get(User.self) {
+            return "account:\(try user.requireID().uuidString)"
+        }
+        // Expired or invalid account credentials must never fall back to a guest list.
+        guard req.headers.first(name: .authorization) == nil else { throw Abort(.unauthorized) }
+        return "guest:\(try followKey("X-Follow-Guest", req: req).uuidString)"
     }
 
-    // idempotent delete
-    guard let row = try await FollowSubscription.find(id, on: req.db) else {
-      return .noContent
+    private func followKey(_ header: String, req: Request) throws -> UUID {
+        guard let value = req.headers.first(name: header), let id = UUID(uuidString: value),
+              id.uuid.6 >> 4 == 4, id.uuid.8 >> 6 == 2 else {
+            throw Abort(.unauthorized, reason: "A valid follow credential is required.")
+        }
+        return id
     }
 
-    try await row.delete(on: req.db)
-    return .noContent
-  }
+    private func listFollows(req: Request) async throws -> FollowList {
+        let owner = try followOwner(req)
+        let rows = try await FollowSubscription.query(on: req.db)
+            .filter(\.$guestId == owner)
+            .filter(\.$isActive == true)
+            .sort(\.$updatedAt, .descending)
+            .all()
+        var items: [FollowItem] = []
+        for row in rows {
+            guard let name = try await followTargetName(row.targetType, id: row.targetId, on: req.db) else { continue }
+            items.append(try followItem(row, name: name))
+        }
+        return FollowList(items: items)
+    }
+
+    private func upsertFollow(req: Request) async throws -> FollowItem {
+        let owner = try followOwner(req)
+        let input = try req.content.decode(FollowRequest.self)
+        let name = try await followTargetName(input.targetType, id: input.targetId, on: req.db)
+        guard !input.isActive || name != nil else {
+            throw Abort(.notFound, reason: "Dieses Profil oder Spiel kann nicht mehr abonniert werden.")
+        }
+
+        let query = FollowSubscription.query(on: req.db)
+            .filter(\.$guestId == owner)
+            .filter(\.$targetType == input.targetType)
+            .filter(\.$targetId == input.targetId)
+        if let existing = try await query.first() {
+            existing.isActive = input.isActive
+            try await existing.update(on: req.db)
+            return try followItem(existing, name: name ?? "")
+        }
+
+        let row = FollowSubscription(guestId: owner, targetType: input.targetType,
+                                     targetId: input.targetId, isActive: input.isActive)
+        do {
+            try await row.create(on: req.db)
+            return try followItem(row, name: name ?? "")
+        } catch {
+            // A concurrent first follow can win the unique insert.
+            guard let existing = try await query.first() else { throw error }
+            existing.isActive = input.isActive
+            try await existing.update(on: req.db)
+            return try followItem(existing, name: name ?? "")
+        }
+    }
+
+    private func deleteFollow(req: Request) async throws -> HTTPStatus {
+        let owner = try followOwner(req)
+        let id = try req.parameters.require("id", as: UUID.self)
+        if let row = try await FollowSubscription.query(on: req.db)
+            .filter(\.$id == id).filter(\.$guestId == owner).first() {
+            row.isActive = false
+            try await row.update(on: req.db)
+        }
+        return .noContent
+    }
+
+    private func bindFollowDevice(req: Request) async throws -> HTTPStatus {
+        let owner = try followOwner(req)
+        let installation = try followKey("X-Follow-Installation", req: req)
+        let input = try req.content.decode(FollowDeviceRequest.self)
+        guard ExpoPushService.isExpoToken(input.expoPushToken), input.expoPushToken.utf8.count <= 256 else {
+            throw Abort(.badRequest, reason: "Invalid Expo push token.")
+        }
+        try await FollowPushDevice.bind(installation: installation, owner: owner,
+                                        token: input.expoPushToken, session: req.auth.get(Token.self)?.id, on: req.db)
+        return .noContent
+    }
+
+    private func unbindFollowDevice(req: Request) async throws -> HTTPStatus {
+        let installation = try followKey("X-Follow-Installation", req: req)
+        try await FollowPushDevice.query(on: req.db).filter(\.$id == installation).delete()
+        return .noContent
+    }
+
+    private func followItem(_ row: FollowSubscription, name: String) throws -> FollowItem {
+        try FollowItem(id: row.requireID(), targetType: row.targetType, targetId: row.targetId,
+                       name: name, isActive: row.isActive)
+    }
+
+    private func followTargetName(_ type: FollowTargetType, id: UUID, on db: Database) async throws -> String? {
+        switch type {
+        case .team: return try await Team.find(id, on: db)?.teamName
+        case .player: return try await Player.find(id, on: db)?.name
+        case .league: return try await League.find(id, on: db)?.name
+        case .match:
+            guard let match = try await Match.query(on: db)
+                .filter(\.$id == id).with(\.$homeTeam).with(\.$awayTeam).first(),
+                match.acceptsMatchFollows else { return nil }
+            return "\(match.homeTeam.teamName) – \(match.awayTeam.teamName)"
+        }
+    }
 }

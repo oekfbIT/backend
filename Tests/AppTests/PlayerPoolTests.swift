@@ -13,6 +13,17 @@ final class PlayerPoolTests: XCTestCase {
         XCTAssertNotEqual(PlayerPool.birthParts("1995"), PlayerPool.birthParts("1995-02-13"))
     }
 
+    func testNationalityUsesCountryCodesAndMatchesLegacyProfiles() {
+        XCTAssertEqual(PlayerPool.nationalityCode(" at "), "AT")
+        XCTAssertEqual(PlayerPool.nationalityCode("Österreich"), "AT")
+        XCTAssertEqual(PlayerPool.nationalityCode("Austria"), "AT")
+        XCTAssertEqual(PlayerPool.nationalityCode("Kosovo"), "XK")
+        XCTAssertNil(PlayerPool.nationalityCode("ZZ"))
+        XCTAssertNil(PlayerPool.nationalityCode("Freitext"))
+        XCTAssertTrue(PlayerPool.sameNationality("AT", "Österreich"))
+        XCTAssertFalse(PlayerPool.sameNationality("AT", "Australia"))
+    }
+
     func testRegistrationFeeDefaultsToTenEuros() throws {
         XCTAssertEqual(FeeSettings.defaults[FeeKey.playerPoolRegistration.rawValue], 1000)
         XCTAssertNoThrow(try FeeSettings.validate(FeeSettings.defaults))
@@ -70,9 +81,13 @@ final class PlayerPoolTests: XCTestCase {
         try await adminToken.create(on: app.db)
         let adminHeaders: HTTPHeaders = ["Authorization": "Bearer " + adminToken.value]
         var sent: [String] = []
-        app.storage[EmailController.PoolMailTransport.self] = { _, _, body in sent.append(body) }
+        var mailAvailable = false
+        app.storage[EmailController.PoolMailTransport.self] = { _, _, body in
+            guard mailAvailable else { throw Abort(.badGateway) }
+            sent.append(body)
+        }
         app.storage[PlayerAccounts.UploadTransport.self] = { _, _ in "https://example.org/portrait.jpg" }
-        let input = PlayerPool.Input(first: "Ada", last: "Beispiel", nationality: "Österreich", birthday: "1998-07-14",
+        let input = PlayerPool.Input(first: "Ada", last: "Beispiel", nationality: "at", birthday: "1998-07-14",
             email: "candidate@example.org", phone: "0123456789", password: "example-12345")
         for _ in 0..<2 {
             try app.test(.POST, "player-account/pool", beforeRequest: { try $0.content.encode(input) }) { res in
@@ -82,11 +97,27 @@ final class PlayerPoolTests: XCTestCase {
         let found = try await User.query(on: app.db).filter(\.$email == input.email).first()
         let user = try XCTUnwrap(found)
         let id = try user.requireID()
+        let savedRegistration = try await PlayerPool.lookup(id.uuidString, on: app.db)
+        XCTAssertEqual(savedRegistration.nationality, "AT")
         let session = try user.createToken(source: .login)
         try await session.create(on: app.db)
         let headers: HTTPHeaders = ["Authorization": "Bearer " + session.value]
         try app.test(.POST, "player-account/pool/submit", headers: headers) { XCTAssertEqual($0.status, .forbidden) }
-        try app.test(.POST, "player-account/pool/send-code", headers: headers) { XCTAssertEqual($0.status, .noContent, $0.body.string) }
+        let sendInitial = "player-account/pool/send-code?initial=true"
+        try app.test(.POST, sendInitial, headers: headers) { XCTAssertEqual($0.status, .badGateway) }
+        let failedDelivery = try await PlayerPool.lookup(id.uuidString, on: app.db)
+        XCTAssertNil(failedDelivery.verificationSentAt)
+        mailAvailable = true
+        for _ in 0..<2 {
+            try app.test(.POST, sendInitial, headers: headers) { XCTAssertEqual($0.status, .noContent, $0.body.string) }
+        }
+        XCTAssertEqual(sent.count, 1)
+        try app.test(.GET, "player-account/pool", headers: headers) {
+            XCTAssertNotNil(try $0.content.decode(PlayerPool.Status.self).verificationSentAt)
+        }
+        try app.test(.POST, "player-account/pool/send-code", headers: headers) {
+            XCTAssertEqual($0.status, .tooManyRequests)
+        }
         let pin = try XCTUnwrap(sent.last?.split(separator: " ").dropFirst(3).first?.prefix(8))
         try app.test(.POST, "player-account/pool/verify", headers: headers, beforeRequest: {
             try $0.content.encode(PlayerPool.Code(code: String(pin)))

@@ -98,6 +98,7 @@ final class MatchController: RouteCollection {
         route.post(":id", "toggle", use: toggleDress)
         route.post(":id", "goal", use: addGoal)
         route.post(":id", "redCard", use: addRedCard)
+        route.post(":id", "greenCard") { self.addCardEvent(req: $0, cardType: .greenCard) }
         route.post(":id", "yellowCard", use: addYellowCard)
         route.post(":id", "yellowRedCard", use: addYellowRedCard)
 
@@ -495,26 +496,7 @@ final class MatchController: RouteCollection {
                                 StatsCacheManager.invalidateStats(for: match, on: req.db)
                             }
                             .map {
-                            // 🔥 PUSH
-                            let pushEvent: MatchPushNotifier.Event? = {
-                                switch cardType {
-                                case .redCard: return .redCard
-                                case .yellowCard: return .yellowCard
-                                case .yellowRedCard: return .yellowRedCard
-                                default: return nil
-                                }
-                            }()
-
-                            if let pushEvent {
-                                _ = MatchPushNotifier.fire(pushEvent, match: match, req: req, extra: [
-                                    "minute": String(cardRequest.minute),
-                                    "playerName": cardRequest.name ?? "",
-                                    "playerNumber": cardRequest.number ?? "",
-                                    "playerId": cardRequest.playerId.uuidString,
-                                    "teamSide": assignment.rawValue // "home" | "away"
-                                ])
-                            }
-
+                                MatchPushNotifier.fire(event, match: match, req: req)
                                 return HTTPStatus.ok
                             }
                     }
@@ -764,75 +746,33 @@ final class MatchController: RouteCollection {
     }
 
     func startGame(req: Request) async throws -> HTTPStatus {
-        let matchID = try req.parameters.require("id", as: UUID.self)
-        guard let match = try await Match.find(matchID, on: req.db) else { throw Abort(.notFound) }
+        let match = try await matchForPhase(req)
         try await YellowCardSuspension.validateLineup(for: match, on: req.db)
-        match.status = .first
-        match.firstHalfStartDate = Date()
-        try await match.update(on: req.db)
+        return try await updatePhase(.start, match: match, req: req)
+    }
+
+    func endFirstHalf(req: Request) async throws -> HTTPStatus {
+        try await updatePhase(.halftime, match: matchForPhase(req), req: req)
+    }
+
+    func startSecondHalf(req: Request) async throws -> HTTPStatus {
+        try await updatePhase(.secondHalf, match: matchForPhase(req), req: req)
+    }
+
+    func endGame(req: Request) async throws -> HTTPStatus {
+        try await updatePhase(.finish, match: matchForPhase(req), req: req)
+    }
+
+    private func matchForPhase(_ req: Request) async throws -> Match {
+        let id = try req.parameters.require("id", as: UUID.self)
+        guard let match = try await Match.find(id, on: req.db) else { throw Abort(.notFound) }
+        return match
+    }
+
+    private func updatePhase(_ phase: MatchPushNotifier.Phase, match: Match, req: Request) async throws -> HTTPStatus {
+        try await phase.apply(to: match, req: req)
         try await StatsCacheManager.invalidateStats(for: match, on: req.db).get()
-        _ = MatchPushNotifier.fire(.gameStarted, match: match, req: req)
         return .ok
-    }
-
-    func endFirstHalf(req: Request) throws -> EventLoopFuture<HTTPStatus> {
-        let matchId = try req.parameters.require("id", as: UUID.self)
-        return Match.query(on: req.db)
-            .filter(\.$id == matchId)
-            .with(\.$homeTeam)
-            .with(\.$awayTeam)
-            .first()
-            .unwrap(or: Abort(.notFound))
-            .flatMap { match in
-                match.status = .halftime
-                match.firstHalfEndDate = Date()
-                return match.save(on: req.db)
-                    .flatMap { StatsCacheManager.invalidateStats(for: match, on: req.db) }
-                    .map {
-                    _ = MatchPushNotifier.fire(.halftime, match: match, req: req)
-                    return .ok
-                }
-            }
-    }
-
-    func startSecondHalf(req: Request) throws -> EventLoopFuture<HTTPStatus> {
-        let matchId = try req.parameters.require("id", as: UUID.self)
-        return Match.query(on: req.db)
-            .filter(\.$id == matchId)
-            .with(\.$homeTeam)
-            .with(\.$awayTeam)
-            .first()
-            .unwrap(or: Abort(.notFound))
-            .flatMap { match in
-                match.status = .second
-                match.secondHalfStartDate = Date()
-                return match.save(on: req.db)
-                    .flatMap { StatsCacheManager.invalidateStats(for: match, on: req.db) }
-                    .map {
-                    _ = MatchPushNotifier.fire(.secondHalfStarted, match: match, req: req)
-                    return .ok
-                }
-            }
-    }
-
-    func endGame(req: Request) throws -> EventLoopFuture<HTTPStatus> {
-        let matchId = try req.parameters.require("id", as: UUID.self)
-        return Match.query(on: req.db)
-            .filter(\.$id == matchId)
-            .with(\.$homeTeam)
-            .with(\.$awayTeam)
-            .first()
-            .unwrap(or: Abort(.notFound))
-            .flatMap { match in
-                match.status = .completed
-                match.secondHalfEndDate = Date()
-                return match.save(on: req.db)
-                    .flatMap { StatsCacheManager.invalidateStats(for: match, on: req.db) }
-                    .map {
-                    _ = MatchPushNotifier.fire(.gameEnded, match: match, req: req)
-                    return .ok
-                }
-            }
     }
 
     func completeGame(req: Request) async throws -> HTTPStatus {

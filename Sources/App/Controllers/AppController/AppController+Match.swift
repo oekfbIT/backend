@@ -159,6 +159,7 @@ extension AppController {
             assigned.post("goal", use: addGoal)
             assigned.put("goal", ":goalID", "assist", use: setGoalAssist)
             assigned.post("redCard", use: addRedCard)
+            assigned.post("greenCard", use: addGreenCard)
             assigned.post("yellowCard", use: addYellowCard)
             assigned.post("yellowRedCard", use: addYellowRedCard)
 
@@ -298,12 +299,16 @@ extension AppController {
 
     // POST /app/match/:matchID/goal
     func addGoal(req: Request) async throws -> HTTPStatus {
-        try await GoalEvents.record(req: req, matchID: req.parameters.require("matchID", as: UUID.self))
+        try await GoalEvents.record(req: req, matchID: req.parameters.require("matchID", as: UUID.self), notify: true)
     }
 
     func setGoalAssist(req: Request) async throws -> HTTPStatus {
         try await GoalEvents.setAssist(req: req, matchID: req.parameters.require("matchID", as: UUID.self),
                                        goalID: req.parameters.require("goalID", as: UUID.self))
+    }
+
+    func addGreenCard(req: Request) async throws -> HTTPStatus {
+        try await addCardEvent(req: req, cardType: .greenCard)
     }
 
     // POST /app/match/:matchID/redCard
@@ -339,7 +344,7 @@ extension AppController {
     func addYellowCard(req: Request) async throws -> HTTPStatus {
         let card = try req.content.decode(CardRequest.self)
         let matchID = try req.parameters.require("matchID", as: UUID.self)
-        return try await YellowCardSuspension.record(matchID: matchID, card: card, req: req)
+        return try await YellowCardSuspension.record(matchID: matchID, card: card, req: req, notify: true)
     }
 
     // POST /app/match/:matchID/yellowRedCard
@@ -625,9 +630,7 @@ extension AppController {
         let matchId = try req.parameters.require("matchID", as: UUID.self)
         guard let match = try await Match.find(matchId, on: req.db) else { throw Abort(.notFound) }
         try await YellowCardSuspension.validateLineup(for: match, on: req.db)
-        match.status = .first
-        match.firstHalfStartDate = Date()
-        try await match.save(on: req.db)
+        try await MatchPushNotifier.Phase.start.apply(to: match, req: req)
         try await StatsCacheManager.invalidateStats(for: match, on: req.db).get()
         return .ok
     }
@@ -636,9 +639,7 @@ extension AppController {
     func endFirstHalf(req: Request) async throws -> HTTPStatus {
         let matchId = try req.parameters.require("matchID", as: UUID.self)
         guard let match = try await Match.find(matchId, on: req.db) else { throw Abort(.notFound) }
-        match.status = .halftime
-        match.firstHalfEndDate = Date()
-        try await match.save(on: req.db)
+        try await MatchPushNotifier.Phase.halftime.apply(to: match, req: req)
         try await StatsCacheManager.invalidateStats(for: match, on: req.db).get()
         return .ok
     }
@@ -647,9 +648,7 @@ extension AppController {
     func startSecondHalf(req: Request) async throws -> HTTPStatus {
         let matchId = try req.parameters.require("matchID", as: UUID.self)
         guard let match = try await Match.find(matchId, on: req.db) else { throw Abort(.notFound) }
-        match.status = .second
-        match.secondHalfStartDate = Date()
-        try await match.save(on: req.db)
+        try await MatchPushNotifier.Phase.secondHalf.apply(to: match, req: req)
         try await StatsCacheManager.invalidateStats(for: match, on: req.db).get()
         return .ok
     }
@@ -658,9 +657,7 @@ extension AppController {
     func endGame(req: Request) async throws -> HTTPStatus {
         let matchId = try req.parameters.require("matchID", as: UUID.self)
         guard let match = try await Match.find(matchId, on: req.db) else { throw Abort(.notFound) }
-        match.status = .completed
-        match.secondHalfEndDate = Date()
-        try await match.save(on: req.db)
+        try await MatchPushNotifier.Phase.finish.apply(to: match, req: req)
         try await StatsCacheManager.invalidateStats(for: match, on: req.db).get()
         return .ok
     }
@@ -906,6 +903,7 @@ extension AppController {
         event.$match.id = mid
 
         try await event.save(on: req.db)
+        MatchPushNotifier.fire(event, match: match, req: req)
         try await StatsCacheManager.invalidateStats(for: match, on: req.db).get()
         return .ok
     }

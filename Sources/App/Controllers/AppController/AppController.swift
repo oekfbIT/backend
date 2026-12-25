@@ -70,7 +70,7 @@ final class AppController: RouteCollection {
         setupLeaderboardRoutes(on: authenticated)
         setupFeeRoutes(on: authenticated)
         
-        setupFollowRoutes(on: authenticated)
+        setupFollowRoutes(on: route)
         setupVotingRoutes(on: authenticated)
         
     }

@@ -22,7 +22,8 @@ extension PlayerPool {
            let player = try await Player.find(id, on: req.db) {
             poolOnly = player.$team.id == nil
         }
-        return Status(status: row.status == "approving" ? "pending" : row.status, verified: row.verifiedAt != nil, first: row.first,
+        return Status(status: row.status == "approving" ? "pending" : row.status, verified: row.verifiedAt != nil,
+            verificationSentAt: row.verificationSentAt, first: row.first,
             email: row.email, amountMinor: amountMinor,
             paidAt: row.paidAt, checkoutUrl: url, decisionReason: row.decisionReason, poolOnly: poolOnly)
     }

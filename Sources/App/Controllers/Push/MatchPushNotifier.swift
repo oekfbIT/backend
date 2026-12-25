@@ -1,9 +1,10 @@
 import Vapor
 import Fluent
+import FluentMongoDriver
+import MongoKitten
 import Foundation
 
 /// One place to define *what* is sent and *who* receives it.
-/// Call it from MatchController as a one-liner.
 enum MatchPushNotifier {
 
   // MARK: - Event catalog (single enum)
@@ -11,6 +12,7 @@ enum MatchPushNotifier {
   enum Event: String, CaseIterable {
     // match events
     case goal
+    case greenCard
     case redCard
     case yellowCard
     case yellowRedCard
@@ -22,7 +24,38 @@ enum MatchPushNotifier {
     case gameEnded
   }
 
-  // MARK: - Preview templates
+  enum Phase {
+    case start, halftime, secondHalf, finish
+
+    private var fields: (status: GameStatus, date: FieldKey, timestamp: ReferenceWritableKeyPath<Match, Date?>, event: Event) {
+      switch self {
+      case .start: return (.first, Match.FieldKeys.firstHalfStartDate, \.firstHalfStartDate, .gameStarted)
+      case .halftime: return (.halftime, Match.FieldKeys.firstHalfEndDate, \.firstHalfEndDate, .halftime)
+      case .secondHalf: return (.second, Match.FieldKeys.secondHalfStartDate, \.secondHalfStartDate, .secondHalfStarted)
+      case .finish: return (.completed, Match.FieldKeys.secondHalfEndDate, \.secondHalfEndDate, .gameEnded)
+      }
+    }
+
+    /// One writer wins when two officials send the same transition at once.
+    func apply(to match: Match, req: Request) async throws {
+      let phase = fields
+      guard match.status != phase.status else { return }
+      guard let mongo = req.db as? MongoDatabaseRepresentable else { throw Abort(.serviceUnavailable) }
+
+      let time = Date()
+      let filter: Document = ["_id": try match.requireID().uuidString, "status": match.status.rawValue]
+      let update: Document = ["$set": ["status": phase.status.rawValue, phase.date.description: time] as Document]
+      let reply = try await mongo.raw[Match.schema].findOneAndUpdate(where: filter, to: update).execute().get()
+      guard reply.ok == 1 else { throw reply }
+      guard reply.value != nil else {
+        if try await Match.find(match.requireID(), on: req.db)?.status == phase.status { return }
+        throw Abort(.conflict, reason: "Der Spielstatus wurde zwischenzeitlich geändert.")
+      }
+      match.status = phase.status
+      match[keyPath: phase.timestamp] = time
+      MatchPushNotifier.fire(phase.event, match: match, req: req)
+    }
+  }
 
   struct Preview {
     let title: String
@@ -38,72 +71,68 @@ enum MatchPushNotifier {
 
   // MARK: - Public API (one-liner friendly)
 
-  static func fire(
-    _ event: Event,
-    match: Match,
-    req: Request,
-    extra: [String: String] = [:]
-  ) -> EventLoopFuture<Void> {
-
-    guard let matchId = match.id else {
-      return req.eventLoop.makeSucceededFuture(())
-    }
-
+  static func fire(_ event: Event, match: Match, req: Request, extra: [String: String] = [:]) {
+    guard let matchId = match.id else { return }
+    let preview = buildPreview(event, match: match, extra: extra)
     let homeId = match.$homeTeam.id
     let awayId = match.$awayTeam.id
-
-    // 1) Build preview from template
-    let preview = buildPreview(event, match: match, extra: extra)
-
-    // 2) Resolve recipients: match followers + home team followers + away team followers
-    return resolveFollowerGuestIds(
-      matchId: matchId,
-      homeTeamId: homeId,
-      awayTeamId: awayId,
-      on: req.db
-    )
-    .flatMap { guestIds in
-      if guestIds.isEmpty {
-        return req.eventLoop.makeSucceededFuture(())
-      }
-
-      // 3) Resolve device tokens for those guestIds
-      return resolveActiveTokens(guestIds: guestIds, on: req.db)
-        .flatMap { tokens in
-          if tokens.isEmpty {
-            return req.eventLoop.makeSucceededFuture(())
-          }
-
-          // 4) Send push (ExpoPushService is async)
-          // ✅ Build immutable payload BEFORE crossing into async task
-          let payload: [String: String] = {
-            var dict = preview.extraData.merging(extra, uniquingKeysWith: { _, new in new })
-            dict["type"] = preview.type.rawValue
-            dict["path"] = preview.path
-            dict["matchId"] = matchId.uuidString
-            dict["homeTeamId"] = homeId.uuidString
-            dict["awayTeamId"] = awayId.uuidString
-            dict["reason"] = preview.reason
-            return dict
-          }()
-
-          let logger = req.logger
-
-          return req.eventLoop.makeFutureWithTask {
-            do {
-              try await ExpoPushService.send(
-                to: tokens,
-                title: preview.title,
-                body: preview.body,
-                data: payload,
-                req: req
-              )
-            } catch {
-              logger.warning("[push] MatchPushNotifier failed: \(error)")
-            }
-          }
-        }
+    let seasonId = match.$season.id
+    let homeName = match.homeBlanket?.name
+    let awayName = match.awayBlanket?.name
+    let matchFollowIsEligible = match.acceptsMatchFollows || event == .gameEnded
+    let playerIds: [UUID]
+    switch event {
+    case .gameStarted, .halftime, .secondHalfStarted, .gameEnded:
+      playerIds = (match.homeBlanket?.players ?? []).map(\.id) + (match.awayBlanket?.players ?? []).map(\.id)
+    default:
+      playerIds = [extra["playerId"], extra["assistPlayerId"]].compactMap { $0.flatMap(UUID.init(uuidString:)) }
     }
+
+    var data = preview.extraData.merging(extra) { _, value in value }
+    data["type"] = preview.type.rawValue
+    data["path"] = preview.path
+    data["matchId"] = matchId.uuidString
+    data["homeTeamId"] = homeId.uuidString
+    data["awayTeamId"] = awayId.uuidString
+    data["reason"] = preview.reason
+    let payload = data
+
+    _ = req.eventLoop.makeFutureWithTask {
+      do {
+        let leagueId: UUID?
+        if let seasonId { leagueId = try await Season.find(seasonId, on: req.db)?.$league.id }
+        else { leagueId = nil }
+        let tokens = try await recipientTokens(
+          matchId: matchFollowIsEligible ? matchId : nil, teamIds: [homeId, awayId],
+          leagueId: leagueId, playerIds: playerIds, on: req.db
+        )
+        guard !tokens.isEmpty else { return }
+        var body = preview.body
+        if let homeName, let awayName, !homeName.isEmpty, !awayName.isEmpty {
+          let fixture = "\(homeName) – \(awayName)"
+          body = body.isEmpty ? fixture : "\(fixture) · \(body)"
+        }
+        let result = try await ExpoPushService.send(
+          to: tokens, title: preview.title, body: body, data: payload, req: req
+        )
+        if result.failedCount > 0 {
+          req.logger.warning("[push] Expo rejected \(result.failedCount) match notification tickets")
+        }
+      } catch {
+        req.logger.warning("[push] Match notification failed: \(error)")
+      }
+    }
+  }
+
+  static func fire(_ event: MatchEvent, match: Match, req: Request) {
+    guard let kind = Event(rawValue: event.type.rawValue) else { return }
+    var data = ["minute": String(event.minute)]
+    data["playerName"] = event.name
+    data["playerNumber"] = event.number
+    data["playerId"] = event.$player.id?.uuidString
+    data["teamSide"] = event.assign?.rawValue
+    data["eventId"] = event.id?.uuidString
+    fire(kind, match: match, req: req, extra: data)
   }
 
   /// For admin screens / debugging: show what the push would look like.
@@ -155,6 +184,16 @@ enum MatchPushNotifier {
         title: "\(formatTeamPrefix())TOR · \(scoreText)",
         body: "\(formatPlayerLine())\(formatMinute().isEmpty ? "" : " · \(formatMinute())")",
         reason: "goal",
+        type: .followMatchUpdated,
+        path: path,
+        extraData: [:]
+      )
+
+    case .greenCard:
+      return Preview(
+        title: "\(formatTeamPrefix())GRÜNE KARTE · \(scoreText)",
+        body: [playerName, formatMinute()].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "),
+        reason: "greenCard",
         type: .followMatchUpdated,
         path: path,
         extraData: [:]
@@ -234,48 +273,38 @@ enum MatchPushNotifier {
 
   // MARK: - Recipient resolution
 
-  private static func resolveFollowerGuestIds(
-    matchId: UUID,
-    homeTeamId: UUID,
-    awayTeamId: UUID,
-    on db: Database
-  ) -> EventLoopFuture<[String]> {
+  static func recipientTokens(
+    matchId: UUID?, teamIds: [UUID], leagueId: UUID?, playerIds: [UUID], on db: Database
+  ) async throws -> [String] {
+    var targets: [(FollowTargetType, [UUID])] = [(.team, teamIds)]
+    if let matchId { targets.append((.match, [matchId])) }
+    if let leagueId { targets.append((.league, [leagueId])) }
+    if !playerIds.isEmpty { targets.append((.player, Array(Set(playerIds)))) }
 
-    FollowSubscription.query(on: db)
+    let follows = try await FollowSubscription.query(on: db)
       .filter(\.$isActive == true)
-      .group(.or) { or in
-        or.group(.and) { and in
-          and.filter(\.$targetType == .match)
-          and.filter(\.$targetId == matchId)
-        }
-        or.group(.and) { and in
-          and.filter(\.$targetType == .team)
-          and.filter(\.$targetId == homeTeamId)
-        }
-        or.group(.and) { and in
-          and.filter(\.$targetType == .team)
-          and.filter(\.$targetId == awayTeamId)
+      .group(.or) { group in
+        for (type, ids) in targets {
+          group.group(.and) { $0.filter(\.$targetType == type).filter(\.$targetId ~~ ids) }
         }
       }
       .all()
-      .map { subs in
-        Array(Set(subs.map(\.guestId))).filter { !$0.isEmpty }
+    let owners = Array(Set(follows.map(\.guestId)))
+    guard !owners.isEmpty else { return [] }
+    let devices = try await FollowPushDevice.query(on: db).filter(\.$owner ~~ owners).all()
+    let sessionIds = Array(Set(devices.compactMap(\.sessionID)))
+    let validSessions: Set<UUID>
+    if sessionIds.isEmpty {
+      validSessions = []
+    } else {
+      validSessions = Set(try await Token.query(on: db).filter(\.$id ~~ sessionIds).all()
+        .filter(\.isValid).compactMap(\.id))
+    }
+    return Array(Set(devices.compactMap { device in
+      if let session = device.sessionID {
+        return validSessions.contains(session) ? device.expoToken : nil
       }
-  }
-
-  private static func resolveActiveTokens(
-    guestIds: [String],
-    on db: Database
-  ) -> EventLoopFuture<[String]> {
-
-    DeviceToken.query(on: db)
-      .filter(\.$isActive == true)
-      .filter(\.$guestId ~~ guestIds)
-      .all()
-      .map { devices in
-        Array(Set(devices.map(\.fcmToken)
-          .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }))
-          .filter { !$0.isEmpty }
-      }
+      return device.owner.hasPrefix("guest:") ? device.expoToken : nil
+    }))
   }
 }

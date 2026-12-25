@@ -1,0 +1,152 @@
+@testable import App
+import Fluent
+import FluentMongoDriver
+import XCTVapor
+
+final class FollowSubscriptionsTests: XCTestCase {
+    private struct List: Content {
+        let items: [AppController.FollowItem]
+    }
+
+    private struct Input: Content {
+        let targetType: FollowTargetType
+        let targetId: UUID
+        let isActive = true
+    }
+
+    func testOwnershipExpiryAndRecipientDeduplication() async throws {
+        guard let port = Environment.get("FOLLOW_TEST_MONGO_PORT").flatMap(UInt16.init) else {
+            throw XCTSkip("Requires isolated MongoDB through FOLLOW_TEST_MONGO_PORT.")
+        }
+        let app = Application(.testing)
+        let dbName = "follow_tests_" + UUID().uuidString.replacingOccurrences(of: "-", with: "")
+        try app.databases.use(.mongo(connectionString: "mongodb://127.0.0.1:\(port)/\(dbName)"), as: .mongo)
+        let database = try XCTUnwrap(app.db as? MongoDatabaseRepresentable).raw
+        defer { try? database.drop().wait(); app.shutdown() }
+        app.middleware.use(ErrorMiddleware.default(environment: .testing))
+        AppController(path: "app").setupFollowRoutes(on: app.grouped("app"))
+        try await CreateFollowSubscription().prepare(on: app.db)
+        try await CreateFollowPushDevice().prepare(on: app.db)
+
+        let guest = UUID()
+        let installation = UUID()
+        let guestHeaders: HTTPHeaders = ["X-Follow-Guest": guest.uuidString, "X-Follow-Installation": installation.uuidString]
+        let otherGuest: HTTPHeaders = ["X-Follow-Guest": UUID().uuidString]
+        let expoToken = "ExpoPushToken[isolated-test]"
+        let player = User(userID: "player", type: .player, firstName: "Test", lastName: "Player",
+                          email: "follow-player@example.org", passwordHash: "")
+        let admin = User(userID: "admin", type: .admin, firstName: "Test", lastName: "Admin",
+                         email: "follow-admin@example.org", passwordHash: "")
+        try await player.create(on: app.db)
+        try await admin.create(on: app.db)
+        let playerSession = try player.createToken(source: .login)
+        let adminSession = try admin.createToken(source: .login)
+        try await playerSession.create(on: app.db)
+        try await adminSession.create(on: app.db)
+        let playerHeaders: HTTPHeaders = ["Authorization": "Bearer " + playerSession.value,
+                                           "X-Follow-Installation": installation.uuidString]
+        let adminHeaders: HTTPHeaders = ["Authorization": "Bearer " + adminSession.value]
+        let league = League(state: .wien, teamcount: 2, code: "TEST", name: "Test League", visibility: true)
+        try await league.create(on: app.db)
+        let leagueID = try league.requireID()
+        func makeTeam(_ name: String) -> Team {
+            Team(sid: name, userId: nil, leagueId: leagueID, leagueCode: "TEST", points: 0,
+                 coverimg: "", logo: "", teamName: name, foundationYear: nil, membershipSince: nil,
+                 averageAge: nil, coach: nil, trikot: .init(home: "", away: ""),
+                 usremail: nil, usrpass: nil, usrtel: nil)
+        }
+        let home = makeTeam("Home")
+        let away = makeTeam("Away")
+        try await home.create(on: app.db)
+        try await away.create(on: app.db)
+        let teamIDs = try [home.requireID(), away.requireID()]
+        let match = Match(details: .init(gameday: 1), homeTeamId: teamIDs[0], awayTeamId: teamIDs[1],
+                          homeBlanket: nil, awayBlanket: nil, score: .init(home: 0, away: 0), status: .pending)
+        try await match.create(on: app.db)
+        let matchID = try match.requireID()
+
+        func follow(_ type: FollowTargetType, _ id: UUID, _ headers: HTTPHeaders) async throws -> UUID {
+            let response = try await app.sendRequest(.POST, "app/follow", headers: headers) {
+                try $0.content.encode(Input(targetType: type, targetId: id))
+            }
+            XCTAssertEqual(response.status, .ok, response.body.string)
+            return try response.content.decode(AppController.FollowItem.self).id
+        }
+
+        func list(_ headers: HTTPHeaders) async throws -> [AppController.FollowItem] {
+            let response = try await app.sendRequest(.GET, "app/follow", headers: headers)
+            XCTAssertEqual(response.status, .ok, response.body.string)
+            return try response.content.decode(List.self).items
+        }
+
+        func bind(_ headers: HTTPHeaders) async throws {
+            try await app.test(.PUT, "app/follow/device", headers: headers, beforeRequest: {
+                try $0.content.encode(["expoPushToken": expoToken])
+            }) { XCTAssertEqual($0.status, .noContent, $0.body.string) }
+        }
+
+        func recipients() async throws -> [String] {
+            try await MatchPushNotifier.recipientTokens(
+                matchId: matchID, teamIds: teamIDs, leagueId: leagueID, playerIds: [], on: app.db
+            )
+        }
+
+        try await app.test(.GET, "app/follow") { XCTAssertEqual($0.status, .unauthorized) }
+        var invalid = guestHeaders
+        invalid.bearerAuthorization = .init(token: "invalid")
+        try await app.test(.GET, "app/follow", headers: invalid) { XCTAssertEqual($0.status, .unauthorized) }
+
+        let guestMatch = try await follow(.match, matchID, guestHeaders)
+        let duplicate = try await follow(.match, matchID, guestHeaders)
+        XCTAssertEqual(guestMatch, duplicate)
+        let guestLeague = try await follow(.league, leagueID, guestHeaders)
+        try await bind(guestHeaders)
+        let guestRecipients = try await recipients()
+        XCTAssertEqual(guestRecipients, [expoToken])
+        try await app.test(.DELETE, "app/follow/\(guestLeague)", headers: otherGuest) {
+            XCTAssertEqual($0.status, .noContent)
+        }
+        let guestFollows = try await list(guestHeaders)
+        XCTAssertEqual(Set(guestFollows.map(\.id)), [guestMatch, guestLeague])
+
+        try await bind(playerHeaders)
+        let recipientsAfterSwitch = try await recipients()
+        XCTAssertTrue(recipientsAfterSwitch.isEmpty)
+        let playerFollow = try await follow(.team, teamIDs[0], playerHeaders)
+        let playerRecipients = try await recipients()
+        XCTAssertEqual(playerRecipients, [expoToken])
+        let adminFollows = try await list(adminHeaders)
+        XCTAssertTrue(adminFollows.isEmpty)
+
+        try await playerSession.delete(on: app.db)
+        let recipientsAfterRevocation = try await recipients()
+        XCTAssertTrue(recipientsAfterRevocation.isEmpty)
+        try await app.test(.DELETE, "app/follow/device", headers: [
+            "X-Follow-Installation": installation.uuidString,
+        ]) { XCTAssertEqual($0.status, .noContent) }
+        let binding = try await FollowPushDevice.find(installation, on: app.db)
+        XCTAssertNil(binding)
+        let savedAccountFollow = try await FollowSubscription.find(playerFollow, on: app.db)
+        XCTAssertEqual(savedAccountFollow?.isActive, true)
+
+        let staleMatch = try await Match.find(matchID, on: app.db)
+        let req = Request(application: app, on: app.eventLoopGroup.next())
+        try await MatchPushNotifier.Phase.finish.apply(to: match, req: req)
+        try await MatchPushNotifier.Phase.finish.apply(to: XCTUnwrap(staleMatch), req: req)
+        let completed = try await Match.find(matchID, on: app.db)
+        XCTAssertEqual(completed?.status, .completed)
+        XCTAssertEqual(try XCTUnwrap(completed?.secondHalfEndDate).timeIntervalSince1970,
+                       try XCTUnwrap(match.secondHalfEndDate).timeIntervalSince1970, accuracy: 0.001)
+        let remainingGuestFollows = try await list(guestHeaders)
+        XCTAssertEqual(remainingGuestFollows.map(\.id), [guestLeague])
+        let historicalFollow = try await FollowSubscription.find(guestMatch, on: app.db)
+        XCTAssertNotNil(historicalFollow)
+        try await app.test(.DELETE, "app/follow/\(guestLeague)", headers: guestHeaders) {
+            XCTAssertEqual($0.status, .noContent)
+        }
+        let removedFollow = try await FollowSubscription.find(guestLeague, on: app.db)
+        XCTAssertEqual(removedFollow?.isActive, false)
+        XCTAssertEqual(MatchPushNotifier.preview(.greenCard, match: match).reason, "greenCard")
+        XCTAssertEqual(MatchPushNotifier.preview(.gameEnded, match: match).path, "/match/\(matchID)")
+    }
+}

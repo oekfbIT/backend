@@ -43,7 +43,8 @@ final class MatchEventController: RouteCollection {
         let event = try req.content.decode(MatchEvent.self)
         try validateGenericWrite(event)
         return event.create(on: req.db).flatMap {
-            self.invalidateStats(for: [event], req: req).transform(to: event)
+            self.notifyLiveEvents([event], req: req)
+            return self.invalidateStats(for: [event], req: req).transform(to: event)
         }
     }
 
@@ -51,7 +52,10 @@ final class MatchEventController: RouteCollection {
         let events = try req.content.decode([MatchEvent].self)
         try events.forEach(validateGenericWrite)
         return events.create(on: req.db)
-            .flatMap { self.invalidateStats(for: events, req: req) }
+            .flatMap {
+                self.notifyLiveEvents(events, req: req)
+                return self.invalidateStats(for: events, req: req)
+            }
             .transform(to: .created)
     }
 
@@ -77,6 +81,23 @@ final class MatchEventController: RouteCollection {
         for event in merged { try await event.update(on: req.db) }
         try await invalidateStats(for: merged, req: req).get()
         return merged
+    }
+
+    private func notifyLiveEvents(_ events: [MatchEvent], req: Request) {
+        let grouped = Dictionary(grouping: events, by: { $0.$match.id })
+        guard !grouped.isEmpty else { return }
+        _ = Match.query(on: req.db)
+            .filter(\.$id ~~ Array(grouped.keys))
+            .filter(\.$status ~~ [.first, .halftime, .second])
+            .all()
+            .map { matches in
+                for match in matches {
+                    guard let id = match.id else { continue }
+                    for event in grouped[id, default: []] {
+                        MatchPushNotifier.fire(event, match: match, req: req)
+                    }
+                }
+            }
     }
 
     private func validateGenericWrite(_ event: MatchEvent) throws {

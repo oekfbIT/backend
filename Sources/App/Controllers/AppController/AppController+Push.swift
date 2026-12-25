@@ -497,7 +497,7 @@ enum ExpoPushService {
     )
   }
 
-  private static func isExpoToken(_ token: String) -> Bool {
+  static func isExpoToken(_ token: String) -> Bool {
     (token.hasPrefix("ExpoPushToken[") || token.hasPrefix("ExponentPushToken[")) && token.hasSuffix("]")
   }
 

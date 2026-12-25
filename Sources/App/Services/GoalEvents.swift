@@ -55,10 +55,11 @@ enum GoalEvents {
 
         await invalidate(match, req: req)
         if notify && scoreChanged {
-            _ = MatchPushNotifier.fire(.goal, match: match, req: req, extra: [
+            MatchPushNotifier.fire(.goal, match: match, req: req, extra: [
                 "minute": String(body.minute), "playerName": body.name ?? "",
                 "playerNumber": body.number ?? "", "playerId": body.playerId.uuidString,
-                "teamSide": side.rawValue
+                "teamSide": side.rawValue, "eventId": goalID.uuidString,
+                "assistPlayerId": body.assistPlayerId?.uuidString ?? ""
             ])
         }
         return .created

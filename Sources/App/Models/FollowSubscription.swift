@@ -13,6 +13,7 @@ enum FollowTargetType: String, Codable {
   case team
   case player
   case match
+  case league
 }
 
 final class FollowSubscription: Model, Content {
@@ -35,4 +36,13 @@ final class FollowSubscription: Model, Content {
     self.targetId = targetId
     self.isActive = isActive
   }
+}
+
+extension Match {
+    var acceptsMatchFollows: Bool {
+        switch status {
+        case .pending, .first, .halftime, .second: return true
+        case .completed, .submitted, .done, .cancelled, .abbgebrochen: return false
+        }
+    }
 }

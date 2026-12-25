@@ -35,6 +35,7 @@ extension AdminController {
         matches.put(":id", "goal", ":goalID", "assist", use: setGoalAssist)
         matches.delete(":id", "event", ":eventID", use: deleteMatchEvent)
         matches.post(":id", "redCard", use: addRedCard)
+        matches.post(":id", "greenCard", use: addGreenCard)
         matches.post(":id", "yellowCard", use: addYellowCard)
         matches.post(":id", "yellowRedCard", use: addYellowRedCard)
 
@@ -332,6 +333,11 @@ extension AdminController {
         )
     }
 
+    func addGreenCard(req: Request) async throws -> HTTPStatus {
+        try await addCard(req: req, cardType: .greenCard)
+        return .ok
+    }
+
     // MARK: POST /admin/matches/:id/redCard
     func addRedCard(req: Request) async throws -> HTTPStatus {
         try await addCard(req: req, cardType: .redCard)
@@ -522,40 +528,28 @@ extension AdminController {
     func startGame(req: Request) async throws -> HTTPStatus {
         let match = try await requireMatchWithTeams(req)
         try await YellowCardSuspension.validateLineup(for: match, on: req.db)
-        match.status = .first
-        match.firstHalfStartDate = Date()
-        try await match.save(on: req.db)
-        _ = MatchPushNotifier.fire(.gameStarted, match: match, req: req)
+        try await MatchPushNotifier.Phase.start.apply(to: match, req: req)
         return .ok
     }
 
     // MARK: PATCH /admin/matches/:id/endFirstHalf
     func endFirstHalf(req: Request) async throws -> HTTPStatus {
         let match = try await requireMatchWithTeams(req)
-        match.status = .halftime
-        match.firstHalfEndDate = Date()
-        try await match.save(on: req.db)
-        _ = MatchPushNotifier.fire(.halftime, match: match, req: req)
+        try await MatchPushNotifier.Phase.halftime.apply(to: match, req: req)
         return .ok
     }
 
     // MARK: PATCH /admin/matches/:id/startSecondHalf
     func startSecondHalf(req: Request) async throws -> HTTPStatus {
         let match = try await requireMatchWithTeams(req)
-        match.status = .second
-        match.secondHalfStartDate = Date()
-        try await match.save(on: req.db)
-        _ = MatchPushNotifier.fire(.secondHalfStarted, match: match, req: req)
+        try await MatchPushNotifier.Phase.secondHalf.apply(to: match, req: req)
         return .ok
     }
 
     // MARK: PATCH /admin/matches/:id/endGame
     func endGame(req: Request) async throws -> HTTPStatus {
         let match = try await requireMatchWithTeams(req)
-        match.status = .completed
-        match.secondHalfEndDate = Date()
-        try await match.save(on: req.db)
-        _ = MatchPushNotifier.fire(.gameEnded, match: match, req: req)
+        try await MatchPushNotifier.Phase.finish.apply(to: match, req: req)
         return .ok
     }
 
@@ -671,12 +665,12 @@ private extension AdminController {
         else { throw Abort(.notFound, reason: "Match not found") }
 
         // Determine side + update blanket counters
-        let side: String
+        let side: MatchAssignment
         if body.teamId == match.$homeTeam.id {
-            side = "home"
+            side = .home
             adminupdatePlayerCardStatus(in: &match.homeBlanket, playerId: body.playerId, cardType: cardType)
         } else if body.teamId == match.$awayTeam.id {
-            side = "away"
+            side = .away
             adminupdatePlayerCardStatus(in: &match.awayBlanket, playerId: body.playerId, cardType: cardType)
         } else {
             throw Abort(.badRequest, reason: "Team ID does not match home or away team.")
@@ -691,30 +685,13 @@ private extension AdminController {
             minute: body.minute,
             name: body.name,
             image: body.image,
-            number: body.number
+            number: body.number,
+            assign: side
         )
         event.$match.id = matchId
         try await event.create(on: req.db)
 
-        // push mapping
-        let pushEvent: MatchPushNotifier.Event? = {
-            switch cardType {
-            case .redCard: return .redCard
-            case .yellowCard: return .yellowCard
-            case .yellowRedCard: return .yellowRedCard
-            default: return nil
-            }
-        }()
-
-        if let pushEvent {
-            _ = MatchPushNotifier.fire(pushEvent, match: match, req: req, extra: [
-                "minute": String(body.minute),
-                "playerName": body.name ?? "",
-                "playerNumber": body.number ?? "",
-                "playerId": body.playerId.uuidString,
-                "teamSide": side
-            ])
-        }
+        MatchPushNotifier.fire(event, match: match, req: req)
     }
 }
 

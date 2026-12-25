@@ -3,7 +3,7 @@ import Vapor
 
 enum YellowCardSuspension {
     static func record(matchID: UUID, card: CardRequest, req: Request, notify: Bool = false) async throws -> HTTPStatus {
-        let (match, assignment) = try await req.db.transaction { db in
+        let (match, event) = try await req.db.transaction { db in
             guard let match = try await Match.find(matchID, on: db) else { throw Abort(.notFound) }
             let assignment = try resolveCardAssignment(playerID: card.playerId, suppliedTeamID: card.teamId, match: match)
             if assignment == .home {
@@ -19,7 +19,7 @@ enum YellowCardSuspension {
             )
             try await event.create(on: db)
             try await apply(match: match, playerID: card.playerId, on: db)
-            return (match, assignment)
+            return (match, event)
         }
 
         do {
@@ -27,13 +27,7 @@ enum YellowCardSuspension {
         } catch {
             req.logger.warning("Failed to invalidate statistics after recording a yellow card: \(error)")
         }
-        if notify {
-            _ = MatchPushNotifier.fire(.yellowCard, match: match, req: req, extra: [
-                "minute": String(card.minute), "playerName": card.name ?? "",
-                "playerNumber": card.number ?? "", "playerId": card.playerId.uuidString,
-                "teamSide": assignment.rawValue
-            ])
-        }
+        if notify { MatchPushNotifier.fire(event, match: match, req: req) }
         return .ok
     }
 

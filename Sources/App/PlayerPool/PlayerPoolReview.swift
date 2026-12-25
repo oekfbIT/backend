@@ -86,7 +86,7 @@ extension PlayerPool {
             let sameBirthday = candidateDate == dateParts
             let sameYear = candidateDate.first == dateParts.first
             let sameEmail = player.email?.lowercased() == row.email
-            let sameCountry = player.nationality.caseInsensitiveCompare(row.nationality) == .orderedSame
+            let sameCountry = sameNationality(player.nationality, row.nationality)
             let partialName = sameYear && !candidateName.isDisjoint(with: nameParts)
             guard sameName || sameEmail || partialName || (sameBirthday && sameCountry) else { return nil }
             if sameName { matches.append("Name") }
@@ -105,7 +105,7 @@ extension PlayerPool {
             guard let id = UUID(uuidString: other._id),
                   (other.first.caseInsensitiveCompare(row.first) == .orderedSame
                    && other.last.caseInsensitiveCompare(row.last) == .orderedSame)
-                  || other.nationality.caseInsensitiveCompare(row.nationality) == .orderedSame else { return nil }
+                  || sameNationality(other.nationality, row.nationality) else { return nil }
             return Candidate(id: id, name: other.first + " " + other.last, birthday: other.birthday,
                 nationality: other.nationality, eligibility: .Warten, blockedUntil: nil,
                 matches: ["Geburtsdatum", "Offener Spielerpool-Antrag"])
@@ -208,7 +208,8 @@ extension PlayerPool {
                 formatter.formatOptions = [.withFullDate]
                 let player = Player(id: id, sid: String(Int.random(in: 100_000..<1_000_000)), image: image,
                     team_oeid: nil, email: row.email, name: row.first + " " + row.last, number: "",
-                    birthday: String(row.birthday.prefix(4)), teamID: nil, nationality: row.nationality, position: "Feldspieler",
+                    birthday: String(row.birthday.prefix(4)), teamID: nil,
+                    nationality: nationalityCode(row.nationality) ?? row.nationality, position: "Feldspieler",
                     eligibility: .Spielberechtigt, registerDate: formatter.string(from: Date()), identification: nil, status: true)
                 player.poolRegistration = true
                 do { try await player.create(on: req.db) }
