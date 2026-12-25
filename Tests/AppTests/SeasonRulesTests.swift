@@ -444,7 +444,7 @@ final class SeasonRulesTests: XCTestCase {
         try await origin.create(on: app.db)
         try await target.create(on: app.db)
         let targetID = try target.requireID()
-        let player = try Player(sid: "DEPARTED", image: nil, team_oeid: nil, email: nil, name: "Departed Player", number: "1", birthday: "", teamID: origin.requireID(), nationality: "", position: "", eligibility: .Spielberechtigt, registerDate: "", identification: nil, status: true)
+        let player = try Player(sid: "DEPARTED", image: nil, team_oeid: nil, email: nil, name: "Departed Player", number: "1", birthday: "", teamID: origin.requireID(), nationality: "Österreich", position: "", eligibility: .Spielberechtigt, registerDate: "", identification: nil, status: true)
         try await player.create(on: app.db)
         let id = try player.requireID()
         try await SeasonTransferRulesMigration().prepare(on: app.db)
@@ -453,6 +453,15 @@ final class SeasonRulesTests: XCTestCase {
         let upcoming = try Match(details: MatchDetails(gameday: 1, date: Date().addingTimeInterval(3600)), homeTeamId: origin.requireID(), awayTeamId: targetID, homeBlanket: Blankett(name: origin.teamName, dress: nil, logo: nil, players: [PlayerOverview(id: id, sid: player.sid, name: player.name, number: 1)]), awayBlanket: nil, score: Score(home: 0, away: 0), status: .pending, seasonId: nil)
         try await upcoming.create(on: app.db)
         try await SeasonTransfers.setOpen(false, on: app.db)
+        let filteredRoster = try await SeasonTransfers.options(for: target, leagueID: leagueID,
+            withoutTeam: false, eligibility: .Spielberechtigt, nationality: "Österreich", on: app.db)
+        XCTAssertEqual(filteredRoster.compactMap(\.id), [id])
+        let otherStatus = try await SeasonTransfers.options(for: target, leagueID: leagueID,
+            eligibility: .Gesperrt, on: app.db)
+        XCTAssertTrue(otherStatus.isEmpty)
+        let otherCountry = try await SeasonTransfers.options(for: target, nationality: "Deutschland", on: app.db)
+        XCTAssertTrue(otherCountry.isEmpty)
+
         let previousRollout = Environment.get("PLAYER_SELF_SERVICE_TRANSFERS_ENABLED")
         setenv("PLAYER_SELF_SERVICE_TRANSFERS_ENABLED", "false", 1)
         defer {
@@ -538,6 +547,27 @@ final class SeasonRulesTests: XCTestCase {
             XCTFail("Departed players must wait for an open window even without recent appearances")
         } catch let error as Abort { XCTAssertEqual(error.status, .forbidden) }
         try await SeasonTransfers.setOpen(true, on: app.db)
+        let teamless = try await SeasonTransfers.options(for: target, includeDeparted: true,
+            withoutTeam: true, nationality: "Österreich", on: app.db)
+        XCTAssertEqual(teamless.compactMap(\.id), [id])
+        let assigned = try await SeasonTransfers.options(for: target, includeDeparted: true, withoutTeam: false, on: app.db)
+        XCTAssertFalse(assigned.contains { $0.id == id })
+
+        let marketTeam = makeTeam(leagueID: leagueID, name: "ÖKFB Transfermarkt")
+        try await marketTeam.create(on: app.db)
+        let marketPlayer = Player(sid: "MARKET", image: nil, team_oeid: nil, email: nil, name: "Market Player",
+            number: "3", birthday: "", teamID: try marketTeam.requireID(), nationality: "Österreich", position: "",
+            eligibility: .Spielberechtigt, registerDate: "", identification: nil, status: true)
+        try await marketPlayer.create(on: app.db)
+        let marketPlayerID = try marketPlayer.requireID()
+        let withPool = try await SeasonTransfers.options(for: target, includeDeparted: true,
+            withoutTeam: true, nationality: "Österreich", on: app.db)
+        XCTAssertEqual(Set(withPool.compactMap(\.id)), [id, marketPlayerID])
+        let onlyClubPlayers = try await SeasonTransfers.options(for: target, includeDeparted: true, withoutTeam: false, on: app.db)
+        XCTAssertFalse(onlyClubPlayers.contains { $0.id == marketPlayerID })
+        let onlyLeague = try await SeasonTransfers.options(for: target, includeDeparted: true, leagueID: leagueID, on: app.db)
+        XCTAssertFalse(onlyLeague.contains { $0.id == marketPlayerID })
+
         let legacyOptions = try await SeasonTransfers.options(for: target, on: app.db)
         XCTAssertFalse(legacyOptions.contains { $0.id == id })
         do {

@@ -34,12 +34,17 @@ extension AppController {
     struct TransferOptionsPage: Content {
         let items: [TransferPlayerOption]
         let next: SeasonTransfers.OptionsCursor?
+        let supportsFilters: Bool
     }
 
     private struct TransferOptionsQuery: Content {
         var afterName: String?
         var afterID: UUID?
         var search: String?
+        var leagueID: UUID?
+        var withoutTeam: Bool?
+        var eligibility: PlayerEligibility?
+        var nationality: String?
     }
 
     func setupTransferRoutes(on root: RoutesBuilder) {
@@ -58,6 +63,7 @@ extension AppController {
         let recruitment = transfers.grouped("v2")
         recruitment.post("create", use: createRecruitmentTransfer)
         recruitment.get("options", ":teamID", "page", use: getRecruitmentOptionsPage)
+        recruitment.get("options", ":teamID", "nationalities", use: getRecruitmentNationalities)
 
         // confirm / reject
         transfers.get("confirm", ":id", use: confirmTransfer)
@@ -200,13 +206,23 @@ extension AppController {
         try await transferOptionsPage(req: req, includeDeparted: PlayerTransferRollout.enabled)
     }
 
+    func getRecruitmentNationalities(req: Request) async throws -> [String] {
+        let teamID = try req.parameters.require("teamID", as: UUID.self)
+        _ = try await ApplicationAccess.requireTeam(teamID, req: req)
+        let values = try await Player.query(on: req.db)
+            .filter(\.$frozenHistoryTargetID == nil)
+            .filter(\.$eligibility ~~ [.Spielberechtigt, .Gesperrt])
+            .all(\.$nationality)
+        return Set(values.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }).sorted()
+    }
+
     private func transferOptionsPage(req: Request, includeDeparted: Bool) async throws -> TransferOptionsPage {
         let teamID = try req.parameters.require("teamID", as: UUID.self)
         let team = try await ApplicationAccess.requireTeam(teamID, req: req)
         let query = try req.query.decode(TransferOptionsQuery.self)
         let search = (query.search ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let size = SeasonTransfers.optionsPageSize
-        guard search.count <= 100, (query.afterName == nil) == (query.afterID == nil) else {
+        guard search.count <= 100, (query.nationality?.count ?? 0) <= 100, (query.afterName == nil) == (query.afterID == nil) else {
             throw Abort(.badRequest, reason: "Ungültige Suchanfrage.")
         }
 
@@ -217,7 +233,9 @@ extension AppController {
             after = nil
         }
         let players = try await SeasonTransfers.options(
-            for: team, after: after, limit: size + 1, search: search, includeDeparted: includeDeparted, on: req.db
+            for: team, after: after, limit: size + 1, search: search, includeDeparted: includeDeparted,
+            leagueID: query.leagueID, withoutTeam: query.withoutTeam, eligibility: query.eligibility,
+            nationality: query.nationality, on: req.db
         )
         let items = Array(players.prefix(size))
         let next: SeasonTransfers.OptionsCursor?
@@ -226,7 +244,7 @@ extension AppController {
         } else {
             next = nil
         }
-        return TransferOptionsPage(items: transferPlayerOptions(items), next: next)
+        return TransferOptionsPage(items: transferPlayerOptions(items), next: next, supportsFilters: true)
     }
 
     private func transferPlayerOptions(_ players: [Player]) -> [TransferPlayerOption] {
