@@ -179,16 +179,51 @@ enum SeasonTransfers {
 
     static func options(
         for target: Team, after: OptionsCursor? = nil, limit: Int = legacyOptionsLimit, search: String = "",
-        includeDeparted: Bool = false, on db: Database
+        includeDeparted: Bool = false, leagueID: UUID? = nil, withoutTeam: Bool? = nil,
+        eligibility: PlayerEligibility? = nil, nationality: String? = nil, on db: Database
     ) async throws -> [Player] {
+        let open = try await isOpen(on: db)
+        if withoutTeam == true && leagueID != nil { return [] }
         let now = Date()
         let targetID = try target.requireID()
         let unavailable = try await unavailableTransfers(at: now, on: db).all(\.$player)
-        let open = try await isOpen(on: db)
         let recent = try await open ? [] : recentParticipants(at: now, on: db)
         let used = try await includingCurrentProfiles(Set(unavailable).union(recent), on: db)
         let players = Player.query(on: db)
-        if includeDeparted && open {
+        let includeUnassigned = includeDeparted && open
+        let marketTeamID: UUID?
+        if withoutTeam != nil || leagueID != nil {
+            let marketTeams = try await Team.query(on: db)
+                .filter(\.$teamName ~~ #"(?i)^\s*(?:ÖKFB|OEKFB)[\s–-]*Transfermarkt\s*$"#)
+                .limit(2).all(\.$id).compactMap { $0 }
+            guard marketTeams.count <= 1 else {
+                throw Abort(.conflict, reason: "Das ÖKFB-Transfermarktteam ist nicht eindeutig.")
+            }
+            marketTeamID = marketTeams.first
+        } else {
+            marketTeamID = nil
+        }
+        if withoutTeam == true {
+            let marketRoster = marketTeamID.flatMap { $0 == targetID ? nil : $0 }
+            guard marketRoster != nil || includeUnassigned else { return [] }
+            players.group(.or) { candidates in
+                if let marketRoster { candidates.filter(\.$team.$id == marketRoster) }
+                if includeUnassigned {
+                    candidates.group(.and) {
+                        $0.filter(\.$team.$id == nil)
+                        $0.group(.or) {
+                            $0.filter(\.$lastDepartureID != nil).filter(\.$poolRegistration == true)
+                        }
+                    }
+                }
+            }
+        } else if let leagueID {
+            let teams = Team.query(on: db).filter(\.$league.$id == leagueID).filter(\.$id != targetID)
+            if let marketTeamID { teams.filter(\.$id != marketTeamID) }
+            let teamIDs = try await teams.all(\.$id).compactMap { $0 }
+            guard !teamIDs.isEmpty else { return [] }
+            players.filter(\.$team.$id ~~ teamIDs)
+        } else if includeUnassigned && withoutTeam != false {
             players.group(.or) { candidates in
                 candidates.group(.and) {
                     $0.filter(\.$team.$id != nil)
@@ -203,8 +238,11 @@ enum SeasonTransfers {
             }
         } else {
             players.filter(\.$team.$id != nil).filter(\.$team.$id != targetID)
+            if let marketTeamID { players.filter(\.$team.$id != marketTeamID) }
         }
         players.filter(\.$eligibility ~~ eligibleStatuses).filter(\.$frozenHistoryTargetID == nil)
+        if let eligibility { players.filter(\.$eligibility == eligibility) }
+        if let nationality { players.filter(\.$nationality == nationality) }
         if !used.isEmpty {
             players.filter(\.$id !~ Array(used))
         }
