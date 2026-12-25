@@ -134,16 +134,18 @@ final class ConversationController: RouteCollection {
             throw Abort(.badRequest)
         }
         
-        var message = try req.content.decode(Message.self)
-        message.id = UUID()
-        message.read = false
-        message.created = Date.viennaNow
-        
+        var draft = try req.content.decode(Message.self)
+        draft.id = UUID()
+        draft.read = false
+        draft.created = Date.viennaNow
+        let message = draft
+
         return Conversation.find(conversationID, on: req.db)
             .unwrap(or: Abort(.notFound))
             .flatMap { conversation in
                 if conversation.fixtureIssueMatchID != nil {
                     return req.eventLoop.makeFutureWithTask {
+                        var message = message
                         message.senderTeam = false
                         message.senderName = "ÖKFB-Verwaltung"
                         message.senderTeamID = nil
