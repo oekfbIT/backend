@@ -49,6 +49,8 @@ extension PlayerPool {
         let approved: Bool
         let reason: String?
         let reviewedCandidates: Bool?
+        var identificationReviewed: Bool?
+        var reasonCode: PlayerEligibilityRejectionReason?
     }
 
     static func nameTokens(_ name: String) -> Set<String> {
@@ -181,6 +183,10 @@ extension PlayerPool {
                 throw Abort(.conflict)
             }
             if row.status == "pending" {
+                guard decision.identificationReviewed == true else {
+                    throw Abort(.badRequest, reason: "Bitte bestätige, dass du den Ausweis geprüft hast.")
+                }
+                _ = try await storedFiles(key, on: req.db)
                 let candidates = try await findCandidates(row, db: req.db)
                 if candidates != (row.candidates ?? []) {
                     _ = try await service.set(registrations, where: ["_id": key, "status": "pending"],
@@ -230,8 +236,7 @@ extension PlayerPool {
                     body: "Deine Registrierung wurde freigegeben. Du kannst im Transfermarkt nach einer Mannschaft suchen.")
             } catch { req.logger.warning("Player pool approval notification failed.") }
         } else {
-            let reason = (decision.reason ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            guard (1...2000).contains(reason.count) else { throw Abort(.badRequest, reason: "Bitte gib einen Ablehnungsgrund ein.") }
+            let reason = try decision.reasonCode?.message ?? PlayerEligibilityRejectionReason.requireExplanation(decision.reason ?? "")
             if row.status == "pending" {
                 let reviewer = try req.auth.require(User.self).requireID()
                 guard try await service.set(registrations, where: ["_id": key, "status": "pending"],

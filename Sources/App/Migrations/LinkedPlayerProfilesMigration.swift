@@ -37,3 +37,15 @@ struct PlayerAccountIndexes: AsyncMigration {
     }
     func revert(on database: Database) async throws {}
 }
+
+
+struct PlayerInvitationCodeIndexes: AsyncMigration {
+    func prepare(on database: Database) async throws {
+        guard let mongo = database as? MongoDatabaseRepresentable else { return }
+        let accounts = mongo.raw[PlayerAccounts.links]
+        try await accounts.createIndex(named: "account_invited_address", keys: ["address": 1]).get()
+        try await accounts.createIndex(named: "account_code_token", keys: ["codeTokenDigest": 1]).get()
+    }
+
+    func revert(on database: Database) async throws {}
+}

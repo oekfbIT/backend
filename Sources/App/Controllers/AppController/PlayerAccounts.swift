@@ -16,6 +16,7 @@ enum PlayerAccounts {
         let open = app.grouped("player-account").grouped(ProtectedResponseMiddleware())
         open.post("preview", use: preview)
         open.on(.POST, "request-activation", body: .collect(maxSize: "4kb"), use: requestActivation)
+        open.on(.POST, "redeem-invitation", body: .collect(maxSize: "2kb"), use: redeemInvitationCode)
         open.on(.POST, "activate", body: .collect(maxSize: "11mb"), use: activate)
         let account = protected.grouped("player-account")
         account.get(":id", "invite", use: invitationStatus)
@@ -199,10 +200,15 @@ enum PlayerAccounts {
         if !change, try await User.find(uid, on: req.db) != nil {
             throw Abort(.conflict, reason: "Spielerprofil bereits aktiviert.")
         }
-        let token = UUID().uuidString + UUID().uuidString
+        let token = newInvitationToken()
+        let code = change ? nil : newInvitationCode()
         var fields: Document = ["digest": digest(token), "address": email, "change": change,
                                 "expires": Date().addingTimeInterval(48 * 3600), "sent": Date(),
                                 "selfService": selfService]
+        if let code {
+            fields["codeDigest"] = invitationCodeDigest(code, email: email)
+            fields["codeAttempts"] = 0
+        }
         if let teamID { fields["teamId"] = teamID.uuidString }
         else { fields["teamId"] = Null() }
         var filter: Document = ["_id": id.uuidString, "$or": [
@@ -217,13 +223,15 @@ enum PlayerAccounts {
                 "address": ["$ne": email] as Document,
             ] as Document] as Document
         }
-        guard try await store.set(links, where: filter, changes: ["$set": fields]) else {
+        guard try await store.set(links, where: filter, changes: [
+            "$set": fields, "$unset": ["codeTokenDigest": 1, "codeTokenExpires": 1] as Document,
+        ]) else {
             throw Abort(.tooManyRequests, reason: "Bitte eine Minute warten.")
         }
         do {
-            try await EmailController().sendPlayerLink(req, to: email, token: token, change: change)
+            try await EmailController().sendPlayerLink(req, to: email, token: token, change: change, code: code)
         } catch {
-            _ = try? await store.set(links, where: ["digest": digest(token)], changes: ["$unset": ["digest": 1, "sent": 1] as Document])
+            _ = try? await store.set(links, where: ["digest": digest(token)], changes: ["$unset": ["digest": 1, "sent": 1, "codeDigest": 1] as Document])
             throw error
         }
     }
@@ -299,7 +307,7 @@ enum PlayerAccounts {
     static func pending(_ req: Request, token: String) async throws -> (Link, Player, String) {
         let tokenDigest = try digest(invitationToken(token))
         let records = try DisciplineService(db: req.db).collection(links)
-        guard let row = try await records.findOne(["digest": tokenDigest]).get() else { throw invalid }
+        guard let row = try await records.findOne(invitationFilter(digest: tokenDigest)).get() else { throw invalid }
         let link = try BSONDecoder().decode(Link.self, from: row)
         guard link.expires > Date(), let player = try await Player.find(link._id, on: req.db),
               link.teamId == nil || link.teamId == player.$team.id else { throw invalid }
@@ -334,7 +342,9 @@ enum PlayerAccounts {
         let (link, player, tokenDigest) = try await pending(req, token: input.token)
         try await available(link.address, req: req)
         let user: User
-        var claim: Document = ["$unset": ["digest": 1] as Document]
+        var claim: Document = ["$unset": [
+            "digest": 1, "codeDigest": 1, "codeAttempts": 1, "codeTokenDigest": 1, "codeTokenExpires": 1,
+        ] as Document]
         if link.change {
             guard let existing = try await User.find(link.userId, on: req.db), existing.type == .player else { throw invalid }
             user = existing
@@ -375,8 +385,9 @@ enum PlayerAccounts {
             }
         }
         let store = DisciplineService(db: req.db)
-        guard try await store.set(links, where: ["_id": link._id.uuidString, "digest": tokenDigest,
-            "expires": ["$gt": Date()] as Document], changes: claim) else { throw invalid }
+        var filter = invitationFilter(digest: tokenDigest)
+        filter["_id"] = link._id.uuidString
+        guard try await store.set(links, where: filter, changes: claim) else { throw invalid }
         if link.change { try await user.update(on: req.db) }
         else { try await user.create(on: req.db) }
         player.email = user.email

@@ -273,6 +273,9 @@ extension AdminController {
         if let nationality = patch.nationality { player.nationality = nationality }
         if let position = patch.position { player.position = position }
         if let eligibility = patch.eligibility {
+            guard eligibility != .Spielberechtigt || !player.registrationNeedsApproval else {
+                throw Abort(.badRequest, reason: "Bitte die Spieleranmeldung über die Ausweisprüfung freigeben.")
+            }
             player.eligibility = eligibility
             player.staffOwnsEligibility = nil
         }

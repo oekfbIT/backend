@@ -385,18 +385,30 @@ extension EmailController {
         if case .failure = try await req.smtp.send(mail).get() { throw Abort(.badGateway) }
     }
 
-    func sendPlayerLink(_ req: Request, to recipient: String, token: String, change: Bool) async throws {
+    struct PlayerInvitationCodeTransport: StorageKey {
+        typealias Value = (String, String, String?) throws -> Void
+    }
+
+    func sendPlayerLink(_ req: Request, to recipient: String, token: String, change: Bool, code: String?) async throws {
+        if let deliver = req.application.storage[PlayerInvitationCodeTransport.self] {
+            return try deliver(recipient, token, code)
+        }
         if let deliver = req.application.storage[PlayerMailTransport.self] {
             return try deliver(recipient, token)
         }
         try applySMTPConfig(req)
         let pulse = Environment.get("PLAYER_PULSE_URL") ?? "https://pitch-pulse-pro-little.base44.app"
         let action = change ? "E-Mail-Adresse bestätigen" : "Spielerprofil erstellen"
-        let url = EmailTemplateService.escape("\(pulse)/spielerkonto#token=\(token)")
+        let codeFragment = code.map { "&code=\($0)" } ?? ""
+        let url = EmailTemplateService.escape("\(pulse)/spielerkonto#token=\(token)\(codeFragment)")
+        let codeInstructions = code.map {
+            "<p>Einladungscode: <strong>\($0)</strong></p><p>Du kannst den Code zusammen mit deiner E-Mail-Adresse in der ÖKFB-App oder auf Pulse eingeben.</p>"
+        } ?? ""
         let body = """
         <h1>\(action)</h1>
         <p>Öffne diesen persönlichen Link innerhalb von 48 Stunden.</p>
         <p><a href="\(url)">\(action)</a></p>
+        \(codeInstructions)
         <p>Dieser Link ist persönlich und nur einmal gültig. Falls du diese Nachricht nicht erwartet hast, ignoriere sie bitte.</p>
         """
         // A bearer link must never be copied to the office mailbox.

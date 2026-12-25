@@ -378,6 +378,9 @@ extension AdminController {
             throw Abort(.badRequest, reason: "Player does not belong to the home team.")
         }
         guard !player.isFrozen else { throw Abort(.forbidden, reason: "Das Profil ist eingefroren.") }
+        guard !player.registrationNeedsApproval else {
+            throw Abort(.forbidden, reason: "Die Spieleranmeldung ist noch nicht freigegeben.")
+        }
         guard player.bank != true else {
             throw Abort(.forbidden, reason: "Bench players cannot be added to the lineup.")
         }
@@ -444,6 +447,9 @@ extension AdminController {
             throw Abort(.badRequest, reason: "Player does not belong to the away team.")
         }
         guard !player.isFrozen else { throw Abort(.forbidden, reason: "Das Profil ist eingefroren.") }
+        guard !player.registrationNeedsApproval else {
+            throw Abort(.forbidden, reason: "Die Spieleranmeldung ist noch nicht freigegeben.")
+        }
         guard player.bank != true else {
             throw Abort(.forbidden, reason: "Bench players cannot be added to the lineup.")
         }

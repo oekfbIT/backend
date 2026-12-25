@@ -191,16 +191,25 @@ final class PlayerController: RouteCollection {
             }
     }
 
-    func approveEligibility(req: Request) -> EventLoopFuture<Player.Public> {
-        decideEligibility(req: req, eligibility: .Spielberechtigt, rejectionReason: nil)
+    func approveEligibility(req: Request) throws -> EventLoopFuture<Player.Public> {
+        let payload = try req.content.decode(PlayerEligibilityApprovalRequest.self)
+        guard payload.identificationReviewed == true else {
+            throw Abort(.badRequest, reason: "Bitte bestätige, dass du den Ausweis geprüft hast.")
+        }
+        return decideEligibility(req: req, eligibility: .Spielberechtigt, rejectionReason: nil)
     }
 
     func rejectEligibility(req: Request) throws -> EventLoopFuture<Player.Public> {
         let payload = try req.content.decode(PlayerEligibilityRejectionRequest.self)
-        guard let reason = PlayerEligibilityRejectionReason(rawValue: payload.reason) else {
-            throw Abort(.badRequest, reason: "Invalid rejection reason")
+        let reason: String
+        if let preset = PlayerEligibilityRejectionReason(rawValue: payload.reason) {
+            reason = preset.message
+        } else if payload.reason == "custom", let text = payload.reasonText {
+            reason = try PlayerEligibilityRejectionReason.requireExplanation(text)
+        } else {
+            throw Abort(.badRequest, reason: "Bitte einen Ablehnungsgrund auswählen.")
         }
-        return decideEligibility(req: req, eligibility: .Abgelehnt, rejectionReason: reason.message)
+        return decideEligibility(req: req, eligibility: .Abgelehnt, rejectionReason: reason)
     }
 
     private func decideEligibility(
@@ -351,15 +360,28 @@ final class PlayerController: RouteCollection {
 
 }
 
-private struct PlayerEligibilityRejectionRequest: Content {
-    let reason: String
+private struct PlayerEligibilityApprovalRequest: Content {
+    let identificationReviewed: Bool?
 }
 
-private enum PlayerEligibilityRejectionReason: String {
+private struct PlayerEligibilityRejectionRequest: Content {
+    let reason: String
+    let reasonText: String?
+}
+
+enum PlayerEligibilityRejectionReason: String, Codable {
     case missingPhoto
     case missingIdentification
     case unreadableIdentification
     case incorrectData
+
+    static func requireExplanation(_ reason: String) throws -> String {
+        let trimmed = reason.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard (1...2000).contains(trimmed.count) else {
+            throw Abort(.badRequest, reason: "Bitte gib einen Ablehnungsgrund ein (maximal 2000 Zeichen).")
+        }
+        return trimmed
+    }
 
     var message: String {
         switch self {

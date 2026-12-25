@@ -74,6 +74,9 @@ enum YellowCardSuspension {
         guard !player.isFrozen else {
             throw Abort(.forbidden, reason: "Das Profil von \(player.name) ist eingefroren.")
         }
+        guard !player.registrationNeedsApproval else {
+            throw Abort(.forbidden, reason: "Die Anmeldung von \(player.name) ist noch nicht freigegeben.")
+        }
         if let seasonID = match.$season.id,
            player.eligibility == .Gesperrt,
            player.yellowCardSuspensionSeasonID == seasonID,
@@ -84,9 +87,13 @@ enum YellowCardSuspension {
 
     static func validateLineup(for match: Match, on db: Database) async throws {
         let ids = (match.homeBlanket?.players ?? []).map(\.id) + (match.awayBlanket?.players ?? []).map(\.id)
-        if !ids.isEmpty, let frozen = try await Player.query(on: db)
-            .filter(\.$id ~~ ids).filter(\.$frozenHistoryTargetID != nil).first() {
-            throw Abort(.forbidden, reason: "Das Profil von \(frozen.name) ist eingefroren.")
+        if !ids.isEmpty, let blocked = try await Player.query(on: db)
+            .filter(\.$id ~~ ids)
+            .group(.or) { query in
+                query.filter(\.$frozenHistoryTargetID != nil)
+                query.filter(\.$eligibility ~~ [.Warten, .Abgelehnt])
+            }.first() {
+            try requireEligible(blocked, for: match, at: Date())
         }
         try await DisciplinarySuspensions(db: db).requireEligible(ids, for: match, at: Date())
         guard !ids.isEmpty, let seasonID = match.$season.id else { return }

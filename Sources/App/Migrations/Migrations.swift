@@ -57,6 +57,7 @@ let app_migrations: [Migration] = [
     LinkedPlayerProfilesMigration(),
     FrozenPlayerHistoryIndexMigration(),
     PlayerAccountIndexes(),
+    PlayerInvitationCodeIndexes(),
     DisciplinarySuspensionsMigration(),
     DisciplinaryPenaltiesMigration(),
     InitialMatchSuspensionsMigration(),

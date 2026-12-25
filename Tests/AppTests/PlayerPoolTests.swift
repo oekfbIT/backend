@@ -153,7 +153,7 @@ final class PlayerPoolTests: XCTestCase {
         }
         let decision = "admin/player-pool/\(id)/decision"
         try app.test(.POST, decision, headers: adminHeaders, beforeRequest: {
-            try $0.content.encode(PlayerPool.Decision(approved: true, reason: nil, reviewedCandidates: false))
+            try $0.content.encode(PlayerPool.Decision(approved: true, reason: nil, reviewedCandidates: false, identificationReviewed: true))
         }) { XCTAssertEqual($0.status, .conflict) }
         let reason = "Bitte kontaktiere uns wegen des bestehenden Spielerprofils."
         try app.test(.POST, decision, headers: adminHeaders, beforeRequest: {
@@ -184,6 +184,9 @@ final class PlayerPoolTests: XCTestCase {
         let approvalPath = "admin/player-pool/\(approvedID)/decision"
         try app.test(.POST, approvalPath, headers: adminHeaders, beforeRequest: {
             try $0.content.encode(PlayerPool.Decision(approved: true, reason: nil, reviewedCandidates: false))
+        }) { XCTAssertEqual($0.status, .badRequest) }
+        try app.test(.POST, approvalPath, headers: adminHeaders, beforeRequest: {
+            try $0.content.encode(PlayerPool.Decision(approved: true, reason: nil, reviewedCandidates: false, identificationReviewed: true))
         }) {
             XCTAssertEqual($0.status, .ok, $0.body.string)
             XCTAssertEqual(try $0.content.decode(PlayerPool.Review.self).status, "approved")

@@ -587,6 +587,9 @@ final class MatchController: RouteCollection {
                         guard !player.isFrozen else {
                             return req.eventLoop.makeFailedFuture(Abort(.forbidden, reason: "Das Profil ist eingefroren."))
                         }
+                        guard !player.registrationNeedsApproval else {
+                            return req.eventLoop.makeFailedFuture(Abort(.forbidden, reason: "Die Spieleranmeldung ist noch nicht freigegeben."))
+                        }
                         // Check if the player is already in the homeBlanket
                         if let index = match.homeBlanket?.players.firstIndex(where: { $0.id == player.id }) {
                             // Update the player's number if they already exist
@@ -661,6 +664,9 @@ final class MatchController: RouteCollection {
                     .flatMap { player in
                         guard !player.isFrozen else {
                             return req.eventLoop.makeFailedFuture(Abort(.forbidden, reason: "Das Profil ist eingefroren."))
+                        }
+                        guard !player.registrationNeedsApproval else {
+                            return req.eventLoop.makeFailedFuture(Abort(.forbidden, reason: "Die Spieleranmeldung ist noch nicht freigegeben."))
                         }
                         // Safely unwrap player.id
                         guard let playerId = player.id else {

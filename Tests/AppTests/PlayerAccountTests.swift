@@ -120,6 +120,10 @@ final class PlayerAccountTests: XCTestCase {
         }
         let registered = try await Player.query(on: app.db).filter(\.$email == "rookie@example.org").first()
         XCTAssertEqual(registered?.eligibility, .Warten)
+        let pendingPlayer = try XCTUnwrap(registered)
+        XCTAssertThrowsError(try YellowCardSuspension.requireEligible(pendingPlayer, for: Match(), at: Date()))
+        pendingPlayer.eligibility = .Abgelehnt
+        XCTAssertThrowsError(try YellowCardSuspension.requireEligible(pendingPlayer, for: Match(), at: Date()))
         XCTAssertEqual(registered?.hasCompleteEligibilityApplication, true)
         XCTAssertEqual(registered?.number, "8")
         try app.test(.GET, statusPath, headers: teamHeaders) {

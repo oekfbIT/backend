@@ -215,6 +215,10 @@ extension Player {
         )
     }
 
+    var registrationNeedsApproval: Bool {
+        eligibility == .Warten || eligibility == .Abgelehnt
+    }
+
     var hasCompleteEligibilityApplication: Bool {
         [image, email, identification, birthday, name].allSatisfy { value in
             guard let value = value else { return false }
