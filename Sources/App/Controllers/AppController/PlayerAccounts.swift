@@ -15,6 +15,7 @@ enum PlayerAccounts {
     static func register(_ app: Application, protected: RoutesBuilder) {
         let open = app.grouped("player-account").grouped(ProtectedResponseMiddleware())
         open.post("preview", use: preview)
+        open.on(.POST, "request-activation", body: .collect(maxSize: "4kb"), use: requestActivation)
         open.on(.POST, "activate", body: .collect(maxSize: "11mb"), use: activate)
         let account = protected.grouped("player-account")
         account.get(":id", "invite", use: invitationStatus)
@@ -40,6 +41,7 @@ enum PlayerAccounts {
         let change: Bool
         let teamId: UUID?
         let registration: Bool?
+        let selfService: Bool?
     }
     struct Contact: Content { let email: String; let phone: String? }
     struct Activation: Content {
@@ -132,6 +134,60 @@ enum PlayerAccounts {
     }
 
     static func send(_ req: Request, player: Player, email: String, change: Bool) async throws {
+        let user = try req.auth.require(User.self)
+        try await issueLink(req, player: player, email: email, change: change,
+                            teamID: user.type == .team ? player.$team.id : nil, selfService: false)
+    }
+
+    struct ActivationRequest: Content {
+        let sid: String
+        let email: String
+        let fullName: String
+        let nationality: String
+
+        func matches(_ player: Player) -> Bool {
+            let country = nationality.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let saved = player.email, let normalized = try? PlayerAccounts.address(saved) else { return false }
+            return !player.isFrozen &&
+                player.sid == sid.trimmingCharacters(in: .whitespacesAndNewlines) &&
+                player.name.trimmingCharacters(in: .whitespacesAndNewlines) == fullName.trimmingCharacters(in: .whitespacesAndNewlines) &&
+                !country.isEmpty && country != "Andere / nicht aufgeführt" &&
+                player.nationality.trimmingCharacters(in: .whitespacesAndNewlines) == country &&
+                (try? PlayerAccounts.address(email)) == normalized
+        }
+    }
+
+    @Sendable
+    static func requestActivation(_ req: Request) async -> Response {
+        let response = Response(status: .accepted, headers: ["X-OEKFB-Activation": "nationality-v1"])
+        guard let input = try? req.content.decode(ActivationRequest.self) else { return response }
+        let sid = input.sid.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard (1...24).contains(sid.count), sid.utf8.allSatisfy({ byte in
+            (48...57).contains(byte) || (65...90).contains(byte) || (97...122).contains(byte) || byte == 45
+        }), (1...200).contains(input.fullName.trimmingCharacters(in: .whitespacesAndNewlines).count),
+              (1...100).contains(input.nationality.trimmingCharacters(in: .whitespacesAndNewlines).count),
+              (try? address(input.email)) != nil else { return response }
+        // A uniform response must not expose record matches or mail delivery timing.
+        Task { await sendRequestedActivation(input, sid: sid, req: req) }
+        return response
+    }
+
+    static func sendRequestedActivation(_ input: ActivationRequest, sid: String, req: Request) async {
+        do {
+            let players = try await Player.query(on: req.db).filter(\.$sid == sid).limit(2).all()
+            guard players.count == 1, let player = players.first, input.matches(player),
+                  let saved = player.email else { return }
+            try await issueLink(req, player: player, email: address(saved), change: false,
+                                teamID: nil, selfService: true)
+        } catch let error as AbortError where error.status == .conflict || error.status == .tooManyRequests {
+            // Existing account or an invitation already issued recently.
+        } catch {
+            req.logger.warning("Player self-service activation could not issue an invitation.")
+        }
+    }
+
+    private static func issueLink(_ req: Request, player: Player, email: String, change: Bool,
+                                  teamID: UUID?, selfService: Bool) async throws {
         let store = DisciplineService(db: req.db)
         let id = try player.requireID()
         try await available(email, req: req)
@@ -144,15 +200,23 @@ enum PlayerAccounts {
             throw Abort(.conflict, reason: "Spielerprofil bereits aktiviert.")
         }
         let token = UUID().uuidString + UUID().uuidString
-        let user = try req.auth.require(User.self)
         var fields: Document = ["digest": digest(token), "address": email, "change": change,
-                                "expires": Date().addingTimeInterval(48 * 3600), "sent": Date()]
-        if user.type == .team { fields["teamId"] = player.$team.id?.uuidString }
+                                "expires": Date().addingTimeInterval(48 * 3600), "sent": Date(),
+                                "selfService": selfService]
+        if let teamID { fields["teamId"] = teamID.uuidString }
         else { fields["teamId"] = Null() }
-        let filter: Document = ["_id": id.uuidString, "$or": [
-            ["sent": ["$lt": Date().addingTimeInterval(-60)] as Document] as Document,
+        var filter: Document = ["_id": id.uuidString, "$or": [
+            ["sent": ["$lt": Date().addingTimeInterval(selfService ? -600 : -60)] as Document] as Document,
             ["sent": Null()] as Document
         ] as [Document]]
+        if selfService {
+            // Leave an outstanding invitation to a different address under staff control.
+            filter["$nor"] = [[
+                "digest": ["$ne": Null()] as Document,
+                "expires": ["$gt": Date()] as Document,
+                "address": ["$ne": email] as Document,
+            ] as Document] as Document
+        }
         guard try await store.set(links, where: filter, changes: ["$set": fields]) else {
             throw Abort(.tooManyRequests, reason: "Bitte eine Minute warten.")
         }
@@ -218,6 +282,9 @@ enum PlayerAccounts {
         let link = try BSONDecoder().decode(Link.self, from: row)
         guard link.expires > Date(), let player = try await Player.find(link._id, on: req.db),
               link.teamId == nil || link.teamId == player.$team.id else { throw invalid }
+        if link.selfService == true {
+            guard !player.isFrozen, let saved = player.email, (try? address(saved)) == link.address else { throw invalid }
+        }
         return (link, player)
     }
 
