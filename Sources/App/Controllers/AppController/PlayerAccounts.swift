@@ -143,34 +143,33 @@ enum PlayerAccounts {
         let sid: String
         let email: String
         let fullName: String
-        let birthYear: Int?
+        let nationality: String
 
-        func matches(_ player: Player, now: Date = Date()) -> Bool {
-            guard !player.isFrozen,
-                  player.sid == sid.trimmingCharacters(in: .whitespacesAndNewlines),
-                  player.name.trimmingCharacters(in: .whitespacesAndNewlines) == fullName.trimmingCharacters(in: .whitespacesAndNewlines),
-                  let saved = player.email, let normalized = try? PlayerAccounts.address(saved),
-                  (try? PlayerAccounts.address(email)) == normalized else { return false }
-            guard let birthYear else { return true }
-            let currentYear = Calendar(identifier: .gregorian).component(.year, from: now)
-            guard (1900...currentYear).contains(birthYear) else { return false }
-            let yearParts = player.birthday.prefix(while: { $0 != "T" })
-                .split(whereSeparator: { !$0.isNumber }).filter { $0.count == 4 }
-            return yearParts.count == 1 && Int(String(yearParts[0])) == birthYear
+        func matches(_ player: Player) -> Bool {
+            let country = nationality.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let saved = player.email, let normalized = try? PlayerAccounts.address(saved) else { return false }
+            return !player.isFrozen &&
+                player.sid == sid.trimmingCharacters(in: .whitespacesAndNewlines) &&
+                player.name.trimmingCharacters(in: .whitespacesAndNewlines) == fullName.trimmingCharacters(in: .whitespacesAndNewlines) &&
+                !country.isEmpty && country != "Andere / nicht aufgeführt" &&
+                player.nationality.trimmingCharacters(in: .whitespacesAndNewlines) == country &&
+                (try? PlayerAccounts.address(email)) == normalized
         }
     }
 
     @Sendable
-    static func requestActivation(_ req: Request) async -> HTTPStatus {
-        guard let input = try? req.content.decode(ActivationRequest.self) else { return .accepted }
+    static func requestActivation(_ req: Request) async -> Response {
+        let response = Response(status: .accepted, headers: ["X-OEKFB-Activation": "nationality-v1"])
+        guard let input = try? req.content.decode(ActivationRequest.self) else { return response }
         let sid = input.sid.trimmingCharacters(in: .whitespacesAndNewlines)
         guard (1...24).contains(sid.count), sid.utf8.allSatisfy({ byte in
             (48...57).contains(byte) || (65...90).contains(byte) || (97...122).contains(byte) || byte == 45
         }), (1...200).contains(input.fullName.trimmingCharacters(in: .whitespacesAndNewlines).count),
-              (try? address(input.email)) != nil else { return .accepted }
+              (1...100).contains(input.nationality.trimmingCharacters(in: .whitespacesAndNewlines).count),
+              (try? address(input.email)) != nil else { return response }
         // A uniform response must not expose record matches or mail delivery timing.
         Task { await sendRequestedActivation(input, sid: sid, req: req) }
-        return .accepted
+        return response
     }
 
     static func sendRequestedActivation(_ input: ActivationRequest, sid: String, req: Request) async {

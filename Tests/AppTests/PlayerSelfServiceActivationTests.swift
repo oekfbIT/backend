@@ -5,25 +5,25 @@ import MongoKitten
 import XCTVapor
 
 final class PlayerSelfServiceActivationTests: XCTestCase {
-    func testMatchRequiresSavedAddressAndNameAndChecksYearWhenProvided() {
+    func testMatchRequiresSavedAddressNameAndNationality() {
         let player = Player(id: UUID(), sid: "004127", image: nil, team_oeid: nil,
                             email: "Ada@example.org", name: "Ada Test", number: "9", birthday: "25.02.1999",
-                            teamID: nil, nationality: "", position: "", eligibility: .Spielberechtigt,
+                            teamID: nil, nationality: "Österreich", position: "", eligibility: .Spielberechtigt,
                             registerDate: "", identification: nil, status: true, bank: false)
         func accepts(sid: String = "004127", email: String = "ada@example.org",
-                     name: String = "Ada Test", year: Int? = nil) -> Bool {
-            PlayerAccounts.ActivationRequest(sid: sid, email: email, fullName: name, birthYear: year).matches(player)
+                     name: String = "Ada Test", country: String = "Österreich") -> Bool {
+            PlayerAccounts.ActivationRequest(sid: sid, email: email, fullName: name, nationality: country).matches(player)
         }
 
         XCTAssertTrue(accepts())
-        XCTAssertTrue(accepts(year: 1999))
-        XCTAssertFalse(accepts(year: 1998))
+        XCTAssertFalse(accepts(country: "Deutschland"))
         XCTAssertFalse(accepts(sid: "4127"))
         XCTAssertFalse(accepts(name: "Ada Tester"))
         XCTAssertFalse(accepts(email: "different@example.org"))
-        player.birthday = ""
-        XCTAssertTrue(accepts())
-        XCTAssertFalse(accepts(year: 1999))
+        XCTAssertFalse(accepts(country: ""))
+        player.nationality = ""
+        XCTAssertFalse(accepts())
+        player.nationality = "Österreich"
         player.email = nil
         XCTAssertFalse(accepts())
     }
@@ -37,6 +37,7 @@ final class PlayerSelfServiceActivationTests: XCTestCase {
         }) {
             XCTAssertEqual($0.status, .accepted)
             XCTAssertTrue($0.body.string.isEmpty)
+            XCTAssertEqual($0.headers.first(name: "X-OEKFB-Activation"), "nationality-v1")
         }
     }
 
@@ -53,7 +54,7 @@ final class PlayerSelfServiceActivationTests: XCTestCase {
         let originalID = UUID()
         let player = Player(id: originalID, sid: "004127", image: nil, team_oeid: nil,
                             email: "saved@example.org", name: "Ada Test", number: "9", birthday: "1999",
-                            teamID: nil, nationality: "", position: "", eligibility: .Spielberechtigt,
+                            teamID: nil, nationality: "Österreich", position: "", eligibility: .Spielberechtigt,
                             registerDate: "", identification: nil, status: true, bank: false)
         try await player.create(on: app.db)
         let req = Request(application: app, on: app.eventLoopGroup.next())
@@ -61,10 +62,10 @@ final class PlayerSelfServiceActivationTests: XCTestCase {
         app.storage[EmailController.PlayerMailTransport.self] = { mail.append(($0, $1)) }
 
         await PlayerAccounts.sendRequestedActivation(.init(sid: player.sid, email: "other@example.org",
-                                                            fullName: player.name, birthYear: nil), sid: player.sid, req: req)
+                                                            fullName: player.name, nationality: "Österreich"), sid: player.sid, req: req)
         XCTAssertTrue(mail.isEmpty)
         let input = PlayerAccounts.ActivationRequest(sid: player.sid, email: "SAVED@example.org",
-                                                     fullName: player.name, birthYear: nil)
+                                                     fullName: player.name, nationality: "Österreich")
         await PlayerAccounts.sendRequestedActivation(input, sid: player.sid, req: req)
         await PlayerAccounts.sendRequestedActivation(input, sid: player.sid, req: req)
         XCTAssertEqual(mail.count, 1)
