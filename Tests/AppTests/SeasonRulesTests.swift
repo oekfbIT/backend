@@ -2,6 +2,7 @@
 import Fluent
 import FluentMongoDriver
 import XCTVapor
+import MongoKitten
 
 final class SeasonRulesTests: XCTestCase {
     func testFourConsecutiveAppearancesTriggerSuspension() {
@@ -633,18 +634,41 @@ final class SeasonRulesTests: XCTestCase {
         let recruitmentPage = try await controller.getRecruitmentOptionsPage(req: req)
         XCTAssertTrue(recruitmentPage.items.contains { $0.id == id })
         try req.content.encode(TransferRequest(team: targetID, player: id))
+        let debtWallet = PlayerDebtWallet(db: app.db)
+        try await debtWallet.book(playerID: id, key: "fine-request", delta: -2000)
         let request = try await controller.createRecruitmentTransfer(req: req)
+        XCTAssertEqual(request.status, .warten)
         XCTAssertEqual(request.departureID, departed?.lastDepartureID)
-        try await SeasonTransfers.setOpen(false, on: app.db)
         req.auth.login(playerUser)
         req.parameters.set("id", to: try request.requireID().uuidString)
         try req.content.encode(PlayerAccounts.TransferResponse(accept: true))
+        try await SeasonTransfers.setOpen(false, on: app.db)
         do {
             _ = try await PlayerAccounts.respondToTransfer(req)
             XCTFail("Acceptance must enforce the window again")
         } catch let error as Abort { XCTAssertEqual(error.status, .forbidden) }
         try await SeasonTransfers.setOpen(true, on: app.db)
         _ = try await PlayerAccounts.respondToTransfer(req)
+        let balance = try await debtWallet.state(for: id).balance
+        XCTAssertEqual(balance, -2000)
+        let decision = DisciplinaryDecision(verdict: .init(kind: .fine, reason: "Test", amountCents: 2000,
+            startsAt: nil, endsAt: nil), issuedAt: Date(), authorId: uid)
+        let previous = try origin.requireID()
+        let subjects = [id, UUID()].map { playerID in
+            DisciplinarySubject(playerId: playerID, teamId: previous, name: "Test", number: 1, side: .home,
+                provisional: decision, final: decision, closedOnDepartureAt: Date(), personalFine: true)
+        }
+        let review = DisciplinaryReview(recordingId: nil, incidentType: nil, minute: nil, subjects: subjects)
+        let caseID = UUID()
+        _ = try await DisciplineService(db: app.db).collection(Strafsenat.schema).insert([
+            "_id": caseID.uuidString, "matchID": try upcoming.requireID().uuidString,
+            "review": try BSONEncoder().encode(review)]).get()
+        req.auth.login(admin)
+        req.parameters.set("teamID", to: targetID.uuidString)
+        let notices = try await DisciplineRoutes.teamCases(req: req).first { $0.id == caseID }?.subjects
+        XCTAssertEqual(notices?.map(\.playerId), [id])
+        XCTAssertEqual(notices?.first?.personalDebtMinor, 2000)
+        XCTAssertNotNil(notices?.first?.final)
         let transferred = try await Player.find(id, on: app.db)
         XCTAssertEqual(transferred?.$team.id, targetID)
     }

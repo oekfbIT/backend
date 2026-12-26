@@ -40,6 +40,7 @@ enum DisciplineRoutes {
         let final: DisciplinaryVerdict?
         let finalIssuedAt: Date?
         let remainingMatches: Int?
+        var personalDebtMinor: Int? = nil
         var selectedFixtures: [FixtureOption]? = nil
 
         init(_ subject: DisciplinarySubject, remainingMatches: Int? = nil, image: String? = nil) {
@@ -410,12 +411,21 @@ enum DisciplineRoutes {
             let review: DisciplinaryReview
             enum CodingKeys: String, CodingKey { case id = "_id"; case matchID, created, review }
         }
+        let roster = Set(try await Player.query(on: req.db).filter(\.$team.$id == team).all(\.$id).compactMap { $0 })
+        let inherited: Document = ["playerId": ["$in": roster.map(\.uuidString)] as Document,
+                                   "closedOnDepartureAt": ["$ne": Null()] as Document]
+        let scope: Document = ["$or": [["teamId": team.uuidString] as Document, inherited],
+                               "provisional": ["$ne": Null()] as Document]
         let entries = try await DisciplineService(db: req.db).collection(Strafsenat.schema)
-            .find(["review.subjects": ["$elemMatch": ["teamId": team.uuidString, "provisional": ["$ne": Null()] as Document] as Document] as Document],
-                  as: Entry.self)
+            .find(["review.subjects": ["$elemMatch": scope] as Document], as: Entry.self)
             .sort(["created": -1]).allResults().get()
+        // A matching case can contain unrelated subjects. Scope each notice independently.
+        func visible(_ subject: DisciplinarySubject) -> Bool {
+            subject.provisional != nil && (subject.teamId == team ||
+                (subject.closedOnDepartureAt != nil && roster.contains(subject.playerId)))
+        }
         let fixtureIDs = Set(entries.flatMap { entry in
-            entry.review.subjects.filter { $0.teamId == team && $0.provisional != nil }
+            entry.review.subjects.filter(visible)
                 .flatMap { ($0.final ?? $0.provisional)?.verdict.matchIds ?? [] }
         })
         let selected = fixtureIDs.isEmpty ? [] : try await Match.query(on: req.db)
@@ -429,7 +439,7 @@ enum DisciplineRoutes {
                               available: ![.done, .submitted, .cancelled].contains(match.status)))
         })
         let playerIDs = Set(entries.flatMap { entry in
-            entry.review.subjects.filter { $0.teamId == team && $0.provisional != nil }.map(\.playerId)
+            entry.review.subjects.filter(visible).map(\.playerId)
         })
         let players = playerIDs.isEmpty ? [] : try await Player.query(on: req.db).filter(\.$id ~~ Array(playerIDs)).all()
         let photos = Dictionary(uniqueKeysWithValues: players.compactMap { player -> (UUID, String)? in
@@ -442,7 +452,7 @@ enum DisciplineRoutes {
         for entry in entries {
             let match = try await Match.find(entry.matchID, on: req.db)
             var notices: [SubjectNotice] = []
-            for subject in entry.review.subjects where subject.teamId == team && subject.provisional != nil {
+            for subject in entry.review.subjects where visible(subject) {
                 // Existing decisions remain part of team history; open cases follow current membership.
                 guard subject.final != nil || currentRoster.contains(subject.playerId) else { continue }
                 let remaining: Int?
@@ -456,6 +466,10 @@ enum DisciplineRoutes {
                 let matchPhoto = roster?.players.first { $0.id == subject.playerId }?.image
                 var notice = SubjectNotice(subject, remainingMatches: remaining,
                                            image: photos[subject.playerId] ?? matchPhoto)
+                if currentRoster.contains(subject.playerId), subject.closedOnDepartureAt != nil, subject.personalFine == true {
+                    let balance = try await PlayerDebtWallet(db: req.db).state(for: subject.playerId).balance
+                    notice.personalDebtMinor = max(0, -balance)
+                }
                 notice.selectedFixtures = (subject.final ?? subject.provisional)?.verdict.matchIds?
                     .compactMap { fixtureByID[$0] }
                 notices.append(notice)
