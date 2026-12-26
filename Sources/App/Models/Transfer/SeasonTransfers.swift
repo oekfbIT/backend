@@ -194,7 +194,7 @@ enum SeasonTransfers {
         let marketTeamID: UUID?
         if withoutTeam != nil || leagueID != nil {
             let marketTeams = try await Team.query(on: db)
-                .filter(\.$teamName ~~ #"(?i)^\s*(?:ÖKFB|OEKFB)[\s–-]*Transfermarkt\s*$"#)
+                .filter(\.$teamName ~~ #"(?i)^\s*(?:ÖKFB|OEKFB)[\s–-]*Transfer[\s–-]*Marke?t\s*$"#)
                 .limit(2).all(\.$id).compactMap { $0 }
             guard marketTeams.count <= 1 else {
                 throw Abort(.conflict, reason: "Das ÖKFB-Transfermarktteam ist nicht eindeutig.")

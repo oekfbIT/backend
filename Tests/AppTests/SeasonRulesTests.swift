@@ -606,6 +606,11 @@ final class SeasonRulesTests: XCTestCase {
         let withPool = try await SeasonTransfers.options(for: target, includeDeparted: true,
             withoutTeam: true, nationality: "Österreich", on: app.db)
         XCTAssertEqual(Set(withPool.compactMap(\.id)), [id, marketPlayerID])
+        marketTeam.teamName = "ÖKFB TRANSFER MARKET"
+        try await marketTeam.update(on: app.db)
+        let englishMarket = try await SeasonTransfers.options(for: target, includeDeparted: true,
+            withoutTeam: true, on: app.db)
+        XCTAssertTrue(englishMarket.contains { $0.id == marketPlayerID })
         let onlyClubPlayers = try await SeasonTransfers.options(for: target, includeDeparted: true, withoutTeam: false, on: app.db)
         XCTAssertFalse(onlyClubPlayers.contains { $0.id == marketPlayerID })
         let onlyLeague = try await SeasonTransfers.options(for: target, includeDeparted: true, leagueID: leagueID, on: app.db)
