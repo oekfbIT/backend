@@ -23,7 +23,23 @@ extension PlayerAccounts {
         let taken: [Int]
         let restriction: String?
     }
+    enum HealthStatus: String, Codable { case healthy, injured, away }
+    struct HealthUpdate: Content { let status: HealthStatus }
+
+    @Sendable static func updateHealth(_ req: Request) async throws -> HTTPStatus {
+        let (_, player) = try await owner(req)
+        let id = try player.requireID().uuidString
+        let input = try req.content.decode(HealthUpdate.self)
+        let profiles = try DisciplineService(db: req.db).collection("player_private_profiles")
+        let fields: Document = ["health": input.status.rawValue]
+        try MongoCommentaryStore.check(try await profiles.upsert(["$set": fields], where: ["_id": id]).get())
+        return .noContent
+    }
+
     struct Dashboard: Content {
+        let health: HealthStatus?
+        let seasonTransferUsed: Bool
+        let transferable: Bool
         let id: UUID
         let name: String
         let image: String?
@@ -85,9 +101,15 @@ extension PlayerAccounts {
         let wallet = PlayerDebtWallet(db: req.db)
         let pending = try await wallet.hasPendingPersonalFine(for: id)
         let balance = try await wallet.state(for: id).balance
-        return try await Dashboard(id: id, name: player.name, image: player.image, position: player.position,
+        let windowOpen = try await SeasonTransfers.isOpen(on: req.db)
+        let transfer = try await SeasonTransfers.profileStatus(for: player, windowOpen: windowOpen, on: req.db)
+        let profile = try await DisciplineService(db: req.db).collection("player_private_profiles")
+            .findOne(["_id": id.uuidString]).get()
+        let health = (profile?["health"] as? String).flatMap(HealthStatus.init(rawValue:))
+        return try await Dashboard(health: health, seasonTransferUsed: transfer.used, transferable: transfer.transferable,
+            id: id, name: player.name, image: player.image, position: player.position,
             number: player.number, team: club, stats: player.getStats(on: req.db).get(), fixture: fixture,
-            teamChatEnabled: TeamChat.enabled, teamChatUnread: chatUnread, playerTransfersEnabled: PlayerTransferRollout.enabled, transferWindowOpen: SeasonTransfers.isOpen(on: req.db), onTransferMarket: player.$team.id == nil && (player.lastDepartureID != nil || player.poolRegistration == true),
+            teamChatEnabled: TeamChat.enabled, teamChatUnread: chatUnread, playerTransfersEnabled: PlayerTransferRollout.enabled, transferWindowOpen: windowOpen, onTransferMarket: player.$team.id == nil && (player.lastDepartureID != nil || player.poolRegistration == true),
             transfers: Transfer.query(on: req.db).filter(\.$player == id).sort(\.$created, .descending).all(),
             departures: PlayerDeparture.query(on: req.db).filter(\.$playerID == id).sort(\.$departedAt, .descending).all(),
             personalFineBalanceMinor: balance < 0 ? balance : nil, personalFineBlocked: balance < 0 || pending)

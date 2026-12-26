@@ -225,6 +225,20 @@ enum SeasonTransfers {
         }
     }
 
+    static func profileStatus(for player: Player, windowOpen: Bool, on db: Database) async throws -> (used: Bool, transferable: Bool) {
+        let now = Date()
+        let ids = try await PlayerStatisticsService.profileHistoryIDs(for: player.requireID(), on: db).get()
+        let blocking = try await unavailableTransfers(at: now, on: db).filter(\.$player ~~ ids).all()
+        let used = blocking.contains { $0.status == .angenommen }
+        guard blocking.isEmpty, !player.isFrozen, eligibleStatuses.contains(player.eligibility),
+              player.$team.id != nil || player.lastDepartureID != nil || player.poolRegistration == true
+        else { return (used, false) }
+        if windowOpen { return (false, true) }
+        if player.$team.id == nil && player.lastDepartureID != nil { return (false, false) }
+        let recent = try await recentParticipants(at: now, on: db)
+        return (false, recent.isDisjoint(with: ids))
+    }
+
     private static func includingCurrentProfiles(_ ids: Set<UUID>, on db: Database) async throws -> Set<UUID> {
         guard !ids.isEmpty else { return ids }
         let targets = try await Player.query(on: db)

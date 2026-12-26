@@ -222,9 +222,14 @@ final class PlayerAccountTests: XCTestCase {
                 XCTAssertEqual($0.status, n == 0 ? .badRequest : .noContent, $0.body.string)
             }
         }
+        try app.test(.PATCH, "player-account/health", headers: auth, beforeRequest: {
+            try $0.content.encode(["status": "injured"])
+        }) { XCTAssertEqual($0.status, .noContent, $0.body.string) }
         try app.test(.GET, "player-account/dashboard", headers: auth) {
             XCTAssertEqual($0.status, .ok, $0.body.string)
             let dashboard = try $0.content.decode(PlayerAccounts.Dashboard.self)
+            XCTAssertEqual(dashboard.health, .injured)
+            XCTAssertFalse(dashboard.seasonTransferUsed)
             XCTAssertEqual(dashboard.fixture?.number, 17)
             XCTAssertEqual(dashboard.fixture?.away.id, team.id)
         }

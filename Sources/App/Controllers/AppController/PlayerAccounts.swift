@@ -26,6 +26,7 @@ enum PlayerAccounts {
         account.post(":id", "invite", use: invite)
         account.get("me", use: profile)
         account.get("dashboard", use: dashboard)
+        account.patch("health", use: updateHealth)
         account.get("disciplinary-payment", use: disciplinaryPayment)
         account.post("disciplinary-payment", use: startDisciplinaryPayment)
         account.put("lineup", ":id", use: setNumber)
