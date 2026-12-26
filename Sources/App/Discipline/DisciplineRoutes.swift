@@ -268,7 +268,7 @@ enum DisciplineRoutes {
         let recipient = try await Team.find(subject.teamId, on: req.db)?.$user.id
         try await service.change(id) { review in
             let index = try subjectIndex(player, in: review)
-            guard review.subjects[index].provisional == nil else {
+            guard review.subjects[index].final == nil, review.subjects[index].provisional == nil else {
                 throw Abort(.conflict, reason: "Die vorläufige Entscheidung wurde bereits zugestellt.")
             }
             review.subjects[index].provisional = .init(verdict: verdict, issuedAt: issuedAt, authorId: author, competitionId: competition)

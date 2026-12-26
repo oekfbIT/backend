@@ -72,7 +72,23 @@ struct DisciplinarySubject: Content {
     var previousFinals: [DisciplinaryDecision]? = nil
     var assessedFineCents: Int? = nil
     var fineBookings: [DisciplinaryFineBooking]? = nil
+    var closedOnDepartureAt: Date? = nil
     var personalFine: Bool? = nil
+}
+
+extension DisciplinarySubject {
+    mutating func closeOnDeparture(at now: Date, actor: UUID) {
+        guard final == nil else { return }
+        let amount = provisional?.verdict.amountCents.flatMap { $0 > 0 ? $0 : nil }
+        let verdict = DisciplinaryVerdict(kind: amount == nil ? .dismissed : .fine,
+            reason: "Verfahren durch Mannschaftsaustritt abgeschlossen.", amountCents: amount,
+            startsAt: nil, endsAt: nil)
+        personalFine = amount != nil
+        assessFine(verdict, at: now)
+        final = .init(verdict: verdict, issuedAt: now, authorId: provisional?.authorId ?? actor)
+        closedOnDepartureAt = now
+        replyBy = nil
+    }
 }
 
 enum IncidentType: String, Codable { case altercation, abusiveLanguage, dangerousPlay, other }
@@ -180,7 +196,7 @@ struct DisciplineService {
         let expired = try await collection(Strafsenat.schema).find([
             "offen": true,
             "review.subjects": ["$elemMatch": [
-                "replyBy": ["$lte": now] as Document,
+                "$or": [["replyBy": ["$lte": now] as Document] as Document, ["personalFine": true] as Document],
                 "final": Null(), "provisional": ["$ne": Null()] as Document
             ] as Document] as Document
         ], as: Pending.self).allResults().get()
@@ -192,8 +208,15 @@ struct DisciplineService {
                     for index in review.subjects.indices {
                         let subject = review.subjects[index]
                         guard subject.final == nil,
-                              let deadline = subject.replyBy, deadline <= now,
                               let provisional = subject.provisional else { continue }
+                        // Older departures marked the fine personal but left the case open.
+                        if subject.personalFine == true {
+                            review.subjects[index].closeOnDeparture(at: now, actor: provisional.authorId)
+                            if provisional.verdict.kind == .suspension { review.suspensionPending = true }
+                            changed = true
+                            continue
+                        }
+                        guard let deadline = subject.replyBy, deadline <= now else { continue }
                         review.subjects[index].assessFine(provisional.verdict, at: now)
                         review.subjects[index].final = .init(verdict: provisional.verdict, issuedAt: now,
                             authorId: provisional.authorId, competitionId: provisional.competitionId)

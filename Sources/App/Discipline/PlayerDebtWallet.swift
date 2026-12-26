@@ -30,17 +30,64 @@ struct PlayerDebtWallet {
         return value
     }
 
-    func book(playerID: UUID, key: String, delta: Int) async throws {
+    struct Entry: Content {
+        let key: String
+        let amountMinor: Int
+        let date: Date?
+        let adminId: UUID?
+        let reference: String?
+        var invoiceNumber: String? = nil
+    }
+
+    struct Ledger: Content {
+        let balanceMinor: Int
+        let checkoutPending: Bool
+        let entries: [Entry]
+    }
+
+    func ledger(for playerID: UUID) async throws -> Ledger {
+        struct History: Decodable {
+            let disciplinaryWalletMinor: Int?
+            let disciplinaryWalletCheckout: Checkout?
+            let disciplinaryWalletReceipts: [String: Int]?
+            let disciplinaryWalletEntries: [Entry]?
+        }
         let players = try DisciplineService(db: db).collection(Player.schema)
+        guard let row = try await players.findOne(["_id": playerID.uuidString], as: History.self).get() else {
+            throw Abort(.notFound)
+        }
+        var entries = Array((row.disciplinaryWalletEntries ?? []).reversed())
+        let known = Set(entries.map(\.key))
+        for (key, amount) in row.disciplinaryWalletReceipts ?? [:] where !known.contains(key) {
+            entries.append(.init(key: key, amountMinor: amount, date: nil, adminId: nil, reference: nil))
+        }
+        return Ledger(balanceMinor: row.disciplinaryWalletMinor ?? 0,
+            checkoutPending: row.disciplinaryWalletCheckout != nil, entries: entries)
+    }
+
+    func book(playerID: UUID, key: String, delta: Int, admin: UUID? = nil,
+              reference: String? = nil, expectedBalance: Int? = nil) async throws {
+        let service = DisciplineService(db: db)
         let receipt = "disciplinaryWalletReceipts.\(key)"
-        let changed = try await DisciplineService(db: db).set(Player.schema,
-            where: ["_id": playerID.uuidString, receipt: Null()], changes: [
-                "$inc": [Self.balance: delta] as Document,
-                "$set": [receipt: delta] as Document
-            ])
+        var filter: Document = ["_id": playerID.uuidString, receipt: Null()]
+        if admin != nil {
+            guard let expectedBalance, expectedBalance < 0, delta > 0, delta <= expectedBalance.magnitude,
+                  let reference, !reference.isEmpty, reference.count <= 120 else { throw Abort(.badRequest) }
+            filter[Self.balance] = expectedBalance
+            filter[Self.payments] = Null()
+            filter["disciplinaryWalletEntries.reference"] = ["$ne": reference] as Document
+        }
+        var entry = Entry(key: key, amountMinor: delta, date: Date(), adminId: admin, reference: reference)
+        if admin != nil { entry.invoiceNumber = "SP-" + String(key.dropFirst("manual-".count)) }
+        let changed = try await service.set(Player.schema, where: filter, changes: [
+            "$inc": [Self.balance: delta] as Document,
+            "$push": ["disciplinaryWalletEntries": try BSONEncoder().encode(entry)] as Document,
+            "$set": [receipt: delta] as Document
+        ])
         if !changed {
-            guard try await players.findOne(["_id": playerID.uuidString, receipt: delta]).get() != nil else {
-                throw Abort(.conflict, reason: "Die Buchung konnte nicht bestätigt werden.")
+            let previous = try await ledger(for: playerID).entries.first { $0.key == key }
+            guard previous?.amountMinor == delta, previous?.adminId == admin, previous?.reference == reference else {
+                throw Abort(.conflict, reason: "Saldo, Zahlungsstatus oder Belegnummer prüfen und neu laden.")
             }
         }
     }
@@ -86,7 +133,10 @@ struct PlayerDebtWallet {
             let key = UUID().uuidString
             let id = TeamTopUp.identifier(teamID: teamID, userID: userID, key: key, livemode: config.livemode)
             let owed = current.balance.magnitude
-            let amount = max(50, Int(min(owed, UInt(config.maximumMinor))))
+            guard owed >= 50, owed <= config.maximumMinor else {
+                throw Abort(.conflict, reason: "Bitte kontaktiere den Verband, um den offenen Betrag zu begleichen.")
+            }
+            let amount = Int(owed)
             let checkout = Checkout(id: id, key: key, amountMinor: amount, teamID: teamID, userID: userID, livemode: config.livemode)
             let filter: Document = ["_id": playerID.uuidString, Self.payments: Null(), Self.balance: current.balance]
             if try await service.set(Player.schema, where: filter,

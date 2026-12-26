@@ -25,6 +25,20 @@ final class DisciplinaryExpiryTests: XCTestCase {
         XCTAssertEqual(subject.fineBookings?.map(\.deltaCents), [2500, -2500])
     }
 
+    func testDepartureDismissesSuspensionWithoutCreatingDebt() {
+        let now = Date()
+        let author = UUID()
+        let ban = DisciplinaryVerdict(kind: .suspension, reason: "Test", amountCents: nil,
+            startsAt: now, endsAt: now.addingTimeInterval(3600))
+        var subject = DisciplinarySubject(playerId: UUID(), teamId: UUID(), name: "Player", number: 9,
+            side: .home, provisional: .init(verdict: ban, issuedAt: now, authorId: author))
+        subject.closeOnDeparture(at: now, actor: author)
+        XCTAssertEqual(subject.final?.verdict.kind, .dismissed)
+        XCTAssertNil(subject.fineBookings)
+        let review = DisciplinaryReview(recordingId: nil, incidentType: nil, minute: nil, subjects: [subject])
+        XCTAssertTrue(PlayerAccounts.decisions(review, for: subject.playerId).isEmpty)
+    }
+
     func testSubjectNoticeIncludesRecordedDates() {
         let issued = Date(timeIntervalSince1970: 1_800_000_000)
         let deadline = issued.addingTimeInterval(3600)
@@ -120,16 +134,29 @@ final class DisciplinaryExpiryTests: XCTestCase {
         XCTAssertEqual(adjustedInvoices.filter { $0.summ == 25 }.count, 1)
 
         let personalCase = UUID()
-        let departing = subject(deadline: now.addingTimeInterval(60))
+        var departing = subject(deadline: now.addingTimeInterval(60))
+        let fixture = UUID()
+        departing.provisional = .init(verdict: .init(kind: .suspension, reason: "Test", amountCents: 2500,
+            startsAt: nil, endsAt: nil, matchCount: 1, matchIds: [fixture]), issuedAt: now, authorId: staff, competitionId: UUID())
         try await service.collection(Player.schema).insert(["_id": departing.playerId.uuidString]).get()
         let personalReview = DisciplinaryReview(recordingId: nil, incidentType: nil, minute: nil, subjects: [departing])
         try await cases.insert(["_id": personalCase.uuidString, "offen": true, "review": BSONEncoder().encode(personalReview)]).get()
+        try await service.projectSuspensions(personalCase, review: personalReview)
+        let suspensions = DisciplinarySuspensions(db: app.db)
+        let blocked = try await suspensions.playersBlocked(for: fixture, at: now)
+        XCTAssertEqual(blocked, [departing.playerId])
         let wallet = PlayerDebtWallet(db: app.db)
-        try await service.transferOpenFines(playerID: departing.playerId, teamID: team)
+        try await service.closeDepartureCases(playerID: departing.playerId, teamID: team, actor: staff)
         let beforeFinal = try await wallet.state(for: departing.playerId).balance
         let pending = try await wallet.hasPendingPersonalFine(for: departing.playerId)
-        XCTAssertEqual(beforeFinal, 0)
-        XCTAssertTrue(pending)
+        XCTAssertEqual(beforeFinal, -2500)
+        XCTAssertFalse(pending)
+        let released = try await suspensions.playersBlocked(for: fixture, at: now)
+        XCTAssertTrue(released.isEmpty)
+        let departureReview = try await service.review(personalCase)
+        XCTAssertEqual(departureReview?.subjects.first?.final?.verdict.kind, .fine)
+        XCTAssertNil(departureReview?.subjects.first?.replyBy)
+        try await service.closeDepartureCases(playerID: departing.playerId, teamID: team, actor: staff)
 
         let later = now.addingTimeInterval(90)
         try await service.closeExpiredReplies(at: later, logger: app.logger)
@@ -150,9 +177,33 @@ final class DisciplinaryExpiryTests: XCTestCase {
         } catch let error as Abort {
             XCTAssertEqual(error.status, .forbidden)
         }
-        try await wallet.book(playerID: departing.playerId, key: "stripe-test-second", delta: 1500)
+        do {
+            try await wallet.book(playerID: departing.playerId, key: "manual-over", delta: 1501, admin: staff,
+                                  reference: "ref", expectedBalance: -1500)
+            XCTFail("Overpayment allowed")
+        } catch let error as Abort { XCTAssertEqual(error.status, .badRequest) }
+        for _ in 0..<2 {
+            try await wallet.book(playerID: departing.playerId, key: "manual-test", delta: 1500, admin: staff,
+                                  reference: "ref", expectedBalance: -1500)
+        }
+        let ledger = try await wallet.ledger(for: departing.playerId)
+        XCTAssertEqual(ledger.entries.map(\.amountMinor), [1500, 1000, -2500])
+        XCTAssertEqual(ledger.entries.first?.adminId, staff)
         try await wallet.requireClear(departing.playerId)
         let afterRepayment = try await wallet.state(for: departing.playerId).balance
         XCTAssertEqual(afterRepayment, 0)
+
+        var legacy = departing
+        legacy.personalFine = true
+        let legacyID = UUID()
+        let legacyReview = DisciplinaryReview(recordingId: nil, incidentType: nil, minute: nil, subjects: [legacy])
+        try await cases.insert(["_id": legacyID.uuidString, "offen": true, "review": BSONEncoder().encode(legacyReview)]).get()
+        for _ in 0..<2 { try await service.closeExpiredReplies(at: now, logger: app.logger) }
+        let recovered = try await service.review(legacyID)
+        XCTAssertNotNil(recovered?.subjects.first?.closedOnDepartureAt)
+        let debt = try await wallet.state(for: legacy.playerId)
+        XCTAssertEqual(debt.balance, -2500)
+        let remaining = try await suspensions.playersBlocked(for: fixture, at: now)
+        XCTAssertTrue(remaining.isEmpty)
     }
 }

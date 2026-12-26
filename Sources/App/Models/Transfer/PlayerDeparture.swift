@@ -117,7 +117,7 @@ extension PlayerAccounts {
                 team.captain = nil
                 try await team.update(on: db)
             }
-            try await DisciplineService(db: db).transferOpenFines(playerID: id, teamID: input.teamId)
+            try await DisciplineService(db: db).closeDepartureCases(playerID: id, teamID: input.teamId, actor: req.auth.require(User.self).requireID())
             player.$team.id = nil
             player.teamJoinedAt = nil
             player.team_oeid = nil

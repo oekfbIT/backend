@@ -106,7 +106,9 @@ final class TeamTopUpTests: XCTestCase {
         let app = Application(.testing)
         defer { app.shutdown() }
         try app.register(collection: TeamPaymentController())
-        for (method, path) in [(HTTPMethod.GET, "payments/config"), (.GET, "payments/pulse/config"), (.GET, "payments/admin/finance"), (.POST, "payments/pulse/teams/\(UUID())/top-ups/checkout"), (.POST, "payments/teams/\(UUID())/top-ups"),
+        for (method, path) in [(HTTPMethod.GET, "payments/config"), (.GET, "payments/pulse/config"), (.GET, "payments/admin/finance"),
+                               (.GET, "payments/admin/players/\(UUID())/wallet"),
+                               (.POST, "payments/admin/players/\(UUID())/wallet"), (.POST, "payments/pulse/teams/\(UUID())/top-ups/checkout"), (.POST, "payments/teams/\(UUID())/top-ups"),
                                (.POST, "payments/teams/\(UUID())/top-ups/checkout"), (.GET, "payments/top-ups/example/confirmation"),
                                (.GET, "payments/top-ups/example"), (.GET, "payments/teams/\(UUID())/invoices"),
                                (.GET, "payments/teams/\(UUID())/payment-methods"),
@@ -656,6 +658,65 @@ final class TeamTopUpTests: XCTestCase {
             XCTAssertEqual(invoices.count, 1)
             XCTAssertEqual(invoices.first?.kennzeichen, "Sponsoring – Stripe")
             XCTAssertEqual(invoices.first?.summ, -200)
+        }
+    }
+
+    func testMongoManualPlayerPayment() async throws {
+        try await withMongo { app, store, team, user in
+            let id = UUID()
+            let wallet = PlayerDebtWallet(db: app.db)
+            _ = try await store.collection(Player.schema).insert(["_id": id.uuidString]).get()
+            try await wallet.book(playerID: id, key: "fine-test", delta: -2000)
+            let controller = TeamPaymentController()
+            let request = Request(application: app, on: app.eventLoopGroup.next())
+            request.parameters.set("playerID", to: id.uuidString)
+            request.auth.login(user)
+            do {
+                _ = try await controller.playerLedger(req: request)
+                XCTFail("Team could read the player account")
+            } catch let error as Abort { XCTAssertEqual(error.status, .forbidden) }
+            do {
+                _ = try await controller.recordPlayerPayment(req: request)
+                XCTFail("Team could credit the player account")
+            } catch let error as Abort { XCTAssertEqual(error.status, .forbidden) }
+            let admin = User(id: UUID(), userID: "staff", type: .admin, firstName: "Test", lastName: "Admin",
+                             email: "staff@example.com", passwordHash: "hash")
+            request.auth.login(admin)
+            try request.content.encode(TeamPaymentController.ManualPlayerPayment(id: UUID(), amountMinor: 750,
+                expectedBalance: -2000, reference: "PAY-123", cancelCheckout: false))
+            for _ in 0..<2 {
+                let ledger = try await controller.recordPlayerPayment(req: request)
+                XCTAssertEqual(ledger.balanceMinor, -1250)
+                XCTAssertEqual(ledger.entries.first?.adminId, admin.id)
+                XCTAssertEqual(ledger.entries.count, 2)
+            }
+            try request.content.encode(TeamPaymentController.ManualPlayerPayment(id: UUID(), amountMinor: 750,
+                expectedBalance: -1250, reference: "PAY-123", cancelCheckout: false))
+            do {
+                _ = try await controller.recordPlayerPayment(req: request)
+                XCTFail("Duplicate reference credited twice")
+            } catch let error as Abort { XCTAssertEqual(error.status, .conflict) }
+            let checkout = try await wallet.reserve(playerID: id, teamID: team.requireID(),
+                userID: user.requireID(), config: self.config())
+            XCTAssertEqual(checkout.amountMinor, 1250)
+            try request.content.encode(TeamPaymentController.ManualPlayerPayment(id: UUID(), amountMinor: 1250,
+                expectedBalance: -1250, reference: "PAY-124", cancelCheckout: false))
+            do {
+                _ = try await controller.recordPlayerPayment(req: request)
+                XCTFail("Manual payment overlapped Stripe")
+            } catch let error as Abort { XCTAssertEqual(error.status, .conflict) }
+            try await wallet.release(playerID: id, checkoutID: checkout.id)
+            let paid = try await controller.recordPlayerPayment(req: request)
+            XCTAssertEqual(paid.balanceMinor, 0)
+            let invoices = try await Rechnung.query(on: app.db).all()
+            XCTAssertEqual(invoices.count, 2)
+            XCTAssertEqual(Set(invoices.map(\.number)), Set(paid.entries.compactMap(\.invoiceNumber)))
+            XCTAssertTrue(invoices.allSatisfy { $0.$team.id == nil && $0.status == .bezahlt })
+            XCTAssertEqual(invoices.reduce(0) { $0 + $1.summ }, 20)
+            do {
+                _ = try await wallet.reserve(playerID: id, teamID: team.requireID(), userID: user.requireID(), config: self.config())
+                XCTFail("Allowed a top-up at zero")
+            } catch let error as Abort { XCTAssertEqual(error.status, .conflict) }
         }
     }
 

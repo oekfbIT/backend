@@ -486,7 +486,7 @@ extension PlayerAccounts {
     }
     static func decisions(_ review: DisciplinaryReview, for id: UUID) -> [Decision] {
         review.subjects.compactMap { subject in
-            guard subject.playerId == id, let provisional = subject.provisional else { return nil }
+            guard subject.playerId == id, subject.closedOnDepartureAt == nil, let provisional = subject.provisional else { return nil }
             let decision = subject.final ?? provisional
             return Decision(issuedAt: decision.issuedAt, final: subject.final != nil || subject.closedOnReplyExpiryAt != nil,
                             verdict: decision.verdict, incidentType: review.incidentType, incidentMinute: review.minute,

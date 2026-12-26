@@ -22,9 +22,9 @@ extension DisciplinarySubject {
 }
 
 extension DisciplineService {
-    func transferOpenFines(playerID: UUID, teamID: UUID) async throws {
+    func closeDepartureCases(playerID: UUID, teamID: UUID, actor: UUID) async throws {
         let subjectFilter: Document = ["playerId": playerID.uuidString, "teamId": teamID.uuidString,
-            "final": Null(), "provisional.verdict.amountCents": ["$gt": 0] as Document]
+            "final": Null()]
         struct Case: Decodable {
             let id: UUID
             enum CodingKeys: String, CodingKey { case id = "_id" }
@@ -35,12 +35,13 @@ extension DisciplineService {
             try await change(item.id) { review in
                 for index in review.subjects.indices {
                     let subject = review.subjects[index]
-                    if subject.playerId == playerID, subject.teamId == teamID, subject.final == nil,
-                       (subject.provisional?.verdict.amountCents ?? 0) > 0 {
-                        review.subjects[index].personalFine = true
-                    }
+                    guard subject.playerId == playerID, subject.teamId == teamID, subject.final == nil else { continue }
+                    review.subjects[index].closeOnDeparture(at: Date(), actor: actor)
+                    if subject.provisional?.verdict.kind == .suspension { review.suspensionPending = true }
                 }
             }
+            try await syncSuspensions(item.id)
+            try await syncFines(item.id)
         }
     }
 
