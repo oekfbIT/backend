@@ -28,6 +28,7 @@ struct PushDataBuilder {
   static func conversation(conversationId: String, teamId: String? = nil) -> [String: String] {
     var d: [String: String] = [
       "type": PushType.conversationMessage.rawValue,
+      "path": "/management/office/conversation/\(conversationId)",
       "conversationId": conversationId
     ]
     if let teamId { d["teamId"] = teamId }
@@ -39,7 +40,7 @@ struct PushDataBuilder {
       "type": PushType.followTeamUpdated.rawValue,
       "teamId": teamId
     ]
-    if let path { d["path"] = path }
+    d["path"] = path ?? "/team/\(teamId)"
     if let reason { d["reason"] = reason }
     return d
   }
@@ -49,7 +50,7 @@ struct PushDataBuilder {
       "type": PushType.followPlayerUpdated.rawValue,
       "playerId": playerId
     ]
-    if let path { d["path"] = path }
+    d["path"] = path ?? "/player/\(playerId)"
     if let reason { d["reason"] = reason }
     return d
   }

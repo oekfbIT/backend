@@ -42,6 +42,7 @@ final class RechnungsController: RouteCollection {
                 ["balance": try TeamBookingStore.balance(stored) + invoice.refundDelta]
             }
         try await invoice.delete(on: req.db)
+        await AccountNotice.finance(teamID, invoice: nil, title: "Buchung storniert", req: req)
         return .ok
     }
 
@@ -61,9 +62,20 @@ final class RechnungsController: RouteCollection {
                 // Save the updated team
                 return team.save(on: req.db).flatMap {
                     // Save the new Rechnung to the database
-                    return rechnung.create(on: req.db).map { rechnung }
+                    return rechnung.create(on: req.db).flatMap {
+                        self.notify(rechnung, title: "Neue Buchung", req: req)
+                    }
                 }
             }
+    }
+
+    private func notify(_ invoice: Rechnung, title: String, req: Request) -> EventLoopFuture<Rechnung> {
+        req.eventLoop.makeFutureWithTask {
+            if let team = invoice.$team.id {
+                await AccountNotice.finance(team, invoice: invoice.id, title: title, req: req)
+            }
+            return invoice
+        }
     }
 
     func complete(req: Request) throws -> EventLoopFuture<Rechnung> {
@@ -74,6 +86,7 @@ final class RechnungsController: RouteCollection {
             .flatMap { rechnung in
                 do { try rechnung.requireManualEntry() }
                 catch { return req.eventLoop.makeFailedFuture(error) }
+                guard rechnung.status != .bezahlt else { return req.eventLoop.makeSucceededFuture(rechnung) }
                 // Update the status to .bezahlt
                 rechnung.status = .bezahlt
                 
@@ -90,7 +103,9 @@ final class RechnungsController: RouteCollection {
                         
                         // Save the updated team and Rechnung
                         return team.save(on: req.db).flatMap {
-                            return rechnung.save(on: req.db).map { rechnung }
+                            return rechnung.save(on: req.db).flatMap {
+                                self.notify(rechnung, title: "Zahlung bestätigt", req: req)
+                            }
                         }
                     }
             }

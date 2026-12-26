@@ -61,7 +61,7 @@ enum MatchPushNotifier {
     let title: String
     let body: String
     let reason: String
-    let type: AppController.PushType
+    let type: PushType
     let path: String
     let extraData: [String: String]
 

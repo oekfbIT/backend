@@ -354,9 +354,11 @@ enum PlayerAccounts {
         var claim: Document = ["$unset": [
             "digest": 1, "codeDigest": 1, "codeAttempts": 1, "codeTokenDigest": 1, "codeTokenExpires": 1,
         ] as Document]
+        var previous: String?
         if link.change {
             guard let existing = try await User.find(link.userId, on: req.db), existing.type == .player else { throw invalid }
             user = existing
+            previous = user.email
             user.email = link.address
             user.verified = true
         } else {
@@ -401,6 +403,7 @@ enum PlayerAccounts {
         else { try await user.create(on: req.db) }
         player.email = user.email
         try await player.update(on: req.db)
+        if let previous { await AccountNotice.credentials(previous: previous, current: user.email, req: req) }
         return .noContent
     }
 

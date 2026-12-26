@@ -212,6 +212,11 @@ final class UserController: RouteCollection {
                     // If no team is found, just save the user
                     return user.save(on: req.db).transform(to: .ok)
                 }
+            }.flatMap { (_: HTTPStatus) in
+                req.eventLoop.makeFutureWithTask {
+                    await AccountNotice.credentials(previous: user.email, current: user.email, passwordChanged: true, req: req)
+                    return HTTPStatus.ok
+                }
             }
         }
     }

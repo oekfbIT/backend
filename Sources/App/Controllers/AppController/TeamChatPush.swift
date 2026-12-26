@@ -14,16 +14,28 @@ extension TeamChat {
         if user.type == .player { _ = try await PlayerAccounts.owner(req) }
         let token = try req.content.decode(PushDeviceInput.self).token
         guard token.count < 150, token.last == "]", token.hasPrefix("ExponentPushToken[") || token.hasPrefix("ExpoPushToken[") else { throw Abort(.badRequest) }
-        let result = try await store(req).collection(pushDevices).upsert(["$set": [
-            "user": try user.requireID().uuidString, "session": try session.requireID().uuidString, "token": token
-        ] as Document], where: ["_id": "\(user.type.rawValue):\(token)"]).get()
-        try MongoCommentaryStore.check(result)
+        try await bind(token, user: user, session: session, req: req)
         return .noContent
     }
 
+    // A separate player login can coexist with one primary (team or office)
+    // session. Changing the primary login replaces its old binding atomically.
+    private static func bindingID(user: User, token: String) -> String {
+        (user.type == .player ? "player:" : "team:") + token
+    }
+
+    static func bind(_ token: String, user: User, session: Token, req: Request) async throws {
+        guard session.isValid, session.$user.id == user.id else { throw Abort(.forbidden) }
+        let result = try await store(req).collection(pushDevices).upsert(["$set": [
+            "user": try user.requireID().uuidString, "session": try session.requireID().uuidString, "token": token
+        ] as Document], where: ["_id": bindingID(user: user, token: token)]).get()
+        try MongoCommentaryStore.check(result)
+    }
+
     static func removeTeamPush(_ token: String, req: Request) async throws {
-        let uid = try req.auth.require(User.self).requireID().uuidString
-        _ = try await store(req).collection(pushDevices).deleteOne(where: ["_id": "team:\(token)", "user": uid]).get()
+        let user = try req.auth.require(User.self)
+        let uid = try user.requireID().uuidString
+        _ = try await store(req).collection(pushDevices).deleteOne(where: ["_id": bindingID(user: user, token: token), "user": uid]).get()
     }
 
     static func notify(_ message: Entry, member: Member, replyAuthor: String?, req: Request) async throws {
@@ -48,7 +60,7 @@ extension TeamChat {
                 let tokens = active.filter { users.contains($0.user.uuidString) && notified.insert($0.token).inserted }.map(\.token)
                 guard !tokens.isEmpty else { continue }
                 _ = try await ExpoPushService.send(to: tokens, title: "Teamchat", body: body, data: [
-                    "type": "team-chat.message", "teamId": member.team.uuidString, "player": management ? "false" : "true"
+                    "type": "team-chat.message", "path": "/team-chat/\(member.team)?player=\(!management)", "teamId": member.team.uuidString, "player": management ? "false" : "true"
                 ], req: req)
             }
         }

@@ -67,20 +67,7 @@ enum FixtureIssue {
             await transport(input.id)
             return Receipt(id: input.id)
         }
-        do {
-            let teamTokens = try await DeviceToken.query(on: req.db).filter(\.$isActive == true)
-                .filter(\.$teamId ~~ [input.teamID, opponentID]).filter(\.$playerId == nil).all().map(\.fcmToken)
-            let adminIDs = try await User.query(on: req.db).filter(\.$type == .admin).all()
-                .filter { $0.hasPermission(.communicationsManage) }.compactMap(\.id)
-            let adminTokens = adminIDs.isEmpty ? [] : try await DeviceToken.query(on: req.db).filter(\.$isActive == true)
-                .filter(\.$adminUserID ~~ adminIDs).all().map(\.fcmToken)
-            let tokens = Array(Set(teamTokens + adminTokens))
-            if !tokens.isEmpty {
-                try await ExpoPushService.send(to: tokens, title: "Spielproblem gemeldet", body: subject,
-                    data: ["type": "fixture.issue",
-                           "conversationId": input.id.uuidString], req: req)
-            }
-        } catch { req.logger.warning("Could not send fixture issue push for \(input.id)") }
+        await ConversationPush.send(conversation, req: req, report: true)
         var recipients = Set([Environment.get("FIXTURE_ISSUE_OFFICE_EMAIL") ?? "office@oekfb.eu"])
         for participant in [team, opponent] {
             do {
@@ -90,7 +77,9 @@ enum FixtureIssue {
             } catch { req.logger.warning("Could not load team account for fixture issue \(input.id)") }
         }
         for recipient in recipients {
-            do { try await EmailController().sendFixtureIssue(req: req, to: recipient, subject: subject) }
+            do { try await EmailController().sendNotice(req, to: recipient, subject: "Spielproblem gemeldet",
+                body: subject + "\nDas gemeinsame Gespräch findest du im Posteingang.",
+                action: "oekfbapp:///management/office/conversation/\(input.id)") }
             catch { req.logger.warning("Could not send fixture issue email for \(input.id)") }
         }
         return Receipt(id: input.id)

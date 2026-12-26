@@ -151,43 +151,15 @@ final class PlayerController: RouteCollection {
                 return Abort(.notFound, reason: "Player not found")
             }())
             .flatMap { (player: Player) in
-                // Update player information
+                let changed = player.eligibility != .Warten || !(player.image ?? "").isEmpty || !(player.identification ?? "").isEmpty
                 player.eligibility = .Warten
                 player.image = ""
                 player.identification = ""
-
-                // Save the updated player
-                return player.save(on: req.db).flatMap {
-                    // Find the team associated with the player
-                    return Team.find(player.$team.id, on: req.db)
-                        .unwrap(or: {
-                            req.logger.error("Team not found for player ID \(playerID)")
-                            return Abort(.notFound, reason: "Team not found for player")
-                        }())
-                }.flatMap { (team: Team) -> EventLoopFuture<User> in
-                    // Find the user associated with the team
-                    return User.find(team.$user.id, on: req.db)
-                        .unwrap(or: {
-                            req.logger.error("User not found for team ID \(team.id?.uuidString ?? "unknown")")
-                            return Abort(.notFound, reason: "User not found for team")
-                        }())
-                }.flatMap { (user: User) -> EventLoopFuture<HTTPStatus> in
-                    // Log the user details
-                    req.logger.info("Sending update player email to user \(user.email) for player ID \(playerID)")
-                    // Send the update player email
-                    do {
-                        let emailFuture = try self.emailController.sendUpdatePlayerData(req: req, recipient: user.email, player: player)
-                        return emailFuture.transform(to: .ok) // Transform the result to HTTPStatus.ok after email is sent
-                    } catch {
-                        req.logger.error("Error sending email: \(error.localizedDescription)")
-                        return req.eventLoop.makeFailedFuture(error)
-                    }
+                return req.eventLoop.makeFutureWithTask {
+                    try await player.save(on: req.db)
+                    if changed { await MembershipNotice.requestDocuments(player, req: req) }
+                    return .ok
                 }
-            }
-            .flatMapErrorThrowing { error in
-                // Log the error or handle it appropriately
-                req.logger.error("Failed to send email for player ID \(playerID): \(error.localizedDescription)")
-                throw Abort(.internalServerError, reason: "Failed to send email")
             }
     }
 
@@ -230,27 +202,19 @@ final class PlayerController: RouteCollection {
                         reason: "Freigabe nicht möglich: Bild, E-Mail-Adresse, Ausweis, Geburtsdatum und Name müssen vorhanden sein."
                     ))
                 }
+                guard player.eligibility != eligibility else { return req.eventLoop.makeSucceededFuture(player.asPublic()) }
                 player.eligibility = eligibility
-                return player.save(on: req.db).flatMap {
+                return req.eventLoop.makeFutureWithTask {
+                    try await player.save(on: req.db)
+                    await MembershipNotice.eligibility(player, req: req)
                     let recipient = (player.email ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !recipient.isEmpty else {
-                        req.logger.info("Player \(playerID) has no email; eligibility notification skipped")
-                        return req.eventLoop.makeSucceededFuture(player.asPublic())
+                    if !recipient.isEmpty {
+                        do {
+                            _ = try await self.emailController.sendPlayerEligibilityDecision(req: req, recipient: recipient,
+                                player: player, approved: eligibility == .Spielberechtigt, rejectionReason: rejectionReason).get()
+                        } catch { req.logger.warning("Player eligibility email failed") }
                     }
-
-                    do {
-                        return try self.emailController
-                            .sendPlayerEligibilityDecision(
-                                req: req,
-                                recipient: recipient,
-                                player: player,
-                                approved: eligibility == .Spielberechtigt,
-                                rejectionReason: rejectionReason
-                            )
-                            .map { _ in player.asPublic() }
-                    } catch {
-                        return req.eventLoop.makeFailedFuture(error)
-                    }
+                    return player.asPublic()
                 }
             }
     }

@@ -310,8 +310,10 @@ enum SeasonTransfers {
     }
 
     static func create(playerID: UUID, targetID: UUID, req: Request, admin: Bool = false, database: Database? = nil, expectedOrigin: UUID? = nil, includeDeparted: Bool = false) async throws -> Transfer {
-        try await createTransfer(playerID: playerID, targetID: targetID, req: req, admin: admin, database: database,
+        let transfer = try await createTransfer(playerID: playerID, targetID: targetID, req: req, admin: admin, database: database,
                                  expectedOrigin: expectedOrigin, includeDeparted: includeDeparted, fromApplication: false)
+        if admin && database == nil { await MembershipNotice.transfer(transfer, req: req) }
+        return transfer
     }
 
     private static func createTransfer(playerID: UUID, targetID: UUID, req: Request, admin: Bool, database: Database?,
@@ -406,6 +408,9 @@ enum SeasonTransfers {
 
     static func request(playerID: UUID, targetID: UUID, req: Request, includeDeparted: Bool = false) async throws -> Transfer {
         let transfer = try await create(playerID: playerID, targetID: targetID, req: req, includeDeparted: includeDeparted)
+        await AccountNotice.send(AccountNotice.player(playerID, req: req), title: "Neue Transferanfrage",
+            body: "\(transfer.teamName) möchte dich in den Kader aufnehmen.",
+            type: "transfer.request", path: "/player-account/Anfragen", req: req)
         do {
             if let email = try await Player.find(playerID, on: req.db)?.email, !email.isEmpty {
                 try EmailController().sendTransferRequest(req: req, recipient: email, transfer: transfer)
@@ -435,7 +440,7 @@ enum SeasonTransfers {
     private static func respond(
         id: UUID, accept: Bool, req: Request, fromEmail: Bool = false, authorizeDestination: Bool, playerOwnerID: UUID? = nil
     ) async throws -> Transfer {
-        try await req.db.transaction { db in
+        let result: Transfer = try await req.db.transaction { db in
             guard let transfer = try await Transfer.find(id, on: db) else { throw Abort(.notFound) }
             if !fromEmail {
                 if let playerOwnerID {
@@ -505,6 +510,8 @@ enum SeasonTransfers {
             try await transfer.update(on: db)
             return transfer
         }
+        await MembershipNotice.transfer(result, req: req)
+        return result
     }
 
     private static func placeInDestinationSquad(_ player: Player, for transfer: Transfer) {

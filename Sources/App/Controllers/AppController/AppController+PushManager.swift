@@ -149,12 +149,9 @@ extension AppController {
         targetLabel: String?,
         req: Request
     ) async throws -> ManagedPushResponse {
-        let path = dto.newsId.map { "/news/\($0.uuidString)" }
-        var data = ["type": dto.newsId == nil ? "broadcast" : "news.open"]
-        if let newsId = dto.newsId?.uuidString {
-            data["newsId"] = newsId
-            data["path"] = path
-        }
+        let data = dto.newsId.map { PushDataBuilder.newsOpen(newsId: $0.uuidString) }
+            ?? PushDataBuilder.broadcast(path: "/(tabs)")
+        let path = data["path"]
 
         let log = PushNotificationLog(
             title: dto.title,

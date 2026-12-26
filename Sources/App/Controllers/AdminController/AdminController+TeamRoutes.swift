@@ -414,6 +414,7 @@ extension AdminController {
         // ✅ Works on Mongo standalone
         try await team.save(on: req.db)
         try await rechnung.create(on: req.db)
+        await AccountNotice.finance(teamId, invoice: rechnung.id, title: "Einzahlung verbucht", req: req)
 
         return .ok
     }
@@ -706,11 +707,16 @@ extension AdminController {
         )
 
         // Mongo standalone friendly: sequential writes
-        do { try await refund.create(on: req.db) }
+        var created = false
+        do {
+            try await refund.create(on: req.db)
+            created = true
+        }
         catch {
             guard try await Rechnung.find(original.refundInvoiceID, on: req.db) != nil else { throw error }
         }
-        try await original.delete(on: req.db)   // ✅ delete original
+        try await original.delete(on: req.db)
+        if created { await AccountNotice.finance(teamId, invoice: refund.id, title: "Rückerstattung verbucht", req: req) }
 
         return RefundRechnungResponse(
             teamId: teamId,

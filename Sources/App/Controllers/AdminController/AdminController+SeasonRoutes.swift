@@ -402,6 +402,7 @@ extension AdminController {
 
     func patchMatchReferee(req: Request) async throws -> Match {
         let (_, match) = try await requireSeasonAndMatch(req: req)
+        let previous = FixtureNotice(match)
         let body = try req.content.decode(PatchMatchRefereeRequest.self)
 
         if let refId = body.refereeId {
@@ -414,11 +415,13 @@ extension AdminController {
         }
 
         try await match.save(on: req.db)
+        await previous.saved(match, req: req)
         return match
     }
 
     func patchMatchTime(req: Request) async throws -> Match {
         let (season, match) = try await requireSeasonAndMatch(req: req)
+        let previous = FixtureNotice(match)
         let body = try req.content.decode(PatchMatchTimeRequest.self)
 
         var details = match.details
@@ -427,11 +430,13 @@ extension AdminController {
 
         try await match.save(on: req.db)
         try await season.syncDateRange(on: req.db)
+        await previous.saved(match, req: req)
         return match
     }
 
     func patchMatchLocation(req: Request) async throws -> Match {
         let (_, match) = try await requireSeasonAndMatch(req: req)
+        let previous = FixtureNotice(match)
         let body = try req.content.decode(PatchMatchLocationRequest.self)
 
         if let stadiumId = body.stadiumId {
@@ -451,6 +456,7 @@ extension AdminController {
         match.details = details
 
         try await match.save(on: req.db)
+        await previous.saved(match, req: req)
         return match
     }
     

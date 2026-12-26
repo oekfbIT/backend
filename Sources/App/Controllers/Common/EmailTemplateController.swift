@@ -54,9 +54,13 @@ struct EmailTemplateController: RouteCollection {
     func preview(req: Request) throws -> RenderedMailTemplate {
         let definition = try EmailTemplateCatalog.definition(req.parameters.get("key") ?? "")
         let edit = try req.content.decode(MailTemplateEdit.self)
-        let samples = Dictionary(uniqueKeysWithValues: definition.variables.map { name in
+        var samples = Dictionary(uniqueKeysWithValues: definition.variables.map { name in
             (name, name.lowercased().contains("url") ? "https://example.com/vorschau" : "Beispiel: \(name)")
         })
+        if ["teamTopUp", "sendUpdatePlayerData", "sendCancellationNotification", "approve", "deny",
+            "informRefereeCancellation"].contains(definition.key) {
+            samples["detailsUrl"] = "https://example.com/vorschau"
+        }
         return try EmailTemplateService.render(edit, definition: definition, values: samples)
     }
 }

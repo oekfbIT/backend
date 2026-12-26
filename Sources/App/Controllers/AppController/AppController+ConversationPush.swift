@@ -1,49 +1,36 @@
-//
-//  AppController+ConversationPush.swift
-//  oekfbbackend
-//
-//  Created by Alon Yakoby on 14.12.25.
-//
-
-import Vapor
 import Fluent
-import Foundation
+import Vapor
 
-extension AppController {
-
-  /// Call this after you saved the message, when the sender is ADMIN (senderTeam == false).
-  ///
-  /// Sends push to all active device tokens that are currently bound to that teamId.
-  func pushNewConversationMessageToTeamDevices(
-    req: Request,
-    teamId: UUID,
-    conversationId: UUID,
-    bodyText: String
-  ) -> EventLoopFuture<Void> {
-    return req.eventLoop.makeFutureWithTask {
-      let tokens = try await DeviceToken.query(on: req.db)
-        .filter(\.$teamId == teamId)
-        .filter(\.$isActive == true)
-        .all()
-        .map(\.fcmToken)
-
-      if tokens.isEmpty { return }
-
-      let finalBody = bodyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        ? "Sie haben eine neue Nachricht."
-        : bodyText
-
-      try await ExpoPushService.send(
-        to: tokens,
-        title: "Neue Nachricht",
-        body: finalBody,
-        data: [
-          "type": PushType.conversationMessage.rawValue,
-          "conversationId": conversationId.uuidString,
-          "teamId": teamId.uuidString,
-        ],
-        req: req
-      )
+enum ConversationPush {
+    static func send(_ conversation: Conversation, req: Request, report: Bool = false) async {
+        guard let id = conversation.id, let sender = req.auth.get(User.self),
+              let senderID = sender.id, let team = conversation.$team.id else { return }
+        var data = PushDataBuilder.conversation(conversationId: id.uuidString)
+        if report { data["type"] = "fixture.issue" }
+        if conversation.opposingTeamID == nil { data["teamId"] = team.uuidString }
+        let title = report ? "Spielproblem gemeldet" : "Neue Nachricht"
+        var owners = Set<UUID>()
+        for teamID in [team, conversation.opposingTeamID].compactMap({ $0 }) {
+            if let owner = await AccountNotice.team(teamID, req: req)?.id, owner != senderID {
+                owners.insert(owner)
+            }
+        }
+        if sender.type == .team {
+            do {
+                let admins = try await User.query(on: req.db).filter(\.$type == .admin).all()
+                owners.formUnion(admins.filter { $0.hasPermission(.communicationsManage) }.compactMap(\.id))
+            } catch { req.logger.warning("Could not resolve office recipients") }
+        }
+        do {
+            let targets = try await AccountNotice.tokens(owners, req: req)
+            await AccountNotice.push(targets, title: title, body: "Im Posteingang gibt es eine neue Nachricht.", data: data, req: req)
+        } catch { req.logger.warning("Could not load conversation devices") }
     }
-  }
+
+    static func afterSave(_ conversation: Conversation, req: Request) -> EventLoopFuture<HTTPStatus> {
+        req.eventLoop.makeFutureWithTask {
+            await send(conversation, req: req)
+            return .ok
+        }
+    }
 }

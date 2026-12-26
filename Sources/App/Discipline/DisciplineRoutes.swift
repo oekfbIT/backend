@@ -194,6 +194,20 @@ enum DisciplineRoutes {
         }
     }
 
+    private static func notifyDecision(_ subject: DisciplinarySubject, id: UUID, deadline: Date? = nil, req: Request) async {
+        let title = "Neue Mitteilung des Strafsenats"
+        let body = deadline.map { "Stellungnahme möglich bis \(EmailController().formatDate($0)) Uhr (Wien)." }
+            ?? "Eine Entscheidung wurde aktualisiert. Die Einzelheiten stehen im geschützten Bereich."
+        let team = subject.teamId
+        await AccountNotice.send(AccountNotice.team(team, req: req), title: title, body: body,
+            type: "discipline.case", path: "/management/office/discipline-case?teamId=\(team)&caseId=\(id)",
+            fields: ["teamId": team.uuidString, "caseId": id.uuidString], mail: true, req: req)
+        if subject.closedOnDepartureAt == nil {
+            await AccountNotice.send(AccountNotice.player(subject.playerId, req: req), title: title, body: body,
+                type: "player.discipline", path: "/player-account/Strafsenat", mail: true, req: req)
+        }
+    }
+
     @Sendable
     static func correct(req: Request) async throws -> HTTPStatus {
         struct Correction: Content {
@@ -211,7 +225,7 @@ enum DisciplineRoutes {
         }
         try await validateFixtures(input.verdict, id: id, subject: subject, db: req.db)
         let league = try await competition(for: input.verdict, caseId: id, service: service)
-        try await service.change(id) { review in
+        let changed = try await service.change(id) { review -> DisciplinarySubject? in
             let index = try subjectIndex(player, in: review)
             guard let current = review.subjects[index].final,
                   current.authorId == input.expected.authorId,
@@ -219,15 +233,17 @@ enum DisciplineRoutes {
                   current.verdict == input.expected.verdict else {
                 throw Abort(.conflict, reason: "Die Entscheidung wurde geändert. Bitte neu laden.")
             }
-            if current.verdict == input.verdict { return }
+            if current.verdict == input.verdict { return nil }
             review.subjects[index].previousFinals = (review.subjects[index].previousFinals ?? []) + [current]
             let now = Date()
             review.subjects[index].assessFine(input.verdict, at: now)
             review.subjects[index].final = .init(verdict: input.verdict, issuedAt: now, authorId: author, competitionId: league)
             review.suspensionPending = true
+            return review.subjects[index]
         }
         try await service.syncSuspensions(id)
         try await service.syncFines(id)
+        if let changed { await notifyDecision(changed, id: id, req: req) }
         return .ok
     }
 
@@ -267,7 +283,7 @@ enum DisciplineRoutes {
         try await validateFixtures(input.verdict, id: id, subject: subject, db: req.db)
         let competition = try await competition(for: input.verdict, caseId: id, service: service)
         let recipient = try await Team.find(subject.teamId, on: req.db)?.$user.id
-        try await service.change(id) { review in
+        let changed = try await service.change(id) { review -> DisciplinarySubject? in
             let index = try subjectIndex(player, in: review)
             guard review.subjects[index].final == nil, review.subjects[index].provisional == nil else {
                 throw Abort(.conflict, reason: "Die vorläufige Entscheidung wurde bereits zugestellt.")
@@ -276,8 +292,10 @@ enum DisciplineRoutes {
             review.subjects[index].replyBy = deadline
             review.subjects[index].recipientUserId = recipient
             if verdict.kind == .suspension { review.suspensionPending = true }
+            return review.subjects[index]
         }
         try await service.syncSuspensions(id)
+        if let changed { await notifyDecision(changed, id: id, deadline: deadline, req: req) }
         return .ok
     }
 
@@ -302,7 +320,7 @@ enum DisciplineRoutes {
         }
         try await validateFixtures(input.verdict, id: id, subject: subject, db: req.db)
         let competition = try await competition(for: input.verdict, caseId: id, service: service)
-        try await service.change(id) { review in
+        let changed = try await service.change(id) { review -> DisciplinarySubject? in
             let index = try subjectIndex(player, in: review)
             let subject = review.subjects[index]
             let now = Date()
@@ -310,7 +328,7 @@ enum DisciplineRoutes {
                 guard current.verdict == input.verdict else {
                     throw Abort(.conflict, reason: "Für diesen Spieler wurde bereits eine andere endgültige Entscheidung gespeichert.")
                 }
-                return
+                return nil
             }
             let withdrawingSuspension = subject.provisional?.verdict.kind == .suspension && input.verdict.kind == .dismissed
             guard withdrawingSuspension || subject.replyBy.map({ $0 <= now || subject.reply != nil }) == true else {
@@ -321,9 +339,11 @@ enum DisciplineRoutes {
             if input.verdict.kind == .suspension || subject.provisional?.verdict.kind == .suspension {
                 review.suspensionPending = true
             }
+            return review.subjects[index]
         }
         try await service.syncSuspensions(id)
         try await service.syncFines(id)
+        if let changed { await notifyDecision(changed, id: id, req: req) }
         return .ok
     }
 

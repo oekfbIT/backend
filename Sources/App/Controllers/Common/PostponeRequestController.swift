@@ -222,6 +222,7 @@ final class PostponeRequestController: RouteCollection {
         match.postponerequest = true
         try await match.save(on: req.db)
 
+        await PostponePushNotifier.notify(newRequest, req: req)
         do {
             if let recipient = try await ownerEmail(for: requestee, req: req, action: "Postpone request") {
                 _ = try await emailController.sendPostPone(
@@ -232,11 +233,6 @@ final class PostponeRequestController: RouteCollection {
                     match: match
                 ).get()
             }
-            try await PostponePushNotifier.notifyRequestCreated(
-                req: req,
-                postponeRequest: newRequest,
-                targetTeamId: requesteeID
-            ).get()
         } catch {
             req.logger.warning("Postpone request notification failed: \(error)")
         }
@@ -277,13 +273,12 @@ final class PostponeRequestController: RouteCollection {
         request.responseDate = Date.viennaNow
         request.status = false
         try await request.update(on: req.db)
+        await PostponePushNotifier.notify(request, req: req)
         do {
             if let email = try await ownerEmail(for: team, req: req, action: "Postpone approval") {
                 _ = try await self.emailController.approve(req: req, approverName: request.requestee.teamName,
                     recipient: email, match: match).get()
             }
-            try await PostponePushNotifier.notifyRequestApproved(req: req,
-                postponeRequest: request, targetTeamId: requesterID).get()
         } catch { req.logger.warning("Postpone approval notification failed: \(error)") }
         return request
     }
@@ -330,6 +325,7 @@ final class PostponeRequestController: RouteCollection {
                 to: ["$unset": ["openPostponementID": 1], "$set": ["postponerequest": false]]).get()
         }
 
+        await PostponePushNotifier.notify(request, req: req)
         do {
             if let email = try await ownerEmail(for: requester, req: req, action: "Postpone denial") {
                 _ = try await emailController.deny(
@@ -339,11 +335,6 @@ final class PostponeRequestController: RouteCollection {
                     match: request.match
                 ).get()
             }
-            try await PostponePushNotifier.notifyRequestDenied(
-                req: req,
-                postponeRequest: request,
-                targetTeamId: requesterID
-            ).get()
         } catch {
             req.logger.warning("Postpone denial notification failed: \(error)")
         }

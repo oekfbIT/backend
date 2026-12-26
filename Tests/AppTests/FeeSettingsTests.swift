@@ -300,7 +300,11 @@ final class FeeSettingsTests: XCTestCase {
             try await token.create(on: app.db)
             var headers = HTTPHeaders(); headers.bearerAuthorization = .init(token: token.value)
             try app.test(.PATCH, "/admin/fees", headers: headers) { XCTAssertEqual($0.status, .forbidden) }
-            user.type = .admin; try await user.update(on: app.db)
+            user.type = .admin
+            try await user.update(on: app.db)
+            try app.test(.GET, "/admin/fees", headers: headers) { XCTAssertEqual($0.status, .forbidden) }
+            user.permissions = [.financesRead, .financesManage]
+            try await user.update(on: app.db)
             try app.test(.GET, "/admin/fees", headers: headers) { XCTAssertEqual($0.status, .ok) }
             try app.test(.PATCH, "/admin/fees", headers: headers, beforeRequest: { request in
                 try request.content.encode(FeeSettingsUpdate(version: 1, amounts: FeeSettings.defaults))

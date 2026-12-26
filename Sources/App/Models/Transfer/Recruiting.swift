@@ -173,31 +173,10 @@ enum Recruiting {
     }
 
     static func notifyManager(about application: Application, teamID: UUID, req: Request) async {
-        let manager: User
-        do {
-            guard let team = try await Team.find(teamID, on: req.db), let id = team.$user.id,
-                  let owner = try await User.find(id, on: req.db), owner.type == .team else { return }
-            manager = owner
-        } catch {
-            req.logger.warning("Application manager lookup failed")
-            return
-        }
-        do {
-            let id = try manager.requireID()
-            let devices = try await DisciplineService(db: req.db).collection(TeamChat.pushDevices)
-                .find(["user": id.uuidString], as: TeamChat.PushDevice.self).allResults().get()
-            if !devices.isEmpty {
-                let sessions = try await Token.query(on: req.db).filter(\.$id ~~ Array(Set(devices.map(\.session)))).all()
-                let valid = Set(sessions.filter { $0.isValid && $0.$user.id == id }.compactMap(\.id))
-                let tokens = Array(Set(devices.filter { $0.user == id && valid.contains($0.session) }.map(\.token)))
-                _ = try await ExpoPushService.send(to: tokens, title: "Neue Bewerbung", body: "\(application.playerName) möchte bei euch mitspielen.",
-                    data: ["type": "recruiting.application", "teamId": teamID.uuidString], req: req)
-            }
-        } catch { req.logger.warning("Application push delivery failed") }
-        if !manager.email.isEmpty {
-            do { try await EmailController().sendRecruitingApplication(req, to: manager.email, playerName: application.playerName) }
-            catch { req.logger.warning("Application email delivery failed") }
-        }
+        await AccountNotice.send(AccountNotice.team(teamID, req: req), title: "Neue Bewerbung",
+            body: "\(application.playerName) möchte bei euch mitspielen.", type: "recruiting.application",
+            path: "/management/transfer/applications?teamId=\(teamID)", fields: ["teamId": teamID.uuidString],
+            mail: true, req: req)
     }
 
     @Sendable static func cancel(_ req: Request) async throws -> HTTPStatus {
@@ -230,15 +209,15 @@ enum Recruiting {
     @Sendable static func accept(_ req: Request) async throws -> HTTPStatus {
         try PlayerTransferRollout.requireEnabled()
         let teamID = try req.parameters.require("teamId", as: UUID.self)
-        _ = try await ApplicationAccess.requireTeam(teamID, req: req)
+        let team = try await ApplicationAccess.requireTeam(teamID, req: req)
         let id = try req.parameters.require("id")
-        try await req.db.transaction { db in
+        let accepted: Transfer? = try await req.db.transaction { db in
             let store = DisciplineService(db: db)
             let filter: Document = ["_id": id, "team": teamID.uuidString]
             guard let application = try await store.collection(applications).findOne(filter, as: Application.self).get() else {
                 throw Abort(.notFound)
             }
-            if application.status == "accepted" { return }
+            if application.status == "accepted" { return nil }
             guard application.status == "pending", let playerID = UUID(uuidString: application.player),
                   let player = try await Player.find(playerID, on: db), player.$team.id?.uuidString == application.origin,
                   player.lastDepartureID?.uuidString == application.departure else {
@@ -251,17 +230,27 @@ enum Recruiting {
                 "status": "accepted", "transfer": try transfer.requireID().uuidString
             ] as Document]) else { throw Abort(.conflict) }
             try await expirePending(for: playerID, on: db)
+            return transfer
+        }
+        if let accepted {
+            await MembershipNotice.application(accepted.player, team: team, accepted: true, req: req)
+            await MembershipNotice.transfer(accepted, req: req, application: true)
         }
         return .noContent
     }
 
     @Sendable static func decline(_ req: Request) async throws -> HTTPStatus {
         let teamID = try req.parameters.require("teamId", as: UUID.self)
-        _ = try await ApplicationAccess.requireTeam(teamID, req: req)
+        let team = try await ApplicationAccess.requireTeam(teamID, req: req)
         let id = try req.parameters.require("id")
-        guard try await DisciplineService(db: req.db).set(applications,
+        let store = DisciplineService(db: req.db)
+        guard let application = try await store.collection(applications).findOne(
+            ["_id": id, "team": teamID.uuidString], as: Application.self).get(),
+              let player = UUID(uuidString: application.player),
+              try await store.set(applications,
             where: ["_id": id, "team": teamID.uuidString, "status": "pending"],
             changes: ["$set": ["status": "declined"] as Document]) else { throw Abort(.conflict) }
+        await MembershipNotice.application(player, team: team, accepted: false, req: req)
         return .noContent
     }
 }

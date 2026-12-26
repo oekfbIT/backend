@@ -74,11 +74,11 @@ extension PlayerAccounts {
     private static func departPlayer(_ id: UUID, input: DepartureRequest, manager: Bool, req: Request) async throws -> HTTPStatus {
         let reason = input.reason?.trimmingCharacters(in: .whitespacesAndNewlines)
         guard (reason?.count ?? 0) <= 500 else { throw Abort(.badRequest, reason: "Maximal 500 Zeichen.") }
-        try await req.db.transaction { db in
+        let change: (String, String)? = try await req.db.transaction { db in
             guard let player = try await Player.find(id, on: db), !player.isFrozen else { throw Abort(.forbidden) }
             if player.$team.id == nil, let departureID = player.lastDepartureID {
-                if !manager { return }
-                if try await PlayerDeparture.find(departureID, on: db)?.teamID == input.teamId { return }
+                if !manager { return nil }
+                if try await PlayerDeparture.find(departureID, on: db)?.teamID == input.teamId { return nil }
             }
             guard player.$team.id == input.teamId, let team = try await Team.find(input.teamId, on: db) else {
                 throw Abort(.conflict, reason: "Die Mannschaftszugehörigkeit hat sich geändert. Bitte aktualisieren.")
@@ -126,6 +126,18 @@ extension PlayerAccounts {
             player.membershipRevision = UUID()
             player.lastDepartureID = try departure.requireID()
             try await player.update(on: db)
+            return (player.name, team.teamName)
+        }
+        if let (playerName, teamName) = change {
+            if manager {
+                await AccountNotice.send(AccountNotice.player(id, req: req), title: "Kader geändert",
+                    body: "Du bist nicht mehr im Kader von \(teamName).", type: "player.departure",
+                    path: "/(tabs)/spieler", mail: true, req: req)
+            } else {
+                await AccountNotice.send(AccountNotice.team(input.teamId, req: req), title: "Mannschaftsaustritt",
+                    body: "\(playerName) hat die Mannschaft verlassen.", type: "squad.updated",
+                    path: "/management/team/edit-squad?teamId=\(input.teamId)", mail: true, req: req)
+            }
         }
         do { try await StatsCacheManager.invalidatePlayerStats(for: [id], on: req.db).get() }
         catch { req.logger.warning("Departure cache invalidation failed: \(error)") }

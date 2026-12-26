@@ -376,6 +376,10 @@ enum PlayerRecovery {
 
 
 struct PlayerRecoveryMailJob: AsyncScheduledJob {
+    static var setupURL: String {
+        (Environment.get("PLAYER_PULSE_URL") ?? "https://pitch-pulse-pro-little.base44.app") + "/spielerkonto?recovery=1"
+    }
+
     enum Notice: String, CaseIterable {
         case received, approved
 
@@ -398,7 +402,7 @@ struct PlayerRecoveryMailJob: AsyncScheduledJob {
                 Der ÖKFB hat deine Anfrage zur Wiederherstellung deines Spielerkontos genehmigt.
 
                 1. Öffne in der ÖKFB-App den Tab Spieler und tippe auf „Passwort festlegen“. Auf Pulse findest du dieselbe Einrichtung hier:
-                https://pitch-pulse-pro-little.base44.app/spielerkonto?recovery=1
+                \(PlayerRecoveryMailJob.setupURL)
 
                 2. Gib die E-Mail-Adresse ein, an die diese Nachricht gesendet wurde, und fordere einen Code an.
                 3. Gib den Code aus der neuen E-Mail ein und lege dein Passwort fest. Danach kannst du dich mit deinem Spielerkonto anmelden.

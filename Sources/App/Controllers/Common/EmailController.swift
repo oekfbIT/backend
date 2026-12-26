@@ -21,7 +21,7 @@ final class EmailController {
         EmailAddress(address: fromAddress, name: fromName)
     }
 
-    /// Every outgoing message is copied privately to the backend's sender mailbox.
+    /// Office copies are restricted to ordinary correspondence without credentials or personal links.
     private func copyRecipients(recipient: String) -> [EmailAddress] {
         let address = fromAddress.trimmingCharacters(in: .whitespacesAndNewlines)
         // A mailbox already in To must not receive a second copy.
@@ -51,11 +51,10 @@ final class EmailController {
         )
     }
 
-    func sendFixtureIssue(req: Request, to recipient: String, subject: String) async throws {
+    func sendNotice(_ req: Request, to recipient: String, subject: String, body: String, action: String? = nil) async throws {
         try applySMTPConfig(req)
         let mail = try Email(from: senderEmail(), to: [EmailAddress(address: recipient)],
-            subject: "ÖKFB – Spielproblem gemeldet",
-            body: "\(subject)\n\nDas gemeinsame Gespräch findest du im Posteingang.", isBodyHtml: false)
+                             subject: "ÖKFB – " + subject, body: MailLayout.text(subject: subject, body: body, action: action), isBodyHtml: true)
         if case .failure = try await req.smtp.send(mail).get() {
             throw Abort(.badGateway, reason: "E-Mail konnte nicht gesendet werden.")
         }
@@ -72,6 +71,7 @@ final class EmailController {
         money.locale = Locale(identifier: "de_AT"); money.numberStyle = .currency; money.currencyCode = "EUR"
         func amount(_ value: Double) -> String { money.string(from: NSNumber(value: value)) ?? String(format: "%.2f EUR", value) }
         let rendered = try await EmailTemplateService.render(key: "teamTopUp", values: [
+            "detailsUrl": "oekfbapp:///management/office/invoice/\(topUp.invoiceID)",
             "invoiceNumber": topUp.invoiceNumber, "teamName": topUp.teamName,
             "amount": amount(Double(topUp.amountMinor) / 100),
             "fee": amount(Double(topUp.effectiveCreditPolicy == .stripeNet ? (topUp.feeMinor ?? 0) : 0) / 100),
@@ -173,11 +173,15 @@ final class EmailController {
         }
     }
 
+    static func allowsOfficeCopy(_ values: [String: String]) -> Bool {
+        !values.keys.contains { $0 == "password" || $0.hasSuffix("Url") }
+    }
+
     private func sendTemplate(req: Request, recipient: String, key: String, values: [String: String]) -> EventLoopFuture<HTTPStatus> {
         req.eventLoop.makeFutureWithTask {
             let rendered = try await EmailTemplateService.render(key: key, values: values, on: req.db)
             let email = try Email(from: self.senderEmail(), to: [EmailAddress(address: recipient)],
-                                  bcc: self.copyRecipients(recipient: recipient),
+                                  bcc: Self.allowsOfficeCopy(values) ? self.copyRecipients(recipient: recipient) : [],
                                   subject: rendered.subject, body: rendered.html, isBodyHtml: true)
             let result = try await req.smtp.send(email).get()
             switch result {
@@ -257,7 +261,10 @@ final class EmailController {
 
         req.logger.debug("SMTP configuration applied")
 
-        return sendTemplate(req: req, recipient: recipient, key: "sendUpdatePlayerData", values: ["playerName": String(describing: player.name), "playerSid": String(describing: player.sid)])
+        return sendTemplate(req: req, recipient: recipient, key: "sendUpdatePlayerData", values: [
+            "playerName": player.name, "playerSid": player.sid,
+            "detailsUrl": "oekfbapp:///management/team/squad-detail-edit?playerId=\(try player.requireID())"
+        ])
 
     }
 
@@ -280,7 +287,8 @@ extension EmailController {
         let formatter = DateFormatter()
         formatter.dateStyle = .short
         formatter.timeStyle = .short
-        formatter.locale = Locale(identifier: "de_DE")
+        formatter.locale = Locale(identifier: "de_AT")
+        formatter.timeZone = TimeZone(identifier: "Europe/Vienna")
         return formatter.string(from: date)
     }
 
@@ -288,8 +296,9 @@ extension EmailController {
         try applySMTPConfig(req)
         
         let matchDateString = formatDate(match.details.date)
+        let details = "https://oekfb.eu/#/match/\(try match.requireID())"
 
-        return sendTemplate(req: req, recipient: recipient, key: "sendCancellationNotification", values: ["gameday": String(describing: match.details.gameday), "matchDate": String(describing: matchDateString)])
+        return sendTemplate(req: req, recipient: recipient, key: "sendCancellationNotification", values: ["gameday": String(describing: match.details.gameday), "matchDate": matchDateString, "detailsUrl": details])
 
     }
 
@@ -308,8 +317,9 @@ extension EmailController {
         try applySMTPConfig(req)
         
         let matchDateString = formatDate(match.details.date)
+        let details = "https://oekfb.eu/#/match/\(try match.requireID())"
 
-        return sendTemplate(req: req, recipient: recipient, key: "approve", values: ["teamName": String(describing: approverName), "gameday": String(describing: match.details.gameday), "matchDate": String(describing: matchDateString)])
+        return sendTemplate(req: req, recipient: recipient, key: "approve", values: ["teamName": String(describing: approverName), "gameday": String(describing: match.details.gameday), "matchDate": matchDateString, "detailsUrl": details])
 
     }
 
@@ -317,8 +327,9 @@ extension EmailController {
         try applySMTPConfig(req)
         
         let matchDateString = formatDate(match.details.date)
+        let details = "https://oekfb.eu/#/match/\(try match.requireID())"
 
-        return sendTemplate(req: req, recipient: recipient, key: "deny", values: ["teamName": String(describing: denierName), "gameday": String(describing: match.details.gameday), "matchDate": String(describing: matchDateString)])
+        return sendTemplate(req: req, recipient: recipient, key: "deny", values: ["teamName": String(describing: denierName), "gameday": String(describing: match.details.gameday), "matchDate": matchDateString, "detailsUrl": details])
 
     }
 
@@ -326,8 +337,9 @@ extension EmailController {
         try applySMTPConfig(req)
         
         let matchDateString = formatDate(match.details.date)
+        let details = "https://oekfb.eu/#/match/\(try match.requireID())"
 
-        return sendTemplate(req: req, recipient: email, key: "informRefereeCancellation", values: ["homeTeam": String(describing: match.homeBlanket?.name ?? "Heimteam"), "awayTeam": String(describing: match.awayBlanket?.name ?? "Auswärtsteam"), "gameday": String(describing: match.details.gameday), "matchDate": String(describing: matchDateString)])
+        return sendTemplate(req: req, recipient: email, key: "informRefereeCancellation", values: ["homeTeam": String(describing: match.homeBlanket?.name ?? "Heimteam"), "awayTeam": String(describing: match.awayBlanket?.name ?? "Auswärtsteam"), "gameday": String(describing: match.details.gameday), "matchDate": matchDateString, "detailsUrl": details])
 
     }
 }
@@ -368,13 +380,7 @@ extension EmailController {
         if let deliver = req.application.storage[PoolMailTransport.self] {
             return try deliver(recipient, subject, body)
         }
-        try applySMTPConfig(req)
-        let escaped = EmailTemplateService.escape(body).replacingOccurrences(of: "\n", with: "<br>")
-        let mail = try Email(from: senderEmail(), to: [EmailAddress(address: recipient)],
-                             subject: "ÖKFB – " + subject, body: "<p>\(escaped)</p>", isBodyHtml: true)
-        if case .failure = try await req.smtp.send(mail).get() {
-            throw Abort(.badGateway, reason: "E-Mail konnte nicht gesendet werden.")
-        }
+        try await sendNotice(req, to: recipient, subject: subject, body: body, action: "oekfbapp:///player-pool")
     }
 
     struct RecoveryMailTransport: StorageKey {
@@ -387,16 +393,9 @@ extension EmailController {
         }
         try applySMTPConfig(app)
         let mail = try Email(from: senderEmail(), to: [EmailAddress(address: recipient)],
-                             subject: "ÖKFB – " + notice.subject, body: notice.body)
+                             subject: "ÖKFB – " + notice.subject, body: MailLayout.text(subject: notice.subject, body: notice.body,
+                                action: notice == .approved ? PlayerRecoveryMailJob.setupURL : nil), isBodyHtml: true)
         try await app.smtp.send(mail)
-    }
-
-    func sendRecruitingApplication(_ req: Request, to recipient: String, playerName: String) async throws {
-        try applySMTPConfig(req)
-        let body = "\(playerName) hat sich bei deiner Mannschaft beworben. Öffne in der ÖKFB-App Team → Transfers → Bewerbungen, um die Bewerbung anzusehen."
-        let mail = try Email(from: senderEmail(), to: [EmailAddress(address: recipient)],
-                             subject: "ÖKFB – Neue Bewerbung", body: body)
-        if case .failure = try await req.smtp.send(mail).get() { throw Abort(.badGateway) }
     }
 
     struct PlayerInvitationCodeTransport: StorageKey {
@@ -416,7 +415,7 @@ extension EmailController {
         let codeFragment = code.map { "&code=\($0)" } ?? ""
         let setupQuery = recovery ? "?recovery=1" : ""
         let url = EmailTemplateService.escape("\(pulse)/spielerkonto\(setupQuery)#token=\(token)\(codeFragment)")
-        let codeInstructions = code.map {
+        let codeInstructions = code.map(EmailTemplateService.escape).map {
             if recovery {
                 return """
                 <p>Dein Code: <strong>\($0)</strong></p>
@@ -443,7 +442,7 @@ extension EmailController {
         """
         // A bearer link must never be copied to the office mailbox.
         let mail = try Email(from: senderEmail(), to: [EmailAddress(address: recipient)],
-                             subject: "ÖKFB – \(action)", body: body, isBodyHtml: true)
+                             subject: "ÖKFB – \(action)", body: MailLayout.document(subject: action, html: body), isBodyHtml: true)
         if case .failure = try await req.smtp.send(mail).get() {
             throw Abort(.badGateway, reason: "E-Mail konnte nicht gesendet werden.")
         }

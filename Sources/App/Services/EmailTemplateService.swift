@@ -75,7 +75,8 @@ enum EmailTemplateService {
             }
             return result
         }
-        return try .init(subject: replace(edit.subject, html: false), html: replace(edit.html, html: true))
+        let subject = try replace(edit.subject, html: false)
+        return try .init(subject: subject, html: MailLayout.document(subject: subject, html: replace(edit.html, html: true), action: values["detailsUrl"]))
     }
 
     static func content(key: String, on db: Database) async throws -> MailTemplateEdit {

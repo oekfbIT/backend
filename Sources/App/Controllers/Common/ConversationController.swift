@@ -153,13 +153,14 @@ final class ConversationController: RouteCollection {
                             where: ["_id": conversationID.uuidString, "open": true],
                             changes: ["$push": ["messages": try BSONEncoder().encode(message)] as Document])
                         guard appended else { throw Abort(.conflict, reason: "Das Gespräch ist geschlossen.") }
+                        await ConversationPush.send(conversation, req: req)
                         return .ok
                     }
                 }
                 let updatedConversation = conversation
                 updatedConversation.messages.append(message)
                 
-                return updatedConversation.save(on: req.db).transform(to: .ok)
+                return updatedConversation.save(on: req.db).flatMap { ConversationPush.afterSave(conversation, req: req) }
             }
     }
 
@@ -189,7 +190,9 @@ final class ConversationController: RouteCollection {
         let conversation = try req.content.decode(Conversation.self)
         conversation.open = true 
         return conversation.create(on: req.db).flatMap {
-            // Eager load the team after the conversation is saved
+            if !conversation.messages.isEmpty { return ConversationPush.afterSave(conversation, req: req) }
+            return req.eventLoop.makeSucceededFuture(.ok)
+        }.flatMap { _ in
             conversation.$team.load(on: req.db).map {
                 let teamInfo: TeamInfo? = {
                     if let team = conversation.team,

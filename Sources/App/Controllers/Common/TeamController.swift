@@ -271,10 +271,16 @@ final class TeamController: RouteCollection {
                 return User.find(userId, on: req.db)
                     .unwrap(or: Abort(.notFound))
                     .flatMap { user in
+                        let previous = user.email
                         user.email = newEmail
                         return user.save(on: req.db)
                             .and(team.save(on: req.db))
-                            .transform(to: .ok)
+                            .flatMap { _ in
+                                req.eventLoop.makeFutureWithTask {
+                                    await AccountNotice.credentials(previous: previous, current: newEmail, req: req)
+                                    return HTTPStatus.ok
+                                }
+                            }
                     }
             }
     }

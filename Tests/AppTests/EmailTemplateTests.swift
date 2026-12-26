@@ -7,6 +7,8 @@ final class EmailTemplateTests: XCTestCase {
             let values = Dictionary(uniqueKeysWithValues: definition.variables.map { ($0, "Example") })
             let result = try EmailTemplateService.render(.init(subject: definition.subject, html: definition.html), definition: definition, values: values)
             XCTAssertFalse(result.html.contains("{{"), definition.key)
+            XCTAssertTrue(result.html.contains("ÖKFB"), definition.key)
+            XCTAssertEqual(result.html.lowercased().components(separatedBy: "<body").count, 2, definition.key)
             XCTAssertFalse(result.subject.contains("{{"), definition.key)
         }
     }

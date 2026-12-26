@@ -43,8 +43,10 @@ extension AppController {
             throw Abort(.conflict, reason: "This email address is already in use.")
         }
 
+        let previous = user.email
         user.email = email
         try await user.save(on: req.db)
+        await AccountNotice.credentials(previous: previous, current: email, req: req)
 
         let teams = try await Team.query(on: req.db)
             .filter(\.$user.$id == userID)

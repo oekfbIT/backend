@@ -224,6 +224,9 @@ struct TeamTopUpManager {
                 }
             } else if topUp.stripeStatus == "succeeded" { try await store.credit(id) }
             topUp = try await store.get(id)
+            if !wasCredited, topUp.creditedAt != nil {
+                await AccountNotice.credited(topUp, application: application)
+            }
             if sendEmail, topUp.playerDebtID == nil, topUp.sponsorCheckout == nil, topUp.creditedAt != nil, topUp.emailSentAt == nil {
                 // SMTP is at-least-once: a crash after delivery but before this write may repeat the email.
                 if let send = emailOverride { try await send(topUp) }

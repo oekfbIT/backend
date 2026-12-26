@@ -143,8 +143,10 @@ final class MatchController: RouteCollection {
             }
 
             let previousSeasonID = existingMatch.$season.id
+            let previous = FixtureNotice(existingMatch)
             let mergedMatch = existingMatch.merge(from: updatedItem)
             try await mergedMatch.update(on: req.db)
+            await previous.saved(mergedMatch, req: req)
             try await StatsCacheManager.invalidateStats(for: mergedMatch, on: req.db).get()
 
             let affectedSeasonIDs = Set([previousSeasonID, mergedMatch.$season.id].compactMap { $0 })
@@ -802,6 +804,7 @@ final class MatchController: RouteCollection {
         return Match.find(matchId, on: req.db)
             .unwrap(or: Abort(.notFound))
             .flatMap { match in
+                let previous = FixtureNotice(match)
                 let winningTeamId: UUID
                 
                 switch noShowRequest.winningTeam.lowercased() {
@@ -825,8 +828,11 @@ final class MatchController: RouteCollection {
                             .flatMap { team in
                                 team.points += 3
                                 
-                                return team.save(on: req.db).map {
-                                    HTTPStatus.ok
+                                return team.save(on: req.db).flatMap {
+                                    req.eventLoop.makeFutureWithTask {
+                                        await previous.saved(match, req: req)
+                                        return HTTPStatus.ok
+                                    }
                                 }
                             }
                     }
@@ -847,10 +853,14 @@ final class MatchController: RouteCollection {
         return Match.find(matchId, on: req.db)
             .unwrap(or: Abort(.notFound))
             .flatMap { match in
+                let previous = FixtureNotice(match)
                 match.status = .abbgebrochen
                 return match.save(on: req.db)
                     .flatMap { StatsCacheManager.invalidateStats(for: match, on: req.db) }
-                    .transform(to: .ok)
+                    .flatMap { req.eventLoop.makeFutureWithTask {
+                        await previous.saved(match, req: req)
+                        return HTTPStatus.ok
+                    } }
             }
     }
     

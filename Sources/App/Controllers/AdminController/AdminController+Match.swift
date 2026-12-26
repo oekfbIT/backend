@@ -206,8 +206,10 @@ extension AdminController {
         }
 
         let wasOfficial = [.submitted, .done].contains(existing.status)
+        let previous = FixtureNotice(existing)
         let merged = existing.merge(from: updatedItem)
         try await merged.update(on: req.db)
+        await previous.saved(merged, req: req)
         if wasOfficial || [.submitted, .done].contains(merged.status) {
             await refreshMatchPenalties(for: merged, req: req)
         }
@@ -604,6 +606,7 @@ extension AdminController {
             throw Abort(.badRequest, reason: "Invalid winning team specified")
         }
 
+        let previous = FixtureNotice(match)
         match.status = .cancelled
         try await match.save(on: req.db)
 
@@ -613,6 +616,7 @@ extension AdminController {
         team.points += 3
         try await team.save(on: req.db)
 
+        await previous.saved(match, req: req)
         return .ok
     }
 
@@ -626,8 +630,10 @@ extension AdminController {
 
     func spielabbruch(req: Request) async throws -> HTTPStatus {
         let match = try await requireMatch(req: req, param: "id")
+        let previous = FixtureNotice(match)
         match.status = .abbgebrochen
         try await match.save(on: req.db)
+        await previous.saved(match, req: req)
         return .ok
     }
     

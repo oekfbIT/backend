@@ -695,6 +695,7 @@ extension AppController {
             throw Abort(.badRequest, reason: "Invalid winning team specified")
         }
 
+        let previous = FixtureNotice(match)
         match.status = .cancelled
         try await match.save(on: req.db)
         // Statistics are a cache. A cache outage must not make a completed
@@ -711,6 +712,7 @@ extension AppController {
         team.points += 3
         try await team.save(on: req.db)
 
+        await previous.saved(match, req: req)
         return .ok
     }
 
@@ -725,9 +727,11 @@ extension AppController {
     func spielabbruch(req: Request) async throws -> HTTPStatus {
         let matchId = try req.parameters.require("matchID", as: UUID.self)
         guard let match = try await Match.find(matchId, on: req.db) else { throw Abort(.notFound) }
+        let previous = FixtureNotice(match)
         match.status = .abbgebrochen
         try await match.save(on: req.db)
         try await StatsCacheManager.invalidateStats(for: match, on: req.db).get()
+        await previous.saved(match, req: req)
         return .ok
     }
 

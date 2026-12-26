@@ -109,11 +109,14 @@ struct MatchCancellationService {
         match.score = Score(home: side == "home" ? 6 : 0, away: side == "away" ? 6 : 0)
         do { try await StatsCacheManager.invalidateStats(for: match, on: req.db).get() }
         catch { req.logger.warning("Unable to invalidate cancellation stats: \(error)") }
+        await FixtureNotice.announce(match, title: "Spiel abgesagt", req: req, sendMail: false)
+        let email = EmailController()
         do {
-            let email = EmailController()
             if let recipient = winner.user?.email, !recipient.isEmpty {
                 _ = try await email.sendCancellationNotification(req: req, recipient: recipient, match: match).get()
             }
+        } catch { req.logger.warning("Unable to send team cancellation notification") }
+        do {
             if let referee = match.referee, let user = referee.user {
                 _ = try await email.informRefereeCancellation(req: req, email: user.email, name: referee.name ?? "Referee", match: match).get()
             }

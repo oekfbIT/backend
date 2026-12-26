@@ -11,19 +11,6 @@ import Foundation
 
 extension AppController {
 
-  // MARK: - Push Types (string contract with frontend)
-
-    enum PushType: String, Content {
-      case broadcast = "broadcast"
-      case newsOpen = "news.open"
-      case conversationMessage = "conversation.message"
-      case followTeamUpdated = "follow.team.updated"
-      case followPlayerUpdated = "follow.player.updated"
-      case followMatchUpdated = "follow.match.updated"
-      case postponeRequestCreated = "postpone.request.created"
-      case postponeRequestApproved = "postpone.request.approved"
-      case postponeRequestDenied = "postpone.request.denied"
-    }
   // MARK: - DTOs
 
   /// Accept multiple token key names from older app builds:
@@ -147,7 +134,7 @@ extension AppController {
     route.post("device", "register", use: registerDevice)
     route.post("device", "unbind", use: unbindDevice)
 
-    let admin = route.grouped(AdminOnlyMiddleware())
+    let admin = route.grouped(AdminOnlyMiddleware(), PermissionMiddleware(.communicationsManage))
     admin.post("notifications", "send", use: sendNotification)
     admin.post("notifications", "sendToTokens", use: sendToTokens)
     admin.post("notifications", "broadcast", use: broadcastNotification)
@@ -166,26 +153,28 @@ extension AppController {
     let adminID = user.hasPermission(.communicationsManage) ? user.id : nil
 
     let token = dto.pushToken.trimmingCharacters(in: .whitespacesAndNewlines)
-    if token.isEmpty {
-      throw Abort(.badRequest, reason: "pushToken is empty.")
+    guard token.count <= 256, ExpoPushService.isExpoToken(token) else {
+      throw Abort(.badRequest, reason: "Invalid Expo push token.")
     }
 
-    // Treat the app's current identity snapshot as the source of truth. For player
-    // logins, derive the team from the player record so a stale/missing team ID
-    // in an older app build cannot leave the device detached from its team.
-    var resolvedTeamId = dto.teamId
-    if let playerId = dto.playerId {
-      guard let player = try await Player.find(playerId, on: req.db) else {
-        throw Abort(.badRequest, reason: "Unknown playerId.")
-      }
+    // A team session can never claim a player device. Older clients may send
+    // both identities when the user has also opened a separate player account.
+    let playerID: UUID?
+    let resolvedTeamId: UUID?
+    if user.type == .player {
+      let (_, player) = try await PlayerAccounts.owner(req)
+      playerID = try player.requireID()
       resolvedTeamId = player.$team.id
+    } else {
+      playerID = nil
+      resolvedTeamId = dto.teamId
+      if let teamID = resolvedTeamId {
+        _ = try await ApplicationAccess.requireTeam(teamID, req: req)
+      }
     }
 
-    if let teamId = resolvedTeamId,
-       let team = try await Team.find(teamId, on: req.db) {
-      try ApplicationAccess.authorize(team: team, req: req)
-    } else if resolvedTeamId != nil {
-      throw Abort(.badRequest, reason: "Unknown teamId.")
+    if let session = req.auth.get(Token.self) {
+      try await TeamChat.bind(token, user: user, session: session, req: req)
     }
 
     let existing = try await DeviceToken.query(on: req.db)
@@ -197,7 +186,7 @@ extension AppController {
       // A registration is a complete identity snapshot. Assigning nil here is
       // intentional: it clears a previous user when the physical device logs
       // into a different account or returns to guest mode.
-      device.playerId = dto.playerId
+      device.playerId = playerID
       device.teamId = resolvedTeamId
       device.adminUserID = adminID
       device.platform = dto.platform
@@ -208,7 +197,7 @@ extension AppController {
     } else {
       let new = DeviceToken(
         guestId: dto.guestId,
-        playerId: dto.playerId,
+        playerId: playerID,
         teamId: resolvedTeamId,
         fcmToken: token,
         platform: dto.platform,
@@ -244,11 +233,11 @@ extension AppController {
       throw Abort(.forbidden, reason: "guestId does not match this device token.")
     }
 
-    if dto.clearTeamId == true {
+    if dto.clearTeamId == true || dto.clearPlayerId == true || device.adminUserID != nil {
       do { try await TeamChat.removeTeamPush(token, req: req) }
       catch { req.logger.warning("Teamchat push device unbind failed") }
-      device.teamId = nil
     }
+    if dto.clearTeamId == true { device.teamId = nil }
     if dto.clearPlayerId == true { device.playerId = nil }
 
     device.adminUserID = nil
@@ -275,21 +264,15 @@ extension AppController {
       guard let uuid = UUID(uuidString: body.targetId) else {
         throw Abort(.badRequest, reason: "Invalid player UUID in targetId.")
       }
-      tokens = try await DeviceToken.query(on: req.db)
-        .filter(\.$playerId == uuid)
-        .filter(\.$isActive == true)
-        .all()
-        .map(\.fcmToken)
+      guard let owner = await AccountNotice.player(uuid, req: req)?.id else { throw Abort(.notFound) }
+      tokens = Array(try await AccountNotice.tokens([owner], req: req))
 
     case .team:
       guard let uuid = UUID(uuidString: body.targetId) else {
         throw Abort(.badRequest, reason: "Invalid team UUID in targetId.")
       }
-      tokens = try await DeviceToken.query(on: req.db)
-        .filter(\.$teamId == uuid)
-        .filter(\.$isActive == true)
-        .all()
-        .map(\.fcmToken)
+      guard let owner = await AccountNotice.team(uuid, req: req)?.id else { throw Abort(.notFound) }
+      tokens = Array(try await AccountNotice.tokens([owner], req: req))
     }
 
     try await ExpoPushService.send(
@@ -346,18 +329,14 @@ extension AppController {
       throw Abort(.notFound, reason: "No active device tokens found to broadcast to.")
     }
 
-    let resolvedPath: String? = {
-      if body.home == true { return "/(tabs)" }
-      if let newsId = body.newsId, !newsId.isEmpty { return "/news/\(newsId)" }
-      return body.path
-    }()
-
-    let type: PushType = (body.newsId != nil) ? .newsOpen : .broadcast
-
     var data = body.data ?? [:]
-    data["type"] = type.rawValue
-    if let resolvedPath, !resolvedPath.isEmpty { data["path"] = resolvedPath }
-    if let newsId = body.newsId, !newsId.isEmpty { data["newsId"] = newsId }
+    if body.home == true {
+      data = PushDataBuilder.broadcast(path: "/(tabs)")
+    } else if let news = body.newsId, !news.isEmpty {
+      data.merge(PushDataBuilder.newsOpen(newsId: news)) { _, canonical in canonical }
+    } else {
+      data.merge(PushDataBuilder.broadcast(path: body.path)) { _, canonical in canonical }
+    }
 
     try await ExpoPushService.send(
       to: tokens,

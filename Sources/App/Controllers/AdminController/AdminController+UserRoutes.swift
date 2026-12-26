@@ -236,6 +236,7 @@ extension AdminController {
     // PATCH /admin/users/:id
     func patchUser(req: Request) async throws -> User.Public {
         let user = try await requireUser(req: req, param: "id")
+        let previous = user.email
         let body = try req.content.decode(PatchUserRequest.self)
 
         if let t = body.type { user.type = t }
@@ -273,6 +274,7 @@ extension AdminController {
         if let v = body.verified { user.verified = v }
 
         try await user.save(on: req.db)
+        await AccountNotice.credentials(previous: previous, current: user.email, req: req)
         return try user.asPublic()
     }
 
@@ -295,6 +297,7 @@ extension AdminController {
 
         user.passwordHash = try Bcrypt.hash(body.newPassword)
         try await user.save(on: req.db)
+        await AccountNotice.credentials(previous: user.email, current: user.email, passwordChanged: true, req: req)
         return .ok
     }
 

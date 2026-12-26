@@ -135,15 +135,16 @@ struct DisciplineService {
         return try BSONDecoder().decode(DisciplinaryReview.self, from: workflow)
     }
 
-    func change(_ id: UUID, mutate: (inout DisciplinaryReview) throws -> Void) async throws {
+    @discardableResult
+    func change<Result>(_ id: UUID, mutate: (inout DisciplinaryReview) throws -> Result) async throws -> Result {
         for _ in 0..<8 {
             guard var review = try await review(id) else { throw Abort(.conflict, reason: "Dieser Fall hat keine Einzelentscheidungen.") }
             let version = review.version
-            try mutate(&review)
+            let result = try mutate(&review)
             review.version += 1
             if try await set(Strafsenat.schema, where: ["_id": id.uuidString, "review.version": version], changes: [
                 "$set": ["review": try BSONEncoder().encode(review), "offen": !review.subjects.allSatisfy { $0.final != nil }] as Document
-            ]) { return }
+            ]) { return result }
         }
         throw Abort(.conflict, reason: "Der Fall wurde gleichzeitig geändert. Bitte erneut versuchen.")
     }

@@ -113,7 +113,7 @@ extension AppController {
     /// POST /app/conversation/:id/message
     /// Universal send: accepts JSON OR multipart/form-data.
     /// Always stores attachments as [] when no file.
-    /// ✅ If senderTeam == false (admin -> team): sends push to all active devices for that team.
+    /// Use the authenticated sender for delivery, including shared fixture threads.
     func sendMessageUniversalApp(req: Request) throws -> EventLoopFuture<HTTPStatus> {
         guard let conversationID = req.parameters.get("id", as: UUID.self) else {
             throw Abort(.badRequest)
@@ -147,43 +147,6 @@ extension AppController {
             created: Date.viennaNow
         )
 
-        // ✅ Push helper: admin -> team devices only
-        func pushIfNeeded(teamId: UUID?, bodyText: String) -> EventLoopFuture<Void> {
-            guard payload.senderTeam == false else {
-                return req.eventLoop.makeSucceededFuture(())
-            }
-            guard let teamId else {
-                return req.eventLoop.makeSucceededFuture(())
-            }
-
-            return req.eventLoop.makeFutureWithTask {
-                let tokens = try await DeviceToken.query(on: req.db)
-                    .filter(\.$teamId == teamId)
-                    .filter(\.$isActive == true)
-                    .all()
-                    .map(\.fcmToken)
-
-                if tokens.isEmpty { return }
-
-                let finalBody = bodyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    ? "Sie haben eine neue Nachricht."
-                    : bodyText
-
-                // Uses ExpoPushService from AppController+Push.swift
-                try await ExpoPushService.send(
-                    to: tokens,
-                    title: "Neue Nachricht",
-                    body: finalBody,
-                    data: [
-                        "type": PushType.conversationMessage.rawValue,
-                        "conversationId": conversationID.uuidString,
-                        "teamId": teamId.uuidString,
-                    ],
-                    req: req
-                )
-            }
-        }
-
         func append(_ message: Message, to conversation: Conversation) -> EventLoopFuture<Void> {
             if conversation.fixtureIssueMatchID != nil {
                 return req.eventLoop.makeFutureWithTask {
@@ -209,13 +172,8 @@ extension AppController {
                 .first()
                 .unwrap(or: Abort(.notFound))
                 .flatMap { conversation in
-                    let teamId = conversation.$team.id
-
                     return append(message, to: conversation)
-                        .flatMap {
-                            pushIfNeeded(teamId: teamId, bodyText: trimmedText)
-                                .transform(to: .ok)
-                        }
+                        .flatMap { ConversationPush.afterSave(conversation, req: req) }
                 }
         }
 
@@ -245,17 +203,8 @@ extension AppController {
                     .first()
                     .unwrap(or: Abort(.notFound))
                     .flatMap { conversation in
-                        let teamId = conversation.$team.id
-
                         return append(message, to: conversation)
-                            .flatMap {
-                                let pushBody = trimmedText.isEmpty
-                                    ? "📎 Anhang erhalten"
-                                    : "📎 \(trimmedText)"
-
-                                return pushIfNeeded(teamId: teamId, bodyText: pushBody)
-                                    .transform(to: .ok)
-                            }
+                            .flatMap { ConversationPush.afterSave(conversation, req: req) }
                     }
             }
     }

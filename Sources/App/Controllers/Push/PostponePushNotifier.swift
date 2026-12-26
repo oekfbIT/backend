@@ -1,104 +1,33 @@
 import Vapor
-import Fluent
-import Foundation
 
 enum PostponePushNotifier {
-
-    private static let postponePath = "/management/team/postpone-requests"
-
-    static func notifyRequestCreated(
-        req: Request,
-        postponeRequest: PostponeRequest,
-        targetTeamId: UUID
-    ) -> EventLoopFuture<Void> {
-        sendToTeam(
-            req: req,
-            teamId: targetTeamId,
-            title: "Neuer Spielverlegungsantrag",
-            body: "\(postponeRequest.requester.teamName) hat einen Spielverlegungsantrag gesendet.",
-            type: .postponeRequestCreated,
-            postponeRequest: postponeRequest
-        )
-    }
-
-    static func notifyRequestApproved(
-        req: Request,
-        postponeRequest: PostponeRequest,
-        targetTeamId: UUID
-    ) -> EventLoopFuture<Void> {
-        sendToTeam(
-            req: req,
-            teamId: targetTeamId,
-            title: "Spielverlegungsantrag genehmigt",
-            body: "\(postponeRequest.requestee.teamName) hat euren Antrag genehmigt.",
-            type: .postponeRequestApproved,
-            postponeRequest: postponeRequest
-        )
-    }
-
-    static func notifyRequestDenied(
-        req: Request,
-        postponeRequest: PostponeRequest,
-        targetTeamId: UUID
-    ) -> EventLoopFuture<Void> {
-        sendToTeam(
-            req: req,
-            teamId: targetTeamId,
-            title: "Spielverlegungsantrag abgelehnt",
-            body: "\(postponeRequest.requestee.teamName) hat euren Antrag abgelehnt.",
-            type: .postponeRequestDenied,
-            postponeRequest: postponeRequest
-        )
-    }
-
-    private static func sendToTeam(
-        req: Request,
-        teamId: UUID,
-        title: String,
-        body: String,
-        type: AppController.PushType,
-        postponeRequest: PostponeRequest
-    ) -> EventLoopFuture<Void> {
-        DeviceToken.query(on: req.db)
-            .filter(\.$isActive == true)
-            .filter(\.$teamId == teamId)
-            .all()
-            .flatMap { devices in
-                let tokens = Array(Set(
-                    devices
-                        .map(\.fcmToken)
-                        .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                        .filter { !$0.isEmpty }
-                ))
-
-                guard !tokens.isEmpty else {
-                    req.logger.info("[push] No active device tokens for team \(teamId.uuidString)")
-                    return req.eventLoop.makeSucceededFuture(())
-                }
-
-                let data: [String: String] = [
-                    "type": type.rawValue,
-                    "path": postponePath,
-                    "teamId": teamId.uuidString,
-                    "requestId": postponeRequest.id?.uuidString ?? "",
-                    "matchId": postponeRequest.$match.id.uuidString,
-                    "requesterTeamId": postponeRequest.requester.id?.uuidString ?? "",
-                    "requesteeTeamId": postponeRequest.requestee.id?.uuidString ?? ""
-                ]
-
-                return req.eventLoop.makeFutureWithTask {
-                    do {
-                        try await ExpoPushService.send(
-                            to: tokens,
-                            title: title,
-                            body: body,
-                            data: data,
-                            req: req
-                        )
-                    } catch {
-                        req.logger.warning("[push] Failed to send postpone push: \(error)")
-                    }
-                }
-            }
+    static func notify(_ request: PostponeRequest, req: Request) async {
+        let target: UUID?
+        let type: PushType
+        let title: String
+        let body: String
+        switch request.response {
+        case nil:
+            target = request.requestee.id
+            type = .postponeRequestCreated
+            title = "Neuer Spielverlegungsantrag"
+            body = "\(request.requester.teamName) bittet um eine Spielverlegung."
+        case true:
+            target = request.requester.id
+            type = .postponeRequestApproved
+            title = "Spielverlegung genehmigt"
+            body = "\(request.requestee.teamName) hat euren Antrag genehmigt."
+        case false:
+            target = request.requester.id
+            type = .postponeRequestDenied
+            title = "Spielverlegung abgelehnt"
+            body = "\(request.requestee.teamName) hat euren Antrag abgelehnt."
+        }
+        guard let target, let id = request.id else { return }
+        await AccountNotice.send(AccountNotice.team(target, req: req), title: title, body: body,
+            type: type.rawValue, path: "/management/team/postpone-requests?teamId=\(target)&requestId=\(id)",
+            fields: ["teamId": target.uuidString, "requestId": id.uuidString, "matchId": request.$match.id.uuidString,
+                     "requesterTeamId": request.requester.id?.uuidString ?? "",
+                     "requesteeTeamId": request.requestee.id?.uuidString ?? ""], req: req)
     }
 }

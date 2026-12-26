@@ -254,6 +254,7 @@ extension AdminController {
             throw Abort(.notFound, reason: "Player not found.")
         }
 
+        let previousEligibility = player.eligibility
         if let sid = patch.sid { player.sid = sid }
         if let teamId = patch.teamId { player.$team.id = teamId }
 
@@ -297,7 +298,9 @@ extension AdminController {
         if patch.eligibility != nil {
             let id = try player.requireID()
             try await suspensions.synchronize(playerId: id)
-            return try await Player.find(id, on: req.db) ?? player
+            let saved = try await Player.find(id, on: req.db) ?? player
+            if previousEligibility != saved.eligibility { await MembershipNotice.eligibility(saved, req: req) }
+            return saved
         }
         return player
     }
@@ -310,6 +313,7 @@ extension AdminController {
             throw Abort(.notFound, reason: "Player not found.")
         }
 
+        let changed = player.eligibility != .Warten || !(player.image ?? "").isEmpty || !(player.identification ?? "").isEmpty
         // "reset" = back to pending
         player.eligibility = .Warten
         player.image = ""
@@ -317,6 +321,7 @@ extension AdminController {
         player.nameLower = player.name.lowercased()
 
         try await player.save(on: req.db)
+        if changed { await MembershipNotice.requestDocuments(player, req: req) }
         return .ok
     }
 

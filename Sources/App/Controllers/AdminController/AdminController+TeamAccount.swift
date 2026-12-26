@@ -249,6 +249,7 @@ extension AdminController {
         } else {
             email = user.email
         }
+        let previous = user.email
         let emailChanged = email != user.email
         user.email = email
         if emailChanged { user.verified = false }
@@ -259,6 +260,7 @@ extension AdminController {
         }
         try await user.save(on: req.db)
         let cleanupPending = await cleanUpTeamCredentials(req: req, userId: userId, clearPassword: hash != nil)
+        await AccountNotice.credentials(previous: previous, current: email, passwordChanged: hash != nil, req: req)
         return TeamAccountResponse(user: snapshot, teams: summaries, cleanupPending: cleanupPending)
     }
 
