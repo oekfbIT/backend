@@ -96,6 +96,7 @@ final class Match: Model, Content, Codable {
     @OptionalField(key: FieldKeys.homeBlanket) var homeBlanket: Blankett?
     @OptionalField(key: FieldKeys.awayBlanket) var awayBlanket: Blankett?
 
+    @OptionalField(key: "refereeRate") var refereeRate: Double?
     @OptionalField(key: FieldKeys.paid) var paid: Bool?
     @OptionalField(key: FieldKeys.postponerequest) var postponerequest: Bool?
 

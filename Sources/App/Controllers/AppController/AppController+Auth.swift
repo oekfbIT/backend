@@ -20,6 +20,25 @@ extension AppController {
         let account = route.grouped("account")
         account.get(use: getAccount)
         account.patch("email", use: updateAccountEmail)
+        account.patch("password", use: updateAccountPassword)
+    }
+
+    struct AccountPasswordChange: Content {
+        let currentPassword: String
+        let newPassword: String
+    }
+
+    func updateAccountPassword(req: Request) async throws -> HTTPStatus {
+        let user = try req.auth.require(User.self)
+        let change = try req.content.decode(AccountPasswordChange.self)
+        guard change.newPassword.count >= 8, change.newPassword.utf8.count <= 72,
+              change.newPassword != change.currentPassword else { throw Abort(.badRequest) }
+        guard try await req.password.async.verify(change.currentPassword, created: user.passwordHash)
+        else { throw Abort(.forbidden) }
+        user.passwordHash = try await req.password.async.hash(change.newPassword)
+        try await user.save(on: req.db)
+        await AccountNotice.credentials(previous: user.email, current: user.email, passwordChanged: true, req: req)
+        return .ok
     }
 
     func getAccount(req: Request) throws -> User.Public {

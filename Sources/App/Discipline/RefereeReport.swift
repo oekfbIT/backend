@@ -121,7 +121,7 @@ enum RefereeReport {
         let claimed = try await service.set(Match.schema, where: [
             "_id": id.uuidString, "reportSubmission": Null(),
             "status": ["$in": [GameStatus.completed.rawValue, GameStatus.abbgebrochen.rawValue]] as Document
-        ], changes: ["$set": ["reportSubmission": mode, "bericht": text as Primitive? ?? Null()] as Document])
+        ], changes: ["$set": ["reportSubmission": mode, "refereeRate": rate, "bericht": text as Primitive? ?? Null()] as Document])
         guard let stored = try await matches.findOne(["_id": id.uuidString]).get(),
               claimed || stored["reportSubmission"] as? String == mode else {
             throw Abort(.conflict, reason: "Der Spielbericht wurde bereits abgeschlossen oder das Spiel ist noch nicht beendet.")
@@ -136,7 +136,7 @@ enum RefereeReport {
         }
 
         if stored["paid"] as? Bool != true {
-            try await debit(refereeId: refereeId, matchId: id, rate: rate, service: service)
+            try await debit(refereeId: refereeId, matchId: id, rate: stored["refereeRate"] as? Double ?? rate, service: service)
         }
         var fields: Document = ["paid": true, "reportSubmittedAt": Date()]
         if stored["status"] as? String != GameStatus.abbgebrochen.rawValue { fields["status"] = GameStatus.submitted.rawValue }

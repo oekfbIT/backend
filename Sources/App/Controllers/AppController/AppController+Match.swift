@@ -178,6 +178,7 @@ extension AppController {
             assigned.on(.POST, "disciplinary-report", body: .collect(maxSize: "7mb"), use: RefereeReport.incident)
             assigned.patch("noShowGame", use: noShowGame)
             assigned.patch("teamcancel", use: teamCancelGame)
+            assigned.patch("cancel", use: cancelAssignedMatch)
             assigned.patch("spielabbruch", use: spielabbruch)
             assigned.patch("done", use: done)
 
@@ -722,6 +723,24 @@ extension AppController {
         let body = try req.content.decode(CancellationRequest.self)
         let id = try req.parameters.require("matchID", as: UUID.self)
         return try await MatchCancellationService.cancel(req: req, matchID: id, winningSide: body.winningTeam)
+    }
+
+    struct CancellationReason: Content { let reason: String }
+
+    func cancelAssignedMatch(req: Request) async throws -> HTTPStatus {
+        let id = try req.parameters.require("matchID", as: UUID.self)
+        let reason = try req.content.decode(CancellationReason.self).reason.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !reason.isEmpty, reason.count <= 2000 else { throw Abort(.badRequest) }
+        guard let match = try await Match.find(id, on: req.db) else { throw Abort(.notFound) }
+        _ = try await RefereeReport.authorize(match, req: req)
+        guard match.status == .pending else { throw Abort(.conflict) }
+        let previous = FixtureNotice(match)
+        match.status = .cancelled
+        match.bericht = reason
+        try await match.save(on: req.db)
+        try await StatsCacheManager.invalidateStats(for: match, on: req.db).get()
+        await previous.saved(match, req: req)
+        return .ok
     }
 
     func spielabbruch(req: Request) async throws -> HTTPStatus {

@@ -4,11 +4,19 @@ import Vapor
 extension AppController {
     /// Data required by the referee web application. This intentionally omits
     /// identification documents, phone numbers and the linked user record.
+    struct MatchCharge: Content {
+        let paid: Bool
+        let amount: Double?
+        let estimated: Bool
+    }
+
     struct RefereeSelfResponse: Content {
         let id: UUID
         let name: String?
         let image: String?
         let nationality: String?
+        let email: String
+        let charges: [String: MatchCharge]
         let balance: Double
         let assignments: [AppModels.AppMatchOverview]
     }
@@ -42,11 +50,24 @@ extension AppController {
             .all()
         let lookup = try await buildMatchLookup(matches: matches, on: req.db)
 
+        let leagueIDs = Set(lookup.teamsByID.values.compactMap { $0.$league.id })
+        let leagues = try await League.query(on: req.db).filter(\.$id ~~ Array(leagueIDs)).all()
+        var rates: [UUID: Double] = [:]
+        for league in leagues {
+            if let id = league.id { rates[id] = league.hourly }
+        }
+        var charges: [String: MatchCharge] = [:]
         var assignments: [AppModels.AppMatchOverview] = []
         assignments.reserveCapacity(matches.count)
         for match in matches {
             if let assignment = try await toAppMatchOverviewSafe(match: match, lookup: lookup, req: req) {
                 assignments.append(assignment)
+                if let id = match.id {
+                    let leagueID = lookup.teamsByID[match.$homeTeam.id]?.$league.id
+                    charges[id.uuidString] = MatchCharge(paid: match.paid == true,
+                        amount: match.refereeRate ?? leagueID.flatMap { rates[$0] },
+                        estimated: match.refereeRate == nil)
+                }
             }
         }
         assignments.sort {
@@ -58,6 +79,8 @@ extension AppController {
             name: referee.name,
             image: referee.image,
             nationality: referee.nationality,
+            email: user.email,
+            charges: charges,
             balance: referee.balance ?? 0,
             assignments: assignments
         )
