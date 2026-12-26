@@ -38,9 +38,16 @@ enum MatchPushNotifier {
 
     /// One writer wins when two officials send the same transition at once.
     func apply(to match: Match, req: Request) async throws {
-      var phase = fields
-      // A reopened fixture keeps its original case and fee receipt.
-      if phase.status == .completed && match.hasSubmittedReport { phase.status = .submitted }
+      let phase = fields
+      // Older restarts left a submitted report attached to a live fixture.
+      if [.pending, .first, .halftime, .second].contains(match.status), match.hasSubmittedReport {
+        _ = try await RefereeReport.authorize(match, req: req)
+        try await GoalEvents.withGoalWrites(on: req.db) { db in
+          try await RefereeReport.clearForReset(match, on: db)
+          try await match.save(on: db)
+        }
+      }
+      if phase.status == .completed && [.submitted, .done].contains(match.status) { return }
       guard match.status != phase.status else { return }
       guard let mongo = req.db as? MongoDatabaseRepresentable else { throw Abort(.serviceUnavailable) }
 

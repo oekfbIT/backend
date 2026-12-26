@@ -7,6 +7,26 @@ enum RefereeReport {
     static let recordings = "disciplinary_recordings"
     static let submissions = "disciplinary_report_submissions"
 
+    static let cancellationSubmissions = "fixture_cancellation_reports"
+
+    static func clearForReset(_ match: Match, on db: Database) async throws {
+        let id = try match.requireID()
+        let service = DisciplineService(db: db)
+        let cases = Strafsenat.query(on: db).filter(\.$match.$id == id)
+        let ids = try await cases.all().map { try $0.requireID().uuidString }
+        if !ids.isEmpty {
+            _ = try await service.collection(SuspensionRecord.collection)
+                .deleteAll(where: ["caseId": ["$in": ids] as Document]).get()
+            try await Strafsenat.query(on: db).filter(\.$match.$id == id).delete()
+        }
+        for collection in [submissions, cancellationSubmissions] {
+            _ = try await service.collection(collection).deleteAll(where: ["_id": id.uuidString]).get()
+        }
+        _ = try await service.collection(recordings).deleteAll(where: ["matchId": id.uuidString]).get()
+        // Keep the referee payment receipt so replaying the game cannot bill it twice.
+        match.clearSubmittedReport()
+    }
+
     struct IncidentInput: Content {
         let playerIds: String
         let text: String?
@@ -67,7 +87,7 @@ enum RefereeReport {
     }
 
     private static func submitIncident(req: Request, cancelling: Bool) async throws -> HTTPStatus {
-        let submissions = cancelling ? "fixture_cancellation_reports" : Self.submissions
+        let submissions = cancelling ? cancellationSubmissions : Self.submissions
         let id = try req.parameters.require("matchID", as: UUID.self)
         guard let match = try await Match.find(id, on: req.db) else { throw Abort(.notFound) }
         let referee = try await authorize(match, req: req)

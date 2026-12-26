@@ -2,6 +2,26 @@
 import XCTest
 
 final class RefereeResetTests: XCTestCase {
+    func testReplayRequiresFreshSubmissionEvenWhenAlreadyPaid() {
+        let match = Match()
+        match.status = .first
+        match.paid = true
+        match.bericht = "Previous report"
+        match.reportSubmission = "incident"
+        match.reportSubmittedAt = Date()
+        match.clearSubmittedReport()
+        XCTAssertNil(match.bericht)
+        XCTAssertNil(match.reportSubmission)
+        XCTAssertNil(match.reportSubmittedAt)
+        XCTAssertEqual(match.paid, true)
+        for phase in [GameStatus.pending, .first, .halftime, .second, .completed, .abbgebrochen] {
+            match.status = phase
+            XCTAssertFalse(match.hasSubmittedReport)
+        }
+        match.reportSubmittedAt = Date()
+        XCTAssertTrue(match.hasSubmittedReport)
+    }
+
     func testResetScopesAndScore() {
         let match = Match()
         let id = UUID()

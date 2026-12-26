@@ -747,6 +747,9 @@ extension AppController {
         guard let match = try await Match.find(matchId, on: req.db) else { throw Abort(.notFound) }
 
         if match.status == .done { return .ok }
+        if match.reportResetAt != nil && !match.hasSubmittedReport {
+            throw Abort(.conflict, reason: "Bitte zuerst einen neuen Spielbericht abgeben.")
+        }
         guard match.status == .submitted || match.status == .completed else { throw Abort(.conflict) }
         let homeTeam = try await match.$homeTeam.get(on: req.db)
         let awayTeam = try await match.$awayTeam.get(on: req.db)
@@ -791,6 +794,9 @@ extension AppController {
     private func persistReset(_ match: Match, half: Int?, req: Request) async throws -> HTTPStatus {
         let id = try match.requireID()
         try await GoalEvents.withGoalWrites(on: req.db) { db in
+            if half == nil || match.hasSubmittedReport || match.reportSubmission != nil || match.bericht != nil {
+                try await RefereeReport.clearForReset(match, on: db)
+            }
             let events = try await MatchEvent.query(on: db).filter(\.$match.$id == id).all()
             let removed = Set(try Self.eventsToReset(events, half: half).map { try $0.requireID() })
             Self.rebuildResult(match, keeping: try events.filter { !removed.contains(try $0.requireID()) })
@@ -850,6 +856,7 @@ extension AppController {
         guard match.status == input.expectedStatus,
               match.reportSubmission == nil || match.hasSubmittedReport,
               [.first, .halftime, .second, .completed, .abbgebrochen, .submitted, .done].contains(match.status)
+                || (input.target == .game && match.status == .pending && match.hasSubmittedReport)
         else { throw Abort(.conflict) }
 
         if match.status == .done { match.previousFinalScore = match.score }
@@ -888,10 +895,8 @@ extension AppController {
         let matchId = try req.parameters.require("matchID", as: UUID.self)
         guard let match = try await Match.find(matchId, on: req.db) else { throw Abort(.notFound) }
 
-        guard match.reportSubmission == nil else {
-            throw Abort(.conflict, reason: "Ein eingereichter Spielbericht kann nicht zurückgesetzt werden.")
-        }
-
+        guard match.reportSubmission == nil || match.hasSubmittedReport else { throw Abort(.conflict) }
+        if match.status == .done { match.previousFinalScore = match.score }
         match.status = .pending
         match.firstHalfStartDate = nil
         match.secondHalfStartDate = nil

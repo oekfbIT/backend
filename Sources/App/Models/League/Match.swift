@@ -119,8 +119,17 @@ final class Match: Model, Content, Codable {
     @OptionalField(key: "reportSubmission") var reportSubmission: String?
     @OptionalField(key: "reportSubmittedAt") var reportSubmittedAt: Date?
 
+    @OptionalField(key: "reportResetAt") var reportResetAt: Date?
+
+    func clearSubmittedReport() {
+        bericht = nil
+        reportSubmission = nil
+        reportSubmittedAt = nil
+        reportResetAt = Date()
+    }
+
     var hasSubmittedReport: Bool {
-        reportSubmittedAt != nil || status == .submitted || (status == .abbgebrochen && paid == true)
+        reportSubmittedAt != nil || status == .submitted || (status == .abbgebrochen && paid == true && reportResetAt == nil)
     }
 
     // POST GAME
