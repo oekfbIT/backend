@@ -118,11 +118,18 @@ final class FixtureIssueTests: XCTestCase {
         let postponement = PostponeRequest(id: requestID, match: try match.requireID(),
             requester: short(home), requestee: short(away), response: nil, status: true, responseDate: nil)
         await PostponePushNotifier.notify(postponement, req: req)
+        postponement.response = true
+        await PostponePushNotifier.notify(postponement, req: req)
         postponement.response = false
         await PostponePushNotifier.notify(postponement, req: req)
         let decisions = await notices.deliveries.dropFirst()
-        XCTAssertEqual(decisions.map { $0.0 }, [["ExpoPushToken[away]"], ["ExpoPushToken[home]"]])
+        XCTAssertEqual(decisions.map { $0.0 }, [["ExpoPushToken[away]"], ["ExpoPushToken[home]"], ["ExpoPushToken[home]"]])
+        XCTAssertEqual(decisions.map { $0.1["type"] }, [
+            "postpone.request.created", "postpone.request.approved", "postpone.request.denied"
+        ])
         XCTAssertEqual(decisions.first?.1["path"], "/management/team/postpone-requests?teamId=\(awayID)&requestId=\(requestID)")
-        XCTAssertEqual(decisions.last?.1["type"], "postpone.request.denied")
+        for decision in decisions.dropFirst() {
+            XCTAssertEqual(decision.1["path"], "/management/team/postpone-requests?teamId=\(homeID)&requestId=\(requestID)")
+        }
     }
 }

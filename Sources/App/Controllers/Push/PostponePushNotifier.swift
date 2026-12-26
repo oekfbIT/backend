@@ -12,16 +12,12 @@ enum PostponePushNotifier {
             type = .postponeRequestCreated
             title = "Neuer Spielverlegungsantrag"
             body = "\(request.requester.teamName) bittet um eine Spielverlegung."
-        case true:
+        case .some(let approved):
             target = request.requester.id
-            type = .postponeRequestApproved
-            title = "Spielverlegung genehmigt"
-            body = "\(request.requestee.teamName) hat euren Antrag genehmigt."
-        case false:
-            target = request.requester.id
-            type = .postponeRequestDenied
-            title = "Spielverlegung abgelehnt"
-            body = "\(request.requestee.teamName) hat euren Antrag abgelehnt."
+            type = approved ? .postponeRequestApproved : .postponeRequestDenied
+            let decision = approved ? "genehmigt" : "abgelehnt"
+            title = "Spielverlegung \(decision)"
+            body = "\(request.requestee.teamName) hat euren Antrag \(decision)."
         }
         guard let target, let id = request.id else { return }
         await AccountNotice.send(AccountNotice.team(target, req: req), title: title, body: body,
