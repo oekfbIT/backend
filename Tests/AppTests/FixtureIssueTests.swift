@@ -10,6 +10,20 @@ private actor CapturedNotices {
 }
 
 final class FixtureIssueTests: XCTestCase {
+    func testReportDecodesMobileAndLegacyTeamKeys() throws {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let id = UUID(), teamID = UUID()
+        for key in ["team_id", "teamID"] {
+            let body = """
+            {"id":"\(id)","\(key)":"\(teamID)","topic":"kitClash","note":"Beide in Weiß"}
+            """
+            let report = try decoder.decode(FixtureIssue.Report.self, from: Data(body.utf8))
+            XCTAssertEqual(report.teamID, teamID)
+            XCTAssertEqual(report.id, id)
+        }
+    }
+
     func testSharedInboxAndAdminClosure() async throws {
         guard let port = Environment.get("FIXTURE_TEST_MONGO_PORT").flatMap(UInt16.init) else {
             throw XCTSkip("Use an isolated local MongoDB.")

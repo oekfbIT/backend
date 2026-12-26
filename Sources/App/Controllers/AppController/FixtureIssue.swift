@@ -85,3 +85,18 @@ enum FixtureIssue {
         return Receipt(id: input.id)
     }
 }
+
+extension FixtureIssue.Report {
+    private enum InputKey: String, CodingKey {
+        case id, teamID, teamId, topic, note
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: InputKey.self)
+        // The app sends team_id, which convertFromSnakeCase maps to teamId.
+        id = try values.decode(UUID.self, forKey: .id)
+        teamID = try values.decode(UUID.self, forKey: values.contains(.teamID) ? .teamID : .teamId)
+        topic = try values.decode(FixtureIssue.Topic.self, forKey: .topic)
+        note = try values.decode(String.self, forKey: .note)
+    }
+}
