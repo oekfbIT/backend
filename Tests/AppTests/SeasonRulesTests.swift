@@ -5,6 +5,26 @@ import XCTVapor
 import MongoKitten
 
 final class SeasonRulesTests: XCTestCase {
+    func testMarketNameDirections() {
+        let a = UUID(), b = UUID(), c = UUID()
+        let names = [(a, "Anna Ziegler"), (b, "Béla"), (c, "Carl von Adler")]
+        typealias Sort = SeasonTransfers.MarketSort
+        XCTAssertEqual(Sort.firstName.orderedNames(names), [a, b, c])
+        XCTAssertEqual(Sort.firstNameDesc.orderedNames(names), [c, b, a])
+        XCTAssertEqual(Sort.lastName.orderedNames(names), [c, b, a])
+        XCTAssertEqual(Sort.lastNameDesc.orderedNames(names), [a, b, c])
+    }
+
+    func testMarketGoalOrderAndTiedPages() throws {
+        let ids = (0..<5).map { _ in UUID() }
+        let goals = [ids[1]: 3, ids[2]: 3, ids[4]: 9]
+        let first = try SeasonTransfers.rankedIDs(ids, goals: goals, after: nil, limit: 2)
+        XCTAssertEqual(first, [ids[4], ids[1]])
+        let next = try SeasonTransfers.rankedIDs(ids, goals: goals, after: first.last, limit: 3)
+        XCTAssertEqual(next, [ids[2], ids[0], ids[3]])
+        XCTAssertThrowsError(try SeasonTransfers.rankedIDs(ids, goals: goals, after: UUID(), limit: 2))
+    }
+
     func testFourConsecutiveAppearancesTriggerSuspension() {
         XCTAssertTrue(YellowCardSuspension.triggersSuspension(previousAppearances: [true, true, true]))
         XCTAssertFalse(YellowCardSuspension.triggersSuspension(previousAppearances: [true, false, true, true]))

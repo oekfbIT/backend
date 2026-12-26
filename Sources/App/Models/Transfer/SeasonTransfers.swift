@@ -100,6 +100,62 @@ enum SeasonTransfers {
     static let legacyOptionsLimit = 200
     static let optionsPageSize = 50
 
+    enum MarketSort: String, Codable {
+        case name, firstName, firstNameDesc, lastName, lastNameDesc, goals
+
+        func orderedNames(_ candidates: [(UUID, String)]) -> [UUID] {
+            let surname = self == .lastName || self == .lastNameDesc
+            let descending = self == .firstNameDesc || self == .lastNameDesc
+            let locale = Locale(identifier: "de_AT")
+            let keys = candidates.map { id, name -> (UUID, String) in
+                let words = name.split(whereSeparator: { $0.isWhitespace })
+                let word = (surname ? words.last : words.first) ?? ""
+                return (id, String(word).folding(options: [.caseInsensitive, .diacriticInsensitive], locale: locale))
+            }
+            return keys.sorted { descending ? $0.1 > $1.1 : $0.1 < $1.1 }.map { $0.0 }
+        }
+    }
+
+    static func allTimeGoals(leagueID: UUID?, on db: Database) async throws -> [UUID: Int] {
+        let query = Season.query(on: db)
+        if let leagueID { query.filter(\.$league.$id == leagueID) }
+        let seasons = try await query.all(\.$id)
+        guard !seasons.isEmpty else { return [:] }
+        let matches = try await Match.query(on: db).filter(\.$season.$id ~~ seasons)
+            .filter(\.$status != .pending).filter(\.$status != .cancelled).all(\.$id).compactMap { $0 }
+        guard !matches.isEmpty else { return [:] }
+
+        // Historic events can still point at an earlier linked player profile.
+        let profiles = try await Player.query(on: db).filter(\.$frozenHistoryTargetID != nil)
+            .field(\.$id).field(\.$frozenHistoryTargetID).all()
+        var current: [UUID: UUID] = [:]
+        for profile in profiles {
+            if let id = profile.id { current[id] = profile.frozenHistoryTargetID }
+        }
+        var counts: [UUID: Int] = [:]
+        let batchSize = 2000
+        for offset in stride(from: 0, to: matches.count, by: batchSize) {
+            let batch = Array(matches.dropFirst(offset).prefix(batchSize))
+            let scorers = try await MatchEvent.query(on: db)
+                .filter(\.$match.$id ~~ batch).filter(\.$type == .goal)
+                .filter(\.$ownGoal != true).all(\.$player.$id)
+            for case let id? in scorers { counts[current[id] ?? id, default: 0] += 1 }
+        }
+        return counts
+    }
+
+    // Input is already ordered by name and ID. Stable sorting preserves both tie breakers.
+    static func rankedIDs(_ ids: [UUID], goals: [UUID: Int], after: UUID?, limit: Int) throws -> [UUID] {
+        let ranked = ids.sorted { goals[$0, default: 0] > goals[$1, default: 0] }
+        return try pageIDs(ranked, after: after, limit: limit)
+    }
+
+    static func pageIDs(_ ranked: [UUID], after: UUID?, limit: Int) throws -> [UUID] {
+        guard let after else { return Array(ranked.prefix(limit)) }
+        guard let index = ranked.firstIndex(of: after) else { throw Abort(.badRequest, reason: "Bitte Suche neu starten.") }
+        return Array(ranked.dropFirst(index + 1).prefix(limit))
+    }
+
     struct OptionsCursor: Content {
         let name: String
         let id: UUID
@@ -180,7 +236,9 @@ enum SeasonTransfers {
     static func options(
         for target: Team, after: OptionsCursor? = nil, limit: Int = legacyOptionsLimit, search: String = "",
         includeDeparted: Bool = false, leagueID: UUID? = nil, withoutTeam: Bool? = nil,
-        eligibility: PlayerEligibility? = nil, nationality: String? = nil, on db: Database
+        eligibility: PlayerEligibility? = nil, nationality: String? = nil,
+        sort: MarketSort = .name, goals: [UUID: Int] = [:], minimumGoals: Int? = nil,
+        on db: Database
     ) async throws -> [Player] {
         let open = try await isOpen(on: db)
         if withoutTeam == true && leagueID != nil { return [] }
@@ -255,6 +313,28 @@ enum SeasonTransfers {
                 group.filter(\.$nationality ~~ pattern)
             }
         }
+        if let minimumGoals {
+            let ids = goals.compactMap { $0.value >= minimumGoals ? $0.key : nil }
+            guard !ids.isEmpty else { return [] }
+            players.filter(\.$id ~~ ids)
+        }
+        if sort != .name {
+            // Use the full name and ID as stable tie breakers before paging.
+            let candidates = players.copy().sort(\.$name).sort(\.$id)
+            let page: [UUID]
+            if sort == .goals {
+                let ids = try await candidates.all(\.$id).compactMap { $0 }
+                page = try rankedIDs(ids, goals: goals, after: after?.id, limit: limit)
+            } else {
+                let names = try await candidates.field(\.$id).field(\.$name).all()
+                let ordered = sort.orderedNames(try names.map { (try $0.requireID(), $0.name) })
+                page = try pageIDs(ordered, after: after?.id, limit: limit)
+            }
+            guard !page.isEmpty else { return [] }
+            let rows = try await players.filter(\.$id ~~ page).all()
+            let byID = Dictionary(uniqueKeysWithValues: try rows.map { (try $0.requireID(), $0) })
+            return page.compactMap { byID[$0] }
+        }
         if let after {
             players.group(.or) { group in
                 group.filter(\.$name > after.name)
@@ -264,7 +344,8 @@ enum SeasonTransfers {
                 }
             }
         }
-        return try await players.sort(\.$name).sort(\.$id).limit(limit).all()
+        return try await players.sort(\.$name)
+            .sort(\.$id).limit(limit).all()
     }
 
     static func search(_ players: [Player], on db: Database) async throws -> [Player] {
