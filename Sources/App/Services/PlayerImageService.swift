@@ -10,7 +10,7 @@ struct SavePlayerPortraitRequest: Content {
 
 /// Shared portrait handling for app and admin routes.
 enum PlayerImageService {
-    /// Existing images are fetched only from the configured Firebase bucket.
+    /// Existing images are fetched from approved portrait locations.
     static func source(for player: Player, req: Request) async throws -> Response {
         let file = try await original(for: player, req: req)
         return imageResponse(file)

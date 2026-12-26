@@ -71,16 +71,42 @@ final class FirebaseManager {
         }
     }
 
-    /// Only read player portraits from our configured Firebase bucket.
-    func downloadPlayerImage(from raw: String) async throws -> File {
-        guard let url = URLComponents(string: raw), url.scheme == "https",
-              url.host == "firebasestorage.googleapis.com", url.user == nil, url.password == nil, url.port == nil,
-              url.percentEncodedPath.hasPrefix("/v0/b/\(projectId).appspot.com/o/"),
-              let object = url.percentEncodedPath.components(separatedBy: "/o/").last?.removingPercentEncoding,
-              object.hasPrefix("players/"), url.queryItems?.contains(where: { $0.name == "alt" && $0.value == "media" }) == true else {
-            throw Abort(.badRequest, reason: "Bitte das vorhandene Spielerfoto erneut auswählen.")
+    static func portraitURL(_ raw: String, projectId: String) -> String? {
+        guard var url = URLComponents(string: raw.trimmingCharacters(in: .whitespacesAndNewlines)),
+              url.scheme == "https", url.user == nil, url.password == nil, url.port == nil else { return nil }
+        url.fragment = nil
+        switch url.host {
+        case "oekfb.com", "www.oekfb.com":
+            // Imported roster photos use numeric player IDs on the old site.
+            guard url.percentEncodedPath.range(
+                of: #"^/images/(player/[0-9]+\.jpg|player-png/[0-9]+\.png)$"#,
+                options: .regularExpression
+            ) != nil else { return nil }
+            url.query = nil
+        case "firebasestorage.googleapis.com":
+            let prefix = "/v0/b/\(projectId).appspot.com/o/"
+            guard !projectId.isEmpty, url.percentEncodedPath.hasPrefix(prefix),
+                  let object = String(url.percentEncodedPath.dropFirst(prefix.count)).removingPercentEncoding,
+                  object.hasPrefix("players/"), object.count > "players/".count,
+                  !object.split(separator: "/").contains(where: { $0 == "." || $0 == ".." }) else { return nil }
+            // Older links may omit the media selector. Keep the Firebase download token.
+            var items = url.queryItems ?? []
+            if !items.contains(where: { $0.name == "alt" }) {
+                items.append(URLQueryItem(name: "alt", value: "media"))
+                url.queryItems = items
+            }
+            guard items.filter({ $0.name == "alt" }).map({ $0.value }) == ["media"] else { return nil }
+        default:
+            return nil
         }
-        let response = try await client.get(URI(string: raw)).get()
+        return url.string
+    }
+
+    func downloadPlayerImage(from raw: String) async throws -> File {
+        guard let url = Self.portraitURL(raw, projectId: projectId) else {
+            throw Abort(.badRequest, reason: "Diese Fotoquelle wird nicht unterstützt. Bitte das Spielerfoto neu hochladen.")
+        }
+        let response = try await client.get(URI(string: url)).get()
         guard response.status == .ok, let bytes = response.body, bytes.readableBytes <= 10 * 1024 * 1024 else {
             throw Abort(.badGateway, reason: "Das vorhandene Spielerfoto konnte nicht geladen werden.")
         }

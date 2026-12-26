@@ -2,6 +2,30 @@ import XCTVapor
 @testable import App
 
 final class PlayerPortraitTests: XCTestCase {
+    func testSavedPortraitSources() {
+        func resolve(_ url: String) -> String? {
+            FirebaseManager.portraitURL(url, projectId: "test")
+        }
+        let bucket = "https://firebasestorage.googleapis.com/v0/b/test.appspot.com/o/"
+        let current = bucket + "players%2F12972%2Fplayer.png?alt=media&token=abc"
+        XCTAssertEqual(resolve(current), current)
+        let old = bucket + "players%2F123%2Fplayer_image.png?token=abc"
+        XCTAssertEqual(resolve(" " + old + " "), old + "&alt=media")
+        for url in ["https://www.oekfb.com/images/player/14201.jpg",
+                    "https://oekfb.com/images/player-png/14191.png"] {
+            XCTAssertEqual(resolve(url + "?v=1"), url)
+        }
+        for url in ["https://oekfb.com/images/player/unknown.jpg",
+                    "https://oekfb.com.evil.example/images/player/123.jpg",
+                    "https://oekfb.com@evil.example/images/player/123.jpg",
+                    "http://oekfb.com/images/player/123.jpg",
+                    bucket + "players%2F..%2Fadminfiles%2Fa.png",
+                    bucket + "adminfiles%2Fa.png?alt=media",
+                    current.replacingOccurrences(of: "test.appspot", with: "other.appspot")] {
+            XCTAssertNil(resolve(url))
+        }
+    }
+
     func testPreviewAcceptsOriginalImageAndReturnsPNGWithoutUploading() throws {
         let app = Application(.testing); defer { app.shutdown() }
         let png = File(data: ByteBuffer(bytes: [137, 80, 78, 71, 13, 10, 26, 10]), filename: "portrait.png")
