@@ -200,7 +200,19 @@ struct TeamPaymentController: RouteCollection {
             user: req.auth.require(User.self), input: input, flow: .checkout, pulse: pulse)
     }
 
+    struct FinanceTransaction: Content {
+        let id: String
+        let paidAtSeconds: Int
+        let customer: String
+        let kind: String
+        let grossMinor: Int
+        let creditedMinor: Int
+        let feeMinor: Int?
+        let netMinor: Int?
+    }
+
     struct FinanceSummary: Content {
+        var transactions: [FinanceTransaction] = []
         var grossMinor = 0
         var creditedMinor = 0
         var feeMinor = 0
@@ -226,7 +238,14 @@ struct TeamPaymentController: RouteCollection {
             .decode(TeamTopUp.self).allResults().get()
         var summary = FinanceSummary()
         for record in records where record.creditedAt != nil && record.playerDebtID == nil {
-            if record.sponsorCheckout != nil {
+            guard let date = record.paidAt ?? record.creditedAt else { continue }
+            let sponsor = record.sponsorCheckout != nil
+            let credit = sponsor ? 0 : try record.creditAmountMinor
+            summary.transactions.append(.init(id: record.paymentIntentID ?? record.id,
+                paidAtSeconds: Int(date.timeIntervalSince1970), customer: record.teamName,
+                kind: sponsor ? "sponsor" : "deposit", grossMinor: record.amountMinor,
+                creditedMinor: credit, feeMinor: record.feeMinor, netMinor: record.netAmountMinor))
+            if sponsor {
                 summary.sponsorGrossMinor += record.amountMinor
                 if let fee = record.feeMinor, let net = record.netAmountMinor {
                     summary.sponsorFeeMinor += fee
@@ -235,7 +254,7 @@ struct TeamPaymentController: RouteCollection {
                 } else { summary.sponsorMissingFeeCount += 1 }
                 continue
             }
-            let credited = try record.creditAmountMinor
+            let credited = credit
             summary.count += 1
             summary.grossMinor += record.amountMinor
             summary.creditedMinor += credited
@@ -248,6 +267,16 @@ struct TeamPaymentController: RouteCollection {
                 summary.missingFeeCount += 1
             }
         }
+        let registrations = try await PlayerPool.store(req.db)
+            .find(["checkout.livemode": livemode, "paidAt": ["$ne": Null()] as Document])
+            .decode(PlayerPool.PaidRegistration.self).allResults().get()
+        for row in registrations {
+            summary.transactions.append(.init(id: row.paymentIntent ?? row._id,
+                paidAtSeconds: Int(row.paidAt.timeIntervalSince1970), customer: row.first + " " + row.last,
+                kind: "pool", grossMinor: row.checkout.amountMinor, creditedMinor: 0,
+                feeMinor: row.feeMinor, netMinor: row.netAmountMinor))
+        }
+        summary.transactions.sort { $0.paidAtSeconds > $1.paidAtSeconds }
         if let configuration = try? TeamStripeConfiguration(), configuration.livemode == livemode {
             summary.bankPayouts30DaysMinor = try? await TeamStripeClient(client: req.client, configuration: configuration).recentBankPayouts()
         }

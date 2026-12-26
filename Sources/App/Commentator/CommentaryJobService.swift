@@ -195,7 +195,11 @@ struct CommentaryLifecycle: LifecycleHandler {
 
 func configureCommentary(_ app: Application) {
     let settings = CommentaryConfiguration.load()
-    app.commentary = CommentaryRuntime(configuration: settings, store: MongoCommentaryStore(database: app.db),
+    var store = MongoCommentaryStore(database: app.db)
+    store.onPublication = { [weak app] article in
+        if let app { await ContentNotice.article(article, app: app) }
+    }
+    app.commentary = CommentaryRuntime(configuration: settings, store: store,
         contexts: CommentaryContextBuilder(database: app.db), inference: OpenAICommentaryInference(client: app.client))
     app.lifecycle.use(CommentaryLifecycle())
 }

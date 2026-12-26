@@ -183,6 +183,7 @@ struct VeoSyncController: RouteCollection {
         }
         if recording.status != .needsReview { recording.status = .completed }
         try await recording.save(on: req.db)
+        await ContentNotice.highlights(saved, match: match, req: req)
         return saved.map { MatchClipResponse($0) }
     }
 

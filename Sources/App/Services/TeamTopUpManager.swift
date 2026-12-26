@@ -153,6 +153,9 @@ struct TeamTopUpManager {
             do { try await process(id: topUp.id) }
             catch { application.logger.warning("Stripe top-up \(topUp.id) recovery will retry.") }
         }
+        try await PlayerPool.reconcileFees(db: application.db,
+            stripe: TeamStripeClient(client: clientOverride ?? application.client, configuration: config),
+            logger: application.logger)
     }
 
     func process(id: String, sendEmail: Bool = true) async throws {

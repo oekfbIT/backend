@@ -162,3 +162,60 @@ extension TeamStripeClient {
         return try decode(response)
     }
 }
+
+extension PlayerPool {
+    struct PaidRegistration: Decodable {
+        let _id: String
+        let first: String
+        let last: String
+        let checkout: Checkout
+        let paidAt: Date
+        let paymentIntent: String?
+        let feeMinor: Int?
+        let netAmountMinor: Int?
+
+        func verifiedBalance(_ intent: TeamStripeIntent) throws -> TeamStripeIntent.BalanceTransaction? {
+            guard intent.id == paymentIntent, intent.status == "succeeded",
+                  intent.amount == checkout.amountMinor, intent.amount_received == checkout.amountMinor,
+                  intent.currency == "eur", intent.livemode == checkout.livemode else {
+                throw Abort(.conflict)
+            }
+            let balance = intent.latest_charge?.balance_transaction
+            try balance?.validate(amountMinor: checkout.amountMinor)
+            return balance
+        }
+    }
+
+    // The existing recovery job also picks up payments made before fee tracking began.
+    static func reconcileFees(db: Database, stripe: TeamStripeClient, logger: Logger) async throws {
+        let now = Date()
+        let due: Document = ["$or": [["feeRetryAt": Null()] as Document,
+            ["feeRetryAt": ["$lte": now] as Document] as Document]]
+        var filter = due
+        filter["checkout.livemode"] = stripe.configuration.livemode
+        filter["paidAt"] = ["$ne": Null()] as Document
+        filter["paymentIntent"] = ["$ne": Null()] as Document
+        filter["feeMinor"] = Null()
+        let rows = try await store(db).find(filter).sort(["feeRetryAt": 1]).limit(10)
+            .decode(PaidRegistration.self).allResults().get()
+        let service = DisciplineService(db: db)
+        for row in rows {
+            guard let id = row.paymentIntent else { continue }
+            var claim = filter
+            claim["_id"] = row._id
+            claim["paymentIntent"] = id
+            guard try await service.set(registrations, where: claim,
+                changes: ["$set": ["feeRetryAt": now.addingTimeInterval(600)] as Document]) else { continue }
+            do {
+                let intent = try await stripe.retrieve(id)
+                guard let balance = try row.verifiedBalance(intent) else { continue }
+                _ = try await service.set(registrations,
+                    where: ["_id": row._id, "paymentIntent": id, "feeMinor": Null()],
+                    changes: ["$set": ["feeMinor": balance.fee, "netAmountMinor": balance.net,
+                        "balanceTransactionID": balance.id] as Document, "$unset": ["feeRetryAt": 1] as Document])
+            } catch {
+                logger.warning("Player pool Stripe fee verification will retry.")
+            }
+        }
+    }
+}

@@ -22,6 +22,7 @@ protocol CommentaryStore {
 /// Raw Mongo documents use deterministic _id values, compare-and-set revisions and expiring leases.
 /// Every write checks server/write-concern errors; DB failures must not look like empty statistics.
 struct MongoCommentaryStore: CommentaryStore {
+    var onPublication: (@Sendable (CommentaryArticle) async -> Void)? = nil
     let database: Database
     func collection(_ name: String) throws -> MongoCollection {
         guard let db = database as? MongoDatabaseRepresentable else { throw Abort(.serviceUnavailable, reason: "Commentator requires MongoDB.") }
@@ -120,6 +121,7 @@ struct MongoCommentaryStore: CommentaryStore {
                 throw Abort(.conflict, reason: "Article changed during generation; newer edits were preserved.")
             }
         }
+        if article.content.status == .published { await onPublication?(article) }
     }
 
     func acquireSlot(_ id: String, owner: String, now: Date, lease: Int) async throws -> Bool {

@@ -28,7 +28,7 @@ extension HomeFeed {
         }
     }
 
-    static func generate(_ input: Backfill, db: Database, now: Date = Date()) async throws -> BackfillResult {
+    static func generate(_ input: Backfill, db: Database, now: Date = Date(), notify: Request? = nil) async throws -> BackfillResult {
         let formatter = formatter()
         let from = try day(input.from)
         let to = try input.to.map(day) ?? calendar.startOfDay(for: now)
@@ -192,6 +192,11 @@ extension HomeFeed {
                     }
                     let title = [label, league.name, periodLabel].filter { !$0.isEmpty }.joined(separator: " · ")
                     try await save(Post(id: id, kind: kind, date: publication, leagueId: leagueId, title: title, items: items, recap: recap), db: db)
+                    if let req = notify, kind == .recap, recap != nil, publication <= now {
+                        await ContentNotice.publication(key: "recap:" + id, league: leagueId,
+                            title: "Neuer Spieltagsrückblick", body: title,
+                            data: ["type": "league.recap", "path": "/home-feed-recap?id=" + id], req: req)
+                    }
                     count += 1
                 }
             }
@@ -240,7 +245,8 @@ struct HomeFeedWeeklyJob: AsyncScheduledJob {
             let owner = UUID().uuidString
             guard try await store.acquireSlot("home-feed:" + key, owner: owner, now: now, lease: 600) else { continue }
             do {
-                _ = try await HomeFeed.generate(.init(from: from, to: formatter.string(from: lastDay), kinds: [rule.kind]), db: db, now: now)
+                _ = try await HomeFeed.generate(.init(from: from, to: formatter.string(from: lastDay), kinds: [rule.kind]), db: db, now: now,
+                    notify: Request(application: context.application, on: context.application.eventLoopGroup.next()))
                 try await store.update(HomeFeed.settings, query: ["_id": key], changes: ["$setOnInsert": ["finishedAt": now]], upsert: true)
             } catch {
                 try? await store.releaseSlot("home-feed:" + key, owner: owner)

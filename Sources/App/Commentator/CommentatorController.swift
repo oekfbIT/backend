@@ -215,6 +215,17 @@ struct CommentatorController: RouteCollection {
             let id = try req.parameters.require("matchId", as: UUID.self)
             return try await PreviewFeedbackService(database: req.db).report(matchID: id)
         }
+        routes.get("webClient", "match", ":matchId", "review") { req async throws -> NewsItem in
+            let id = try req.parameters.require("matchId", as: UUID.self)
+            guard let match = try await Match.find(id, on: req.db),
+                  let season = match.$season.id else { throw Abort(.notFound) }
+            // Read the published news item, never the editable commentary draft.
+            let target = "season:\(season):gameday:\(match.details.gameday)"
+            let articleID = CommentaryJobService.articleID(target: target)
+            let newsID = CommentaryEncoding.uuid("news:\(articleID)")
+            guard let news = try await NewsItem.find(newsID, on: req.db) else { throw Abort(.notFound) }
+            return news
+        }
         // Existing match-detail responses remain unchanged. Only explicitly published previews are public here.
         routes.get("webClient", "match", ":matchId", "preview") { req async throws -> GeneratedCommentary in
             let id = try req.parameters.require("matchId", as: UUID.self)

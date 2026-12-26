@@ -5,6 +5,28 @@ import MongoKitten
 import XCTVapor
 
 final class PlayerPoolTests: XCTestCase {
+    func testPoolFeeRequiresMatchingConfirmedStripePayment() throws {
+        let checkout = PlayerPool.Checkout(attempt: "fixture", amountMinor: 1000, livemode: false, created: Date())
+        let row = PlayerPool.PaidRegistration(_id: "registration", first: "A", last: "B", checkout: checkout,
+            paidAt: Date(), paymentIntent: "pi_pool", feeMinor: nil, netAmountMinor: nil)
+        func intent(_ id: String = "pi_pool", live: Bool = false, net: Int? = 960) throws -> TeamStripeIntent {
+            var charge: [String: Any] = ["id": "ch_pool"]
+            if let net {
+                charge["balance_transaction"] = ["id": "txn_pool", "amount": 1000,
+                    "currency": "eur", "fee": 40, "net": net] as [String: Any]
+            }
+            let data = try JSONSerialization.data(withJSONObject: ["id": id, "amount": 1000,
+                "amount_received": 1000, "currency": "eur", "status": "succeeded", "livemode": live,
+                "metadata": [:], "latest_charge": charge] as [String: Any])
+            return try JSONDecoder().decode(TeamStripeIntent.self, from: data)
+        }
+        XCTAssertEqual(try row.verifiedBalance(intent())?.fee, 40)
+        XCTAssertNil(try row.verifiedBalance(intent(net: nil)))
+        XCTAssertThrowsError(try row.verifiedBalance(intent("pi_other")))
+        XCTAssertThrowsError(try row.verifiedBalance(intent(live: true)))
+        XCTAssertThrowsError(try row.verifiedBalance(intent(net: 999)))
+    }
+
     func testDuplicateIdentityNormalizesNamesAndBirthdates() {
         XCTAssertEqual(PlayerPool.nameTokens("  José Groß "), PlayerPool.nameTokens("GROSS, Jose"))
         XCTAssertEqual(PlayerPool.birthParts("1995-02-13"), PlayerPool.birthParts("13.02.1995"))

@@ -75,6 +75,7 @@ extension AppController {
         transfers.post("withdraw", ":id", use: withdrawTransfer)
 
         // relations
+        transfers.get("league", ":leagueID", use: leagueTransfers)
         transfers.get("team", ":teamID", use: getTransfersByTeam)
         transfers.get("team", ":teamID", "history", use: getTeamTransferHistory)
         transfers.get("player", ":playerID", use: getTransfersByPlayer)
@@ -89,6 +90,61 @@ extension AppController {
     }
 
     // MARK: - GET /app/transfer
+    struct LeagueTransfer: Content {
+        let id, player: UUID
+        let playerName, playerImage, teamName, teamImage: String
+        let originName, originImage: String?
+        let date: Date?
+    }
+
+    func leagueTransfers(req: Request) async throws -> [LeagueTransfer] {
+        guard let league = req.parameters.get("leagueID", as: UUID.self) else {
+            throw Abort(.badRequest)
+        }
+        let seasons = try await Season.query(on: req.db).filter(\.$league.$id == league).all()
+        let current = try await Team.query(on: req.db).filter(\.$league.$id == league).all(\.$id)
+        var members: [Date: Set<UUID>] = [:]
+        for season in seasons {
+            guard let start = season.startDate, let rows = season.table?.table, !rows.isEmpty else { continue }
+            members[TransferCalendar.season(containing: start).start, default: []].formUnion(rows.map(\.id))
+        }
+        let teams = Set(current.compactMap { $0 })
+        let candidates = Array(members.values.reduce(teams) { $0.union($1) })
+        let ids = Set(seasons.compactMap(\.id))
+        guard !candidates.isEmpty || !ids.isEmpty else { return [] }
+        let query = Transfer.query(on: req.db).filter(\.$status == .angenommen)
+            .filter(\.$revokedAt == nil)
+            .group(.or) { group in
+                if !ids.isEmpty { group.filter(\.$seasonID ~~ Array(ids)) }
+                if !candidates.isEmpty {
+                    group.filter(\.$origin ~~ candidates)
+                    group.filter(\.$team ~~ candidates)
+                }
+            }
+        let period = TransferCalendar.season(containing: Date())
+        if req.query[String.self, at: "scope"] != "alltime" {
+            query.group(.or) { dates in
+                dates.group(.and) { $0.filter(\.$completedAt >= period.start).filter(\.$completedAt < period.end) }
+                dates.group(.and) {
+                    $0.filter(\.$completedAt == nil).filter(\.$created >= period.start).filter(\.$created < period.end)
+                }
+            }
+        }
+        let moves = try await query.all()
+        return try moves.compactMap { move -> LeagueTransfer? in
+            let date = move.completedAt ?? move.created
+            let year = date.map { TransferCalendar.season(containing: $0).start }
+            let clubs = year.flatMap { members[$0] } ?? teams
+            // The recorded season belongs to the destination. Check departures independently.
+            let arrival = move.seasonID.map(ids.contains) ?? clubs.contains(move.team)
+            guard arrival || move.origin.map(clubs.contains) == true else { return nil }
+            return LeagueTransfer(id: try move.requireID(), player: move.player,
+                playerName: move.playerName, playerImage: move.playerImage,
+                teamName: move.teamName, teamImage: move.teamImage,
+                originName: move.originName, originImage: move.originImage, date: date)
+        }.sorted { ($0.date ?? .distantPast) > ($1.date ?? .distantPast) }
+    }
+
     func indexTransfers(req: Request) async throws -> Page<Transfer> {
         let pageRequest = try req.query.decode(PageRequest.self)
 
