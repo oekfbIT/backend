@@ -293,6 +293,9 @@ extension AppController {
     /// Both ids are checked so an assigned referee cannot pair an authorized
     /// match id with an event belonging to a different match.
     func deleteAssignedMatchEvent(req: Request) async throws -> HTTPStatus {
+        // MatchAccessMiddleware also allows teams to manage their lineups.
+        let user = try req.auth.require(User.self)
+        guard user.type == .admin || user.type == .referee else { throw Abort(.forbidden) }
         let matchID = try req.parameters.require("matchID", as: UUID.self)
         let eventID = try req.parameters.require("id", as: UUID.self)
         return try await MatchEventController(path: "events")
@@ -777,7 +780,68 @@ extension AppController {
         let expectedStatus: GameStatus
     }
 
-    // Only the phase and its timestamps change. The score, events and both lineups stay intact.
+    static func eventsToReset(_ events: [MatchEvent], half: Int?) -> [MatchEvent] {
+        guard let half else { return events }
+        let goals = Dictionary(uniqueKeysWithValues: events.filter { $0.type == .goal }.compactMap { goal in
+            goal.id.map { ($0, goal.halfNumber) }
+        })
+        return events.filter { ($0.goalEventId.flatMap { goals[$0] } ?? $0.halfNumber) == half }
+    }
+
+    private func persistReset(_ match: Match, half: Int?, req: Request) async throws -> HTTPStatus {
+        let id = try match.requireID()
+        try await GoalEvents.withGoalWrites(on: req.db) { db in
+            let events = try await MatchEvent.query(on: db).filter(\.$match.$id == id).all()
+            let removed = Set(try Self.eventsToReset(events, half: half).map { try $0.requireID() })
+            Self.rebuildResult(match, keeping: try events.filter { !removed.contains(try $0.requireID()) })
+            if !removed.isEmpty {
+                try await MatchEvent.query(on: db).filter(\.$match.$id == id)
+                    .filter(\.$id ~~ Array(removed)).delete()
+            }
+            try await match.save(on: db)
+        }
+        await GoalEvents.invalidate(match, req: req)
+        return .ok
+    }
+
+    static func rebuildResult(_ match: Match, keeping events: [MatchEvent]) {
+        match.score = Score(home: 0, away: 0)
+
+        if var homeBlanket = match.homeBlanket {
+            for i in 0..<homeBlanket.players.count {
+                homeBlanket.players[i].yellowCard = 0
+                homeBlanket.players[i].redYellowCard = 0
+                homeBlanket.players[i].redCard = 0
+            }
+            match.homeBlanket = homeBlanket
+        }
+
+        if var awayBlanket = match.awayBlanket {
+            for i in 0..<awayBlanket.players.count {
+                awayBlanket.players[i].yellowCard = 0
+                awayBlanket.players[i].redYellowCard = 0
+                awayBlanket.players[i].redCard = 0
+            }
+            match.awayBlanket = awayBlanket
+        }
+
+        for event in events {
+            if event.type == .goal {
+                switch TeamStatisticsService.scoringAssignment(for: event, in: match) {
+                case .home: match.score.home += 1
+                case .away: match.score.away += 1
+                case nil: break
+                }
+            } else if let player = event.$player.id, let side = TeamStatisticsService.assignment(for: event, in: match) {
+                if side == .home {
+                    updatePlayerCardStatus(in: &match.homeBlanket, playerId: player, cardType: event.type)
+                } else {
+                    updatePlayerCardStatus(in: &match.awayBlanket, playerId: player, cardType: event.type)
+                }
+            }
+        }
+    }
+
     func restartClock(req: Request) async throws -> HTTPStatus {
         let id = try req.parameters.require("matchID", as: UUID.self)
         let input = try req.content.decode(RestartClockRequest.self)
@@ -813,13 +877,14 @@ extension AppController {
             match.secondHalfStartDate = Date()
         }
         match.secondHalfEndDate = nil
-        try await match.save(on: req.db)
-        try await StatsCacheManager.invalidateStats(for: match, on: req.db).get()
-        return .ok
+        return try await persistReset(match, half: input.target == .game ? nil : (input.target == .first ? 1 : 2), req: req)
     }
 
     // GET /app/match/:matchID/resetGame
     func resetGame(req: Request) async throws -> HTTPStatus {
+        // MatchAccessMiddleware also allows teams to manage their lineups.
+        let user = try req.auth.require(User.self)
+        guard user.type == .admin || user.type == .referee else { throw Abort(.forbidden) }
         let matchId = try req.parameters.require("matchID", as: UUID.self)
         guard let match = try await Match.find(matchId, on: req.db) else { throw Abort(.notFound) }
 
@@ -832,37 +897,14 @@ extension AppController {
         match.secondHalfStartDate = nil
         match.firstHalfEndDate = nil
         match.secondHalfEndDate = nil
-        match.score = Score(home: 0, away: 0)
-
-        if var homeBlanket = match.homeBlanket {
-            for i in 0..<homeBlanket.players.count {
-                homeBlanket.players[i].yellowCard = 0
-                homeBlanket.players[i].redYellowCard = 0
-                homeBlanket.players[i].redCard = 0
-            }
-            match.homeBlanket = homeBlanket
-        }
-
-        if var awayBlanket = match.awayBlanket {
-            for i in 0..<awayBlanket.players.count {
-                awayBlanket.players[i].yellowCard = 0
-                awayBlanket.players[i].redYellowCard = 0
-                awayBlanket.players[i].redCard = 0
-            }
-            match.awayBlanket = awayBlanket
-        }
-
-        try await MatchEvent.query(on: req.db)
-            .filter(\.$match.$id == matchId)
-            .delete()
-
-        try await match.save(on: req.db)
-        try await StatsCacheManager.invalidateStats(for: match, on: req.db).get()
-        return .ok
+        return try await persistReset(match, half: nil, req: req)
     }
 
     // GET /app/match/:matchID/resetHalftime
     func resetHalftime(req: Request) async throws -> HTTPStatus {
+        // MatchAccessMiddleware also allows teams to manage their lineups.
+        let user = try req.auth.require(User.self)
+        guard user.type == .admin || user.type == .referee else { throw Abort(.forbidden) }
         let matchId = try req.parameters.require("matchID", as: UUID.self)
         guard let match = try await Match.find(matchId, on: req.db) else { throw Abort(.notFound) }
 
@@ -874,9 +916,7 @@ extension AppController {
         match.secondHalfStartDate = nil
         match.secondHalfEndDate = nil
 
-        try await match.save(on: req.db)
-        try await StatsCacheManager.invalidateStats(for: match, on: req.db).get()
-        return .ok
+        return try await persistReset(match, half: 2, req: req)
     }
 
     // GET /app/match/league/:matchID  OR  /app/match/:matchID/league
@@ -957,6 +997,7 @@ extension AppController {
         guard let mid = match.id else {
             throw Abort(.internalServerError, reason: "Match ID is missing.")
         }
+        event.recordedHalf = match.status == .second ? 2 : (match.status == .first ? 1 : nil)
         event.$match.id = mid
 
         try await event.save(on: req.db)

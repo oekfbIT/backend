@@ -43,6 +43,7 @@ enum GoalEvents {
                 let goal = MatchEvent(id: goalID, matchId: matchID, type: .goal, playerId: body.playerId,
                                       minute: body.minute, name: body.name, image: body.image,
                                       number: body.number, assign: side, ownGoal: body.ownGoal)
+                goal.recordedHalf = match.status == .second ? 2 : (match.status == .first ? 1 : nil)
                 if let playerID = body.assistPlayerId {
                     let assist = try makeAssist(playerID: playerID, goal: goal, match: match, liveEntry: true)
                     try await insertOnce(assist, on: db)
@@ -151,7 +152,7 @@ enum GoalEvents {
         }
     }
 
-    private static func withGoalWrites<T>(on db: Database, _ write: @escaping @Sendable (Database) async throws -> T) async throws -> T {
+    static func withGoalWrites<T>(on db: Database, _ write: @escaping @Sendable (Database) async throws -> T) async throws -> T {
         if let mongo = db as? MongoDatabaseRepresentable {
             let connection = try await mongo.raw.pool.next(for: .init(writable: true)).get()
             let hello = connection.serverHandshake
