@@ -198,7 +198,8 @@ extension GoogleAnalyticsService {
             case "overview", "previous_overview": limit = 1
             case "activity_hours": limit = 168
             case "weekdays": limit = 7
-            case "events", "screens": limit = extended ? 100 : 20
+            case "events": limit = extended ? 500 : 20
+            case "screens": limit = extended ? 100 : 20
             default: limit = 20
             }
             let reportRange = report.name == "previous_overview" ? (range.previous() ?? range) : range

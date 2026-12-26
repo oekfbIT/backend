@@ -151,6 +151,7 @@ extension AppController {
             let assigned = match.grouped(MatchAccessMiddleware())
             assigned.get(use: getMatchByID)
             assigned.get("league", use: getLeagueFromMatch)
+            assigned.patch("restart", use: restartClock)
             assigned.get("resetGame", use: resetGame)
             assigned.get("resetHalftime", use: resetHalftime)
 
@@ -178,7 +179,7 @@ extension AppController {
             assigned.on(.POST, "disciplinary-report", body: .collect(maxSize: "7mb"), use: RefereeReport.incident)
             assigned.patch("noShowGame", use: noShowGame)
             assigned.patch("teamcancel", use: teamCancelGame)
-            assigned.patch("cancel", use: cancelAssignedMatch)
+            assigned.on(.POST, "cancel", body: .collect(maxSize: "7mb"), use: RefereeReport.cancel)
             assigned.patch("spielabbruch", use: spielabbruch)
             assigned.patch("done", use: done)
 
@@ -630,6 +631,7 @@ extension AppController {
     func startGame(req: Request) async throws -> HTTPStatus {
         let matchId = try req.parameters.require("matchID", as: UUID.self)
         guard let match = try await Match.find(matchId, on: req.db) else { throw Abort(.notFound) }
+        guard match.reportSubmission != "cancellation", match.status != .cancelled else { throw Abort(.conflict) }
         try await YellowCardSuspension.validateLineup(for: match, on: req.db)
         try await MatchPushNotifier.Phase.start.apply(to: match, req: req)
         try await StatsCacheManager.invalidateStats(for: match, on: req.db).get()
@@ -725,24 +727,6 @@ extension AppController {
         return try await MatchCancellationService.cancel(req: req, matchID: id, winningSide: body.winningTeam)
     }
 
-    struct CancellationReason: Content { let reason: String }
-
-    func cancelAssignedMatch(req: Request) async throws -> HTTPStatus {
-        let id = try req.parameters.require("matchID", as: UUID.self)
-        let reason = try req.content.decode(CancellationReason.self).reason.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !reason.isEmpty, reason.count <= 2000 else { throw Abort(.badRequest) }
-        guard let match = try await Match.find(id, on: req.db) else { throw Abort(.notFound) }
-        _ = try await RefereeReport.authorize(match, req: req)
-        guard match.status == .pending else { throw Abort(.conflict) }
-        let previous = FixtureNotice(match)
-        match.status = .cancelled
-        match.bericht = reason
-        try await match.save(on: req.db)
-        try await StatsCacheManager.invalidateStats(for: match, on: req.db).get()
-        await previous.saved(match, req: req)
-        return .ok
-    }
-
     func spielabbruch(req: Request) async throws -> HTTPStatus {
         let matchId = try req.parameters.require("matchID", as: UUID.self)
         guard let match = try await Match.find(matchId, on: req.db) else { throw Abort(.notFound) }
@@ -759,28 +743,78 @@ extension AppController {
         let matchId = try req.parameters.require("matchID", as: UUID.self)
         guard let match = try await Match.find(matchId, on: req.db) else { throw Abort(.notFound) }
 
-        let homeScore = match.score.home
-        let awayScore = match.score.away
-
+        if match.status == .done { return .ok }
+        guard match.status == .submitted || match.status == .completed else { throw Abort(.conflict) }
         let homeTeam = try await match.$homeTeam.get(on: req.db)
         let awayTeam = try await match.$awayTeam.get(on: req.db)
-
-        if homeScore > awayScore {
-            homeTeam.points += 3
-        } else if awayScore > homeScore {
-            awayTeam.points += 3
-        } else {
-            homeTeam.points += 1
-            awayTeam.points += 1
+        func points(_ score: Score?) -> (Int, Int) {
+            guard let score else { return (0, 0) }
+            if score.home == score.away { return (1, 1) }
+            return score.home > score.away ? (3, 0) : (0, 3)
         }
-
-        try await homeTeam.save(on: req.db)
-        try await awayTeam.save(on: req.db)
-
+        let previous = points(match.previousFinalScore)
+        let current = points(match.score)
+        let service = DisciplineService(db: req.db)
+        guard try await service.set(Match.schema, where: [
+            "_id": matchId.uuidString, "status": match.status.rawValue
+        ], changes: ["$set": ["status": GameStatus.done.rawValue] as Document,
+                     "$unset": ["previousFinalScore": 1] as Document]) else { throw Abort(.conflict) }
         match.status = .done
-        try await match.save(on: req.db)
+        if current != previous {
+            homeTeam.points += current.0 - previous.0
+            awayTeam.points += current.1 - previous.1
+            try await homeTeam.save(on: req.db)
+            try await awayTeam.save(on: req.db)
+        }
         try await StatsCacheManager.invalidateStats(for: match, on: req.db).get()
 
+        return .ok
+    }
+
+    struct RestartClockRequest: Content {
+        enum Target: String, Codable { case game, first, second }
+        let target: Target
+        let expectedStatus: GameStatus
+    }
+
+    // Only the phase and its timestamps change. The score, events and both lineups stay intact.
+    func restartClock(req: Request) async throws -> HTTPStatus {
+        let id = try req.parameters.require("matchID", as: UUID.self)
+        let input = try req.content.decode(RestartClockRequest.self)
+        guard let match = try await Match.find(id, on: req.db) else { throw Abort(.notFound) }
+        _ = try await RefereeReport.authorize(match, req: req)
+        guard match.status == input.expectedStatus,
+              match.reportSubmission == nil || match.hasSubmittedReport,
+              [.first, .halftime, .second, .completed, .abbgebrochen, .submitted, .done].contains(match.status)
+        else { throw Abort(.conflict) }
+
+        if match.status == .done { match.previousFinalScore = match.score }
+        if match.hasSubmittedReport || match.status == .done {
+            match.reportSubmittedAt = match.reportSubmittedAt ?? Date()
+        }
+        switch input.target {
+        case .game:
+            match.status = .pending
+            match.firstHalfStartDate = nil
+            match.firstHalfEndDate = nil
+            match.secondHalfStartDate = nil
+        case .first:
+            guard [.first, .halftime].contains(match.status) ||
+                    (match.status == .abbgebrochen && match.secondHalfStartDate == nil)
+            else { throw Abort(.conflict) }
+            match.status = .first
+            match.firstHalfStartDate = Date()
+            match.firstHalfEndDate = nil
+            match.secondHalfStartDate = nil
+        case .second:
+            guard [.second, .completed, .abbgebrochen, .submitted, .done].contains(match.status),
+                  match.secondHalfStartDate != nil else { throw Abort(.conflict) }
+            match.status = .second
+            match.secondHalfStartDate = Date()
+        }
+        match.secondHalfEndDate = nil
+        try await match.save(on: req.db)
+        try await StatsCacheManager.invalidateStats(for: match, on: req.db).get()
         return .ok
     }
 

@@ -115,6 +115,7 @@ final class Match: Model, Content, Codable {
     
     @OptionalField(key: "highlight_summary_video_url") var highlightSummaryVideoURL: String?
 
+    @OptionalField(key: "previousFinalScore") var previousFinalScore: Score?
     @OptionalField(key: "reportSubmission") var reportSubmission: String?
     @OptionalField(key: "reportSubmittedAt") var reportSubmittedAt: Date?
 

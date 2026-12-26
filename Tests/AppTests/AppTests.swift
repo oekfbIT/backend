@@ -177,13 +177,17 @@ final class AppTests: XCTestCase {
             name: "Referee",
             image: "image.jpg",
             nationality: "AT",
+            email: "ref@example.test",
+            charges: [:],
             balance: 12.5,
             assignments: []
         )
         let json = String(decoding: try JSONEncoder().encode(response), as: UTF8.self)
 
         XCTAssertTrue(json.contains("balance"))
-        for forbidden in ["identification", "phone", "userId", "email", "password"] {
+        XCTAssertTrue(json.contains("ref@example.test"))
+        XCTAssertTrue(json.contains("charges"))
+        for forbidden in ["identification", "phone", "userId", "password"] {
             XCTAssertFalse(json.contains(forbidden))
         }
     }

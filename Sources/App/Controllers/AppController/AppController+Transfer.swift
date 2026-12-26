@@ -75,6 +75,7 @@ extension AppController {
         transfers.post("withdraw", ":id", use: withdrawTransfer)
 
         // relations
+        transfers.get("history", "seasons", use: transferHistory)
         transfers.get("league", ":leagueID", use: leagueTransfers)
         transfers.get("team", ":teamID", use: getTransfersByTeam)
         transfers.get("team", ":teamID", "history", use: getTeamTransferHistory)
@@ -95,6 +96,51 @@ extension AppController {
         let playerName, playerImage, teamName, teamImage: String
         let originName, originImage: String?
         let date: Date?
+    }
+
+    struct TransferHistory: Content {
+        let seasons: [Int]
+        let selected: Int
+        let items: [LeagueTransfer]
+    }
+
+    func transferHistory(req: Request) async throws -> TransferHistory {
+        func accepted() -> QueryBuilder<Transfer> {
+            Transfer.query(on: req.db).filter(\.$status == .angenommen).filter(\.$revokedAt == nil)
+        }
+        let calendar = TransferCalendar.calendar
+        let current = TransferCalendar.season(containing: Date()).start
+        let latest = calendar.component(.year, from: current)
+        let oldest = try await accepted().filter(\.$created != nil).sort(\.$created, .ascending).first()
+        let first = calendar.component(.year, from: TransferCalendar.season(containing: oldest?.created ?? current).start)
+        let seasons = Array((min(first, latest)...latest).reversed())
+        let selected = req.query[Int.self, at: "season"] ?? latest
+        guard seasons.contains(selected),
+              let start = calendar.date(from: DateComponents(year: selected, month: 6, day: 1)) else {
+            throw Abort(.badRequest, reason: "Invalid transfer season")
+        }
+        let query = accepted()
+        filterTransfers(query, in: TransferCalendar.season(containing: start))
+        let items = try await query.all().map(publicTransfer)
+            .sorted { ($0.date ?? .distantPast) > ($1.date ?? .distantPast) }
+        return TransferHistory(seasons: seasons, selected: selected, items: items)
+    }
+
+    private func filterTransfers(_ query: QueryBuilder<Transfer>, in period: DateInterval) {
+        query.group(.or) { dates in
+            dates.group(.and) { $0.filter(\.$completedAt >= period.start).filter(\.$completedAt < period.end) }
+            dates.group(.and) {
+                $0.filter(\.$completedAt == nil).filter(\.$created >= period.start).filter(\.$created < period.end)
+            }
+        }
+    }
+
+    private func publicTransfer(_ move: Transfer) throws -> LeagueTransfer {
+        let date = move.completedAt ?? move.created
+        return LeagueTransfer(id: try move.requireID(), player: move.player,
+            playerName: move.playerName, playerImage: move.playerImage,
+            teamName: move.teamName, teamImage: move.teamImage,
+            originName: move.originName, originImage: move.originImage, date: date)
     }
 
     func leagueTransfers(req: Request) async throws -> [LeagueTransfer] {
@@ -123,12 +169,7 @@ extension AppController {
             }
         let period = TransferCalendar.season(containing: Date())
         if req.query[String.self, at: "scope"] != "alltime" {
-            query.group(.or) { dates in
-                dates.group(.and) { $0.filter(\.$completedAt >= period.start).filter(\.$completedAt < period.end) }
-                dates.group(.and) {
-                    $0.filter(\.$completedAt == nil).filter(\.$created >= period.start).filter(\.$created < period.end)
-                }
-            }
+            filterTransfers(query, in: period)
         }
         let moves = try await query.all()
         return try moves.compactMap { move -> LeagueTransfer? in
@@ -138,10 +179,7 @@ extension AppController {
             // The recorded season belongs to the destination. Check departures independently.
             let arrival = move.seasonID.map(ids.contains) ?? clubs.contains(move.team)
             guard arrival || move.origin.map(clubs.contains) == true else { return nil }
-            return LeagueTransfer(id: try move.requireID(), player: move.player,
-                playerName: move.playerName, playerImage: move.playerImage,
-                teamName: move.teamName, teamImage: move.teamImage,
-                originName: move.originName, originImage: move.originImage, date: date)
+            return try publicTransfer(move)
         }.sorted { ($0.date ?? .distantPast) > ($1.date ?? .distantPast) }
     }
 

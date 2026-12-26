@@ -49,7 +49,7 @@ enum RefereeReport {
         let id = try req.parameters.require("matchID", as: UUID.self)
         guard let match = try await Match.find(id, on: req.db) else { throw Abort(.notFound) }
         _ = try await authorize(match, req: req)
-        guard [.completed, .abbgebrochen].contains(match.status), !match.hasSubmittedReport,
+        guard [.pending, .completed, .abbgebrochen].contains(match.status), !match.hasSubmittedReport,
               match.reportSubmission == nil else {
             throw Abort(.conflict, reason: "Das Spiel ist nicht zur Abgabe bereit.")
         }
@@ -58,20 +58,30 @@ enum RefereeReport {
 
     @Sendable
     static func incident(req: Request) async throws -> HTTPStatus {
+        try await submitIncident(req: req, cancelling: false)
+    }
+
+    @Sendable
+    static func cancel(req: Request) async throws -> HTTPStatus {
+        try await submitIncident(req: req, cancelling: true)
+    }
+
+    private static func submitIncident(req: Request, cancelling: Bool) async throws -> HTTPStatus {
+        let submissions = cancelling ? "fixture_cancellation_reports" : Self.submissions
         let id = try req.parameters.require("matchID", as: UUID.self)
         guard let match = try await Match.find(id, on: req.db) else { throw Abort(.notFound) }
         let referee = try await authorize(match, req: req)
         let service = DisciplineService(db: req.db)
         let stored = try await service.collection(submissions).findOne(["_id": id.uuidString], as: Evidence.self).get()
         if stored == nil {
-            guard [.completed, .abbgebrochen].contains(match.status) else { throw Abort(.conflict, reason: "Das Spiel ist nicht zur Abgabe bereit.") }
+            guard (cancelling ? match.status == .pending : [.completed, .abbgebrochen].contains(match.status)) else { throw Abort(.conflict, reason: "Das Spiel ist nicht zur Abgabe bereit.") }
             let input = try req.content.decode(IncidentInput.self)
             let ids = Set(try JSONDecoder().decode([UUID].self, from: Data(input.playerIds.utf8)))
             let rosters = try await reportRosters(for: match, on: req.db)
             let home = subjects(rosters.home, team: match.$homeTeam.id, side: .home)
             let away = subjects(rosters.away, team: match.$awayTeam.id, side: .away)
             let selected = (home + away).filter { ids.contains($0.playerId) }
-            guard !ids.isEmpty, selected.count == ids.count else {
+            guard cancelling || !ids.isEmpty, selected.count == ids.count else {
                 throw Abort(.badRequest, reason: "Bitte beteiligte Spieler aus dem Spielkader auswählen.")
             }
             if let minute = input.minute, !(0...150).contains(minute) {
@@ -103,6 +113,29 @@ enum RefereeReport {
         }
         guard let evidence = try await service.collection(submissions).findOne(["_id": id.uuidString], as: Evidence.self).get() else {
             throw Abort(.internalServerError)
+        }
+        if cancelling {
+            // Reserve the pending fixture before opening the case. Retries reuse its evidence and case ID.
+            let key = id.uuidString
+            let claimed = try await service.set(Match.schema, where: [
+                "_id": key, "status": GameStatus.pending.rawValue, "reportSubmission": Null()
+            ], changes: ["$set": ["reportSubmission": "cancellation", "bericht": evidence.text] as Document])
+            if !claimed {
+                guard match.reportSubmission == "cancellation" else { throw Abort(.conflict) }
+                if match.status == .cancelled { return .ok }
+                guard match.status == .pending else { throw Abort(.conflict) }
+            }
+            try await service.insertOnce(Strafsenat.schema, id: id, fields: [
+                "matchID": key, "refID": try referee.requireID().uuidString, "text": evidence.text,
+                "offen": true, "created": Date(), "review": try BSONEncoder().encode(evidence.review)
+            ])
+            let previous = FixtureNotice(match)
+            match.status = .cancelled
+            match.reportSubmittedAt = Date()
+            try await match.save(on: req.db)
+            try await StatsCacheManager.invalidateStats(for: match, on: req.db).get()
+            await previous.saved(match, req: req)
+            return .ok
         }
         return try await complete(match: match, referee: referee, text: evidence.text, review: evidence.review, req: req)
     }
