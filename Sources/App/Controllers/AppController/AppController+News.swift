@@ -18,6 +18,7 @@ extension AppController {
         news.get("all", use: getAllNews)
         news.get("strafsenat", use: getStrafsenatNews)
         news.get(":id", use: ArticleViews.detail)
+        NewsEngagement.register(news)
     }
 
     // 1️⃣ GET /app/news/all

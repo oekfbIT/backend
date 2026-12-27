@@ -48,6 +48,7 @@ let app_migrations: [Migration] = [
     CommentarySeasonIndexesMigration(),
     PreviewFeedbackIndexesMigration(),
     PrimaryLeagueOverviewIndexesMigration(),
+    NewsEngagementIndexes(),
     RefereeActiveMigration(),
     AchievementMigration(),
     TeamStripeTopUpMigration(),
