@@ -11,6 +11,25 @@ extension Tickets {
               let row = try await DisciplineService(db: req.db).collection(table).findOne(["people.link":link, "state":"issued"], as: Order.self).get(),
               let person = row.active.first(where: { $0.link == link }), let id = UUID(uuidString: row.event),
               let event = try await PeopleEvent.find(id, on: req.db) else { throw Abort(.notFound) }
+        let credentials = [
+            "apple": ["PASS_CERT", "PASS_KEY", "PASS_WWDR", "PASS_TEAM", "PASS_ID"],
+            "google": ["WALLET_ACCOUNT", "WALLET_CLASS", "WALLET_LOGO"]
+        ]
+        if let keys = credentials[format], keys.contains(where: { (Environment.get($0) ?? "").isEmpty }) {
+            let provider = format == "apple" ? "Apple Wallet" : "Google Wallet"
+            let html = """
+            <!doctype html><html lang="de"><meta charset="utf-8">
+            <meta name="viewport" content="width=device-width, initial-scale=1">
+            <meta name="robots" content="noindex"><meta name="referrer" content="no-referrer">
+            <title>ÖKFB Ticket</title>
+            <style>body{background:#121215;color:white;font:16px/1.5 system-ui;max-width:380px;margin:12vh auto;padding:24px}
+            a{display:block;color:white;text-align:center;padding:14px}a:first-of-type{background:#d70737;border-radius:12px}</style>
+            <h2>\(provider) ist derzeit nicht verfügbar.</h2>
+            <p>Du kannst dein Ticket als PDF speichern oder den QR-Code online öffnen.</p>
+            <a href="pdf" download>PDF herunterladen</a><a href="view">Ticket öffnen</a></html>
+            """
+            return Response(status: .ok, headers: ["Content-Type": "text/html; charset=utf-8"], body: .init(string: html))
+        }
         let date = DateFormatter()
         date.locale = Locale(identifier: "de_AT")
         date.timeZone = TimeZone(identifier: "Europe/Vienna")
