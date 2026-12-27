@@ -31,6 +31,7 @@ final class AppController: RouteCollection {
         try setupAuthRoutes(on: route)
         setupPublicTeamRegistrationRoutes(on: route)
         setupNewsRoutes(on: route)
+        AppEvents.register(route)
         setupOfferRoutes(on: route)
         setupPublicSponsorSettingsRoute(on: route)
         setupPublicStadiumDetailRoute(on: route)

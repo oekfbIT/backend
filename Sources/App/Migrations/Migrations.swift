@@ -6,6 +6,7 @@ import Fluent
 
 let app_migrations: [Migration] = [
     UserMigration(),
+    MeistercupDemoMigration(),
     UserPermissionsMigration(),
     TeamMigration(),
     PlayerMigration(),
