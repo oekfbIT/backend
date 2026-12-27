@@ -90,6 +90,15 @@ final class VideoPlaybackTests: XCTestCase {
             try req.content.encode(VideoPlayback.Input(viewerId: viewer))
             _ = try await VideoPlayback.record(req, source: .app)
         }
+        let empty = try await VideoPlayback.matchViews(req)
+        XCTAssertEqual(empty.viewCount, 0)
+        for (index, source) in [VideoPlayback.Source.app, .app, .pulse, .homepage].enumerated() {
+            try req.content.encode(VideoPlayback.Input(viewerId: index == 3 ? nil : (index == 2 ? UUID() : viewer)))
+            _ = try await VideoPlayback.openMatch(req, source: source)
+        }
+        let views = try await VideoPlayback.matchViews(req)
+        XCTAssertEqual([views.viewCount, views.uniqueViewers, views.repeatPlays, views.anonymousPlays], [4, 2, 1, 1])
+        XCTAssertEqual([views.homepage, views.pulse, views.app], [1, 1, 2])
         let status = try await AdminController(path: "admin").matchVeoStatus(req: req)
         XCTAssertEqual(status.videoPlayback.map(\.kind), ["recording", "summary", "match", "clip"])
         XCTAssertEqual(status.videoPlayback.prefix(3).map(\.uniqueViewers), [1, 1, 1])

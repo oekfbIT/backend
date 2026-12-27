@@ -35,6 +35,16 @@ final class ClientController: RouteCollection {
         route.get("matches", "league", ":code", use: fetchFirstSeasonMatches)
         // First, define a route that fetches a single match by its ID and includes the events:
         route.get("match", "detail", ":id", use: fetchMatch)
+        // Explicit screen opens only. Match reads include background score refreshes.
+        route.post("match", ":id", "views") { req async throws -> HTTPStatus in
+            try await VideoPlayback.openMatch(req, source: .homepage)
+        }
+        route.post("base44", "match", ":id", "views") { req async throws -> HTTPStatus in
+            try await VideoPlayback.openMatch(req, source: .pulse)
+        }
+        route.post("app", "match", ":id", "views") { req async throws -> HTTPStatus in
+            try await VideoPlayback.openMatch(req, source: .app)
+        }
         route.get("veo-visibility", use: VeoVisibilityStore.readResponse)
         setupVideoRoutes(on: route.grouped(VeoVisibilityMiddleware(surface: .oldHomepage)), source: .homepage)
         setupVideoRoutes(on: route.grouped("base44").grouped(VeoVisibilityMiddleware(surface: .newDashboard)), source: .pulse)
