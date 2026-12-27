@@ -35,6 +35,7 @@ final class ClientController: RouteCollection {
         route.get("matches", "league", ":code", use: fetchFirstSeasonMatches)
         // First, define a route that fetches a single match by its ID and includes the events:
         route.get("match", "detail", ":id", use: fetchMatch)
+        route.get("match", ":id", "standings", use: matchStandings)
         // Explicit screen opens only. Match reads include background score refreshes.
         route.post("match", ":matchId", "views") { req async throws -> HTTPStatus in
             try await VideoPlayback.openMatch(req, source: .homepage)
@@ -300,6 +301,16 @@ final class ClientController: RouteCollection {
                     }
                 }
         }
+    }
+
+    func matchStandings(req: Request) async throws -> [TableItem] {
+        let id = try req.parameters.require("id", as: UUID.self)
+        guard let match = try await Match.find(id, on: req.db),
+              let season = match.$season.id else { throw Abort(.notFound) }
+        let fixtures = try await Match.query(on: req.db).filter(\.$season.$id == season).all()
+        let participants = Set(fixtures.flatMap { [$0.$homeTeam.id, $0.$awayTeam.id] })
+        let teams = try await Team.query(on: req.db).filter(\.$id ~~ Array(participants)).all()
+        return TeamStatisticsService.matchdayTable(teams: teams, matches: fixtures, day: match.details.gameday)
     }
 
     // MARK: Match Detail

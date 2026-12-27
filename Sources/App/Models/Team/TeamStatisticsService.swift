@@ -157,6 +157,23 @@ enum TeamStatisticsService {
         return rows
     }
 
+    static func matchdayTable(teams: [Team], matches: [Match], day: Int) -> [TableItem] {
+        let throughDay = matches.filter { $0.details.gameday <= day }
+        var rows = table(teams: teams, matches: throughDay)
+        let round = throughDay.filter { $0.details.gameday == day }
+        guard !round.isEmpty, round.allSatisfy({ countsAsResult($0) || $0.status == .cancelled }) else {
+            return rows
+        }
+        let before = table(teams: teams, matches: throughDay.filter { $0.details.gameday < day })
+        let ranks = Dictionary(uniqueKeysWithValues: before.filter { $0.wins + $0.draws + $0.losses > 0 }
+            .map { ($0.id, $0.ranking) })
+        for i in rows.indices {
+            let row = rows[i]
+            rows[i].rankChange = ranks[row.id].map { $0 - row.ranking }
+        }
+        return rows
+    }
+
     static func table(leagueID: UUID, primaryOnly: Bool, on db: Database) -> EventLoopFuture<[TableItem]> {
         var seasons = Season.query(on: db).filter(\.$league.$id == leagueID)
         if primaryOnly { seasons = seasons.filter(\.$primary == true) }

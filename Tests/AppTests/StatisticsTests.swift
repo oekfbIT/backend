@@ -170,6 +170,32 @@ final class StatisticsTests: XCTestCase {
         XCTAssertEqual(countable, stats.all.matchesPlayed)
     }
 
+    func testMatchdayMovementExcludesLaterGamesAndIncompleteRounds() {
+        let opponent = UUID()
+        let teams = [teamID, opponent].map { id -> Team in
+            let team = Team()
+            team.id = id
+            team.teamName = id.uuidString
+            team.logo = ""
+            return team
+        }
+        func game(_ day: Int, _ home: Int, _ away: Int) -> Match {
+            let fixture = match(status: .done)
+            fixture.$awayTeam.id = opponent
+            fixture.details.gameday = day
+            fixture.score = Score(home: home, away: away)
+            return fixture
+        }
+        let games = [game(1, 0, 1), game(2, 3, 0), game(3, 0, 5)]
+        let rows = TeamStatisticsService.matchdayTable(teams: teams, matches: games, day: 2)
+        XCTAssertEqual(rows.map(\.id), [teamID, opponent])
+        XCTAssertEqual(rows.compactMap(\.rankChange), [1, -1])
+        XCTAssertEqual(rows.map(\.points), [3, 3])
+        XCTAssertTrue(TeamStatisticsService.matchdayTable(teams: teams, matches: games, day: 1).allSatisfy { $0.rankChange == nil })
+        games[1].status = .pending
+        XCTAssertTrue(TeamStatisticsService.matchdayTable(teams: teams, matches: games, day: 2).allSatisfy { $0.rankChange == nil })
+    }
+
     func testStandingsIgnoreStaleStoredPointsAndUseSameResultPolicy() {
         let team = Team()
         team.id = teamID

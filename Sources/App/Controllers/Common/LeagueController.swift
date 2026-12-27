@@ -447,6 +447,7 @@ struct TableItem: Codable, Content {
     var against: Int
     var difference: Int
     var form: [FormItem]
+    var rankChange: Int? = nil
 }
 
 enum FormResultItem: String, Codable, Content {
