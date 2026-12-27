@@ -35,6 +35,15 @@ struct MatchVeoStatus: Content {
     let highlightSummaryVideoUrl: String?
 }
 
+struct StartVeoSummaryRequest: Content {
+    var regenerate: Bool?
+
+    func shouldStart(hasVideo: Bool, jobStatus: String?) -> Bool {
+        guard jobStatus != "queued", jobStatus != "running" else { return false }
+        return !hasVideo || regenerate == true
+    }
+}
+
 private enum SummaryStartLock {
     private static let lock = NSLock()
     private static var matches = Set<UUID>()
@@ -111,7 +120,11 @@ extension AdminController {
         defer { SummaryStartLock.release(matchID) }
         guard let match = try await Match.find(matchID, on: req.db) else { throw Abort(.notFound) }
         let status = try await matchVeoStatus(req: req)
-        if match.highlightSummaryVideoURL != nil || ["queued", "running"].contains(status.summaryJob?.status ?? "") { return status }
+        let body = (req.body.data?.readableBytes ?? 0) == 0
+            ? StartVeoSummaryRequest() : try req.content.decode(StartVeoSummaryRequest.self)
+        // Keep the published URL until the worker has uploaded its replacement.
+        guard body.shouldStart(hasVideo: match.highlightSummaryVideoURL?.isEmpty == false,
+                               jobStatus: status.summaryJob?.status) else { return status }
         guard !["queued", "running"].contains(status.job?.status ?? ""), status.goalClipCount > 0 else {
             throw Abort(.conflict, reason: "Bitte zuerst die Tor-Highlights importieren.")
         }

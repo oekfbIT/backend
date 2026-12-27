@@ -5,6 +5,20 @@ import MongoKitten
 import XCTVapor
 
 final class PulseVeoTests: XCTestCase {
+    func testSummaryRequiresExplicitRegenerationAndNeverDuplicatesActiveJobs() throws {
+        let normal = try JSONDecoder().decode(StartVeoSummaryRequest.self, from: Data("{}".utf8))
+        let retry = try JSONDecoder().decode(StartVeoSummaryRequest.self, from: Data(#"{"regenerate":true}"#.utf8))
+        XCTAssertTrue(normal.shouldStart(hasVideo: false, jobStatus: nil))
+        XCTAssertFalse(normal.shouldStart(hasVideo: true, jobStatus: "completed"))
+        for state in ["queued", "running"] {
+            XCTAssertFalse(retry.shouldStart(hasVideo: true, jobStatus: state))
+            XCTAssertFalse(normal.shouldStart(hasVideo: false, jobStatus: state))
+        }
+        for state in ["completed", "failed"] {
+            XCTAssertTrue(retry.shouldStart(hasVideo: true, jobStatus: state))
+        }
+    }
+
     actor Deliveries {
         var batches: [Set<String>] = []
         func add(_ tokens: Set<String>) { batches.append(tokens) }
