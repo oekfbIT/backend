@@ -89,7 +89,9 @@ struct OpenAICommentaryInference: AIInferenceService {
         guard ["openai", "openai_compatible"].contains(configuration.provider) else {
             throw CommentaryInferenceError(code: "provider_adapter_not_installed", retryable: false)
         }
-        let contextData = try CommentaryEncoding.encoder().encode(context)
+        var promptContext = context
+        promptContext.matchReports = nil
+        let contextData = try CommentaryEncoding.encoder().encode(promptContext)
         guard contextData.count <= 300_000 else { throw CommentaryInferenceError(code: "context_too_large", retryable: false) }
         let schema: [String: Any] = [
             "type": "object", "additionalProperties": false,

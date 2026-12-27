@@ -1033,6 +1033,30 @@ final class CommentaryTests: XCTestCase {
         XCTAssertEqual(NewsItem(image: "https://www.oekfb.eu/alternative.jpg").image, "https://www.oekfb.eu/alternative.jpg")
     }
 
+    func testIndividualReportsFollowTheWeeklyScopeAndRejectStaleScores() throws {
+        let (data, pending, now) = fixture()
+        let context = try CommentaryContextBuilder.summary(data: data, gameday: 2, allowPartial: false, now: now)
+        let reports = try XCTUnwrap(context.matchReports)
+        let matches = data.matches.filter { $0.details.gameday == 2 }
+        XCTAssertEqual(Set(reports.map(\.id)), Set(matches.compactMap(\.id)))
+        XCTAssertEqual(reports.count, matches.count)
+        for match in matches {
+            let report = try XCTUnwrap(reports.first { $0.matches(match) })
+            XCTAssertTrue(report.title.contains(match.score.displayText))
+            XCTAssertTrue(report.text.contains("FC Heim"))
+            XCTAssertTrue(report.text.contains("FC Gast"))
+            XCTAssertFalse(report.text.contains("999"))
+            XCTAssertFalse(report.matches(pending))
+            for status in [GameStatus.pending, .first, .halftime, .second, .cancelled, .abbgebrochen] {
+                match.status = status
+                XCTAssertFalse(report.matches(match))
+            }
+            match.status = .done
+            match.score = .init(home: 8, away: 9)
+            XCTAssertFalse(report.matches(match))
+        }
+    }
+
     func testWeeklyReviewCoversEveryMatchWithSafeHeadingsAndStaysWithinItsSeason() throws {
         let (data, _, now) = fixture()
         let (other, _, _) = fixture()

@@ -50,6 +50,7 @@ struct CommentaryContext: Content {
     let facts: [CommentaryFact]
     let requiredFactIDs: [String]
     let warnings: [String]
+    var matchReports: [IndividualReport]? = nil
     var sectionHeadings: [String: String]? = nil
 
     var contextHash: String { get throws { try CommentaryEncoding.hash(self) } }
@@ -97,9 +98,10 @@ struct CommentaryArticle: Content {
     var content: GeneratedCommentary
     var publishedNewsID: UUID?
     var publishedContentHash: String?
+    var publishedReports: [IndividualReport]? = nil
     var publishedPreview: GeneratedCommentary? = nil
     enum CodingKeys: String, CodingKey {
-        case id = "_id", jobID, revision, manuallyEdited, context, content, publishedNewsID, publishedContentHash, publishedPreview
+        case id = "_id", jobID, revision, manuallyEdited, context, content, publishedNewsID, publishedContentHash, publishedReports, publishedPreview
     }
 }
 

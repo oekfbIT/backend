@@ -8,7 +8,7 @@ enum HomeFeed {
     static let settings = "app_home_feed_settings"
 
     enum Kind: String, Content, CaseIterable {
-        case news, highlights, players, teams, sponsor, preview, report, recap
+        case news, highlights, players, teams, sponsor, preview, report, recap, matchReport = "match_report"
     }
 
     struct Item: Content {
@@ -109,6 +109,7 @@ enum HomeFeed {
     static let generatedKinds: Set<Kind> = [.highlights, .players, .teams, .recap]
 
     static func register(publicRoutes: RoutesBuilder, adminRoutes: RoutesBuilder) {
+        publicRoutes.get("home-feed", "match-report", ":id", use: readMatchReport)
         publicRoutes.get("home-feed", use: read)
         publicRoutes.get("home-feed", "recap", ":id", use: readRecap)
         let admin = adminRoutes.grouped("home-feed")
@@ -186,6 +187,19 @@ enum HomeFeed {
         return String(prefix.prefix(upTo: prefix.lastIndex(of: " ") ?? prefix.endIndex)) + "…"
     }
 
+    @Sendable static func readMatchReport(_ req: Request) async throws -> IndividualReport {
+        let id = try req.parameters.require("id", as: UUID.self)
+        guard let match = try await Match.find(id, on: req.db), let sid = match.$season.id,
+              let season = try await Season.find(sid, on: req.db), let league = season.$league.id,
+              try await League.find(league, on: req.db)?.visibility == true else { throw Abort(.notFound) }
+        let target = "season:\(sid):gameday:\(match.details.gameday)"
+        guard let article = try await store(req.db).article(CommentaryJobService.articleID(target: target)),
+              let newsID = article.publishedNewsID, let news = try await NewsItem.find(newsID, on: req.db),
+              let date = news.created, date <= Date(),
+              let report = article.publishedReports?.first(where: { $0.matches(match) }) else { throw Abort(.notFound) }
+        return report
+    }
+
     @Sendable static func read(_ req: Request) async throws -> Page {
         let league = req.query[UUID.self, at: "league_id"]
         let offset = max(0, req.query[Int.self, at: "offset"] ?? 0)
@@ -243,6 +257,13 @@ enum HomeFeed {
         var scopedPreviews = previewFilter
         if league != nil { scopedPreviews["context.leagueCode"] = leagueCode ?? "__no_league__" }
         else { scopedPreviews["context.leagueCode"] = ["$in": leagues.compactMap(\.code)] as Document }
+        let pending = try await Match.query(on: req.db).filter(\.$status == .pending)
+            .field(\.$id).all()
+        var pendingIDs = Document(isArray: true)
+        for match in pending {
+            if let id = match.id, let key = try BSONEncoder().encodePrimitive(id) { pendingIDs.append(key) }
+        }
+        scopedPreviews["context.matchID"] = ["$in": pendingIDs] as Document
         let previews = try await store.collection(CommentaryArticle.schema).find(scopedPreviews, as: CommentaryArticle.self)
             .sort(["publishedPreview.generatedAt": -1, "_id": 1]).limit(count).allResults().get()
         let previewPosts = previews.compactMap { preview -> Post? in
@@ -252,7 +273,29 @@ enum HomeFeed {
                         leagueId: nil, title: published.title,
                         items: [.init(id: matchID, title: published.title, subtitle: excerpt)])
         }
-        let ordered = (saved + articles + previewPosts).sorted {
+        var matchPosts: [Post] = []
+        if req.query[Bool.self, at: "include_match_reports"] == true {
+            let snapshots = reports.flatMap { $0.publishedReports ?? [] }
+            if !snapshots.isEmpty {
+                let ids = snapshots.map(\.id)
+                let fixtures = try await Match.query(on: req.db).filter(\.$id ~~ ids).with(\.$season).all()
+                let byID = Dictionary(uniqueKeysWithValues: fixtures.compactMap { m in m.id.map { ($0, m) } })
+                for article in reports {
+                    guard let newsID = article.publishedNewsID,
+                          let date = news.first(where: { $0.id == newsID })?.created else { continue }
+                    for snapshot in article.publishedReports ?? [] {
+                        guard let match = byID[snapshot.id], snapshot.matches(match),
+                              let lid = match.season?.$league.id, visibleIDs.contains(lid),
+                              league == nil || league == lid else { continue }
+                        matchPosts.append(.init(id: "match-report:" + snapshot.id.uuidString, kind: .matchReport,
+                            date: date, leagueId: lid, title: snapshot.title,
+                            items: [.init(id: snapshot.id, title: snapshot.title,
+                                subtitle: previewExcerpt(snapshot.text, title: snapshot.title))]))
+                    }
+                }
+            }
+        }
+        let ordered = (saved + articles + previewPosts + matchPosts).sorted {
             if $0.date != $1.date { return $0.date > $1.date }
             if $0.kind != $1.kind { return $0.kind.rawValue < $1.kind.rawValue }
             return $0.id < $1.id

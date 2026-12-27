@@ -292,6 +292,38 @@ extension CommentaryContextBuilder {
                 add("movement.\(row.id)", "table", "\(row.name) \(row.ranking < old.ranking ? "kletterte" : "fiel") von Platz \(old.ranking) auf \(row.ranking) und hält bei \(row.points) Punkten.", through.compactMap { $0.id?.uuidString })
             }
         }
+        let individual = played.enumerated().compactMap { index, match -> IndividualReport? in
+            let impact = [match.$homeTeam.id, match.$awayTeam.id].compactMap { team -> String? in
+                guard let row = after.first(where: { $0.id == team }) else { return nil }
+                let points = row.points == 1 ? "einem Punkt" : "\(row.points) Punkten"
+                let position = row.ranking
+                let otherID = team == match.$homeTeam.id ? match.$awayTeam.id : match.$homeTeam.id
+                if let old = before.first(where: { $0.id == team }), old.wins + old.draws + old.losses > 0 {
+                    if position == 1 && old.ranking > 1 {
+                        return "\(row.name) übernimmt mit \(points) die Tabellenführung."
+                    }
+                    if let rival = after.first(where: { $0.id == otherID }),
+                       let prior = before.first(where: { $0.id == otherID }),
+                       prior.ranking < old.ranking && rival.ranking > position {
+                        return "\(row.name) zieht an \(rival.name) vorbei und steht mit \(points) auf Platz \(position)."
+                    }
+                    if old.ranking != position {
+                        let verb = position < old.ranking ? "klettert" : "fällt"
+                        return "\(row.name) \(verb) mit \(points) von Platz \(old.ranking) auf \(position)."
+                    }
+                    if position == 1 { return "\(row.name) bleibt mit \(points) an der Spitze." }
+                    if position > 1, let ahead = after.first(where: { $0.ranking == position - 1 }) {
+                        let gap = ahead.points - row.points
+                        if gap == 1 { return "\(row.name) bleibt auf Rang \(position). Zum nächsten Platz fehlt ein Punkt." }
+                        if gap == 0 { return "\(row.name) bleibt auf Platz \(position), punktgleich mit dem Team direkt davor." }
+                    }
+                    return "Für \(row.name) bleibt es mit \(points) bei Platz \(position)."
+                }
+                return "\(row.name) steht mit \(points) auf Rang \(position)."
+            }
+            return IndividualReport.write(match: match, facts: facts, home: name(match.$homeTeam.id, in: data),
+                away: name(match.$awayTeam.id, in: data), impact: impact, variant: index + gameday)
+        }
         let reportDates = results.compactMap { $0.details.date }.sorted()
         let reportDate: String
         if let firstDate = reportDates.first, let lastDate = reportDates.last {
@@ -305,6 +337,6 @@ extension CommentaryContextBuilder {
                      matchID: nil, gameday: gameday, cutoff: now, historical: false, partial: partial, leagueCode: data.league.code ?? "",
                      titles: [reportTitle],
                      facts: facts, requiredFactIDs: required,
-                     warnings: ["Nur diese Saison und Ergebnisse bis zur Spieltagsnummer und zum Stichtag.", "Keine erfundenen Spielverläufe. Torjäger-Rangsprünge nur bei vollständigen Torereignissen. Tabellenplätze sind keine Abstiegsregeln."], sectionHeadings: headings)
+                     warnings: ["Nur diese Saison und Ergebnisse bis zur Spieltagsnummer und zum Stichtag.", "Keine erfundenen Spielverläufe. Torjäger-Rangsprünge nur bei vollständigen Torereignissen. Tabellenplätze sind keine Abstiegsregeln."], matchReports: individual, sectionHeadings: headings)
     }
 }

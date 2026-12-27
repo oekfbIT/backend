@@ -103,6 +103,7 @@ actor CommentaryJobService {
                         let article = CommentaryArticle(id: job.articleID, jobID: job.id, revision: job.expectedRevision + 1,
                             manuallyEdited: false, context: job.context, content: content,
                             publishedNewsID: old?.publishedNewsID, publishedContentHash: old?.publishedContentHash,
+                            publishedReports: old?.publishedReports,
                             publishedPreview: job.publish && job.context.kind == .matchPreview ? content : (old?.publishedPreview ?? (old?.content.status == .published ? old?.content : nil)))
                         try await store.saveArticle(article, expectedRevision: job.expectedRevision)
                     }

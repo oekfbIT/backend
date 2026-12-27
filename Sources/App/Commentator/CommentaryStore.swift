@@ -177,6 +177,7 @@ struct MongoCommentaryStore: CommentaryStore {
             var saved = article
             saved.revision += 1
             saved.content.status = .published
+            saved.publishedReports = article.context.matchReports ?? article.publishedReports
             saved.publishedNewsID = newsID
             saved.publishedContentHash = desiredHash
             try await saveArticle(saved, expectedRevision: article.revision)
