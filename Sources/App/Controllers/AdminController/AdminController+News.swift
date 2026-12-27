@@ -14,6 +14,7 @@ extension AdminController {
 
         // CRUD
         news.get("views", use: ArticleViews.totals)
+        news.get("likes", use: NewsEngagement.likeCounts)
         news.get(use: getAllNews)                      // GET  /admin/news
         news.get(":id", use: getNewsByID)             // GET  /admin/news/:id
         news.post(use: createNews)                    // POST /admin/news

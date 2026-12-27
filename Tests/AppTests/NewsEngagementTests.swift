@@ -52,12 +52,16 @@ extension NewsEngagementTests {
         _ = try await NewsEngagement.like(req)
         let guest = try await NewsEngagement.summary(req)
         XCTAssertEqual(guest.likes, 1)
+        let counts = try await NewsEngagement.likeCounts(req)
+        XCTAssertEqual(counts, [try article.requireID().uuidString.lowercased(): 1])
         XCTAssertTrue(guest.liked)
         XCTAssertNil(guest.author)
         try req.content.encode(NewsEngagement.Like(liked: false))
         _ = try await NewsEngagement.like(req)
         let after = try await NewsEngagement.summary(req)
         XCTAssertEqual(after.likes, 0)
+        let removed = try await NewsEngagement.likeCounts(req)
+        XCTAssertTrue(removed.isEmpty)
         XCTAssertFalse(after.liked)
 
         func user(_ type: UserType) -> User {

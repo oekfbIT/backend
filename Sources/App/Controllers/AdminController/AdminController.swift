@@ -35,6 +35,7 @@ final class AdminController: RouteCollection {
         setupJerseyKitRoutes(on: admin.grouped(PermissionMiddleware(.teamsUpdate)))
         setupSeasonRoutes(on: competitions)
         setupMatchRoutes(on: competitions)
+        competitions.get("matches", ":id", "views", use: VideoPlayback.matchViews)
         setupVeoRoutes(on: competitions)
         admin.get("veo-visibility", use: VeoVisibilityStore.readResponse)
         admin.patch("veo-visibility") { req async throws -> Response in

@@ -79,6 +79,14 @@ enum NewsEngagement {
         }
     }
 
+    @Sendable static func likeCounts(_ req: Request) async throws -> [String: Int] {
+        struct Total: Decodable { let _id: String; let count: Int }
+        let rows = try await DisciplineService(db: req.db).collection(likes).aggregate([
+            .init(document: ["$group": ["_id": "$article", "count": ["$sum": 1] as Document] as Document])
+        ]).decode(Total.self).allResults().get()
+        return Dictionary(uniqueKeysWithValues: rows.map { ($0._id.lowercased(), $0.count) })
+    }
+
     @Sendable static func summary(_ req: Request) async throws -> Summary {
         let article = try await articleID(req)
         let store = DisciplineService(db: req.db)

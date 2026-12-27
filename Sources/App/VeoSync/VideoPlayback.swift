@@ -42,7 +42,7 @@ struct AdminVideoPlayback: Content {
 
 enum VideoPlayback {
     enum Source: String { case homepage, pulse, app }
-    enum Kind: String { case clip, recording, summary, match }
+    enum Kind: String { case clip, recording, summary, match, detail }
     enum Audience: String { case uniqueViewers, repeatPlays, anonymousPlays }
     struct Input: Content { let viewerId: UUID? }
     struct MatchCounters: Decodable {
@@ -60,8 +60,27 @@ enum VideoPlayback {
     }
 
     static func record(_ req: Request, source: Source) async throws -> HTTPStatus {
-        guard let kind = req.parameters.get("kind").flatMap(Kind.init(rawValue:)) else { throw Abort(.badRequest) }
+        guard let kind = req.parameters.get("kind").flatMap(Kind.init(rawValue:)), kind != .detail else { throw Abort(.badRequest) }
         let id = try req.parameters.require("videoId", as: UUID.self)
+        return try await increment(req, kind: kind, id: id, source: source)
+    }
+
+    static func openMatch(_ req: Request, source: Source) async throws -> HTTPStatus {
+        let id = try req.parameters.require("id", as: UUID.self)
+        return try await increment(req, kind: .detail, id: id, source: source)
+    }
+
+    @Sendable static func matchViews(_ req: Request) async throws -> AdminVideoPlayback {
+        struct Row: Decodable { let detailViews: PlaybackCounters? }
+        let id = try req.parameters.require("id", as: UUID.self)
+        guard let db = req.db as? MongoDatabaseRepresentable,
+              let key = try BSONEncoder().encodePrimitive(id) else { throw Abort(.serviceUnavailable) }
+        guard let row = try await db.raw[Match.schema].find(["_id": key])
+            .project(["detailViews": 1]).decode(Row.self).firstResult().get() else { throw Abort(.notFound) }
+        return .init(id, .detail, "Spielaufrufe", row.detailViews)
+    }
+
+    private static func increment(_ req: Request, kind: Kind, id: UUID, source: Source) async throws -> HTTPStatus {
         let input = try req.content.decode(Input.self)
         guard let db = req.db as? MongoDatabaseRepresentable,
               let key = try BSONEncoder().encodePrimitive(id) else { throw Abort(.serviceUnavailable) }
@@ -70,6 +89,9 @@ enum VideoPlayback {
         let prefix: String
         var filter: Document = ["_id": key]
         switch kind {
+        case .detail:
+            schema = Match.schema
+            prefix = "detailViews"
         case .clip:
             schema = MatchClip.schema
             prefix = "playback"
