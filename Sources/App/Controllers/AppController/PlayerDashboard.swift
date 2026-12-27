@@ -37,6 +37,7 @@ extension PlayerAccounts {
     }
 
     struct Dashboard: Content {
+        var birthDate: String?
         let health: HealthStatus?
         let seasonTransferUsed: Bool
         let transferable: Bool
@@ -109,7 +110,7 @@ extension PlayerAccounts {
         let profile = try await DisciplineService(db: req.db).collection("player_private_profiles")
             .findOne(["_id": id.uuidString]).get()
         let health = (profile?["health"] as? String).flatMap(HealthStatus.init(rawValue:))
-        return try await Dashboard(health: health, seasonTransferUsed: transfer.used, transferable: transfer.transferable,
+        return try await Dashboard(birthDate: player.birthday, health: health, seasonTransferUsed: transfer.used, transferable: transfer.transferable,
             id: id, name: player.name, image: player.image, position: player.position,
             number: player.number, team: club, memberships: memberships, stats: player.getStats(on: req.db).get(), fixture: fixture,
             teamChatEnabled: TeamChat.enabled, teamChatUnread: chatUnread, playerTransfersEnabled: PlayerTransferRollout.enabled, transferWindowOpen: windowOpen, onTransferMarket: player.$team.id == nil && (player.lastDepartureID != nil || player.poolRegistration == true),

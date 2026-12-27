@@ -161,7 +161,15 @@ extension PlayerAccounts {
         }
     }
 
+    struct RegistrationSeason: Content {
+        struct FixtureID: Content { let id: UUID }
+        let seasonName: String
+        let leagueName: String?
+        let matches: [FixtureID]
+    }
+
     struct RegistrationStats: Content {
+        var matches: [RegistrationSeason]?
         let id: UUID
         let stats: PlayerStats
         let seasonStats: PlayerStats
@@ -180,7 +188,13 @@ extension PlayerAccounts {
         let current = snapshot.matches.filter {
             $0.season?.primary == true && (league == nil || $0.season?.$league.id == league)
         }
-        return try await RegistrationStats(id: id, stats: stats.all, seasonStats: stats.season,
+        let seasons = Dictionary(grouping: snapshot.matches, by: { $0.season?.id })
+            .compactMap { _, fixtures -> RegistrationSeason? in
+                guard let season = fixtures.first?.season else { return nil }
+                return RegistrationSeason(seasonName: season.name, leagueName: season.league?.name,
+                    matches: fixtures.compactMap(\.id).map { RegistrationSeason.FixtureID(id: $0) })
+            }
+        return try await RegistrationStats(matches: seasons, id: id, stats: stats.all, seasonStats: stats.season,
             events: MatchEvent.toAppMatchEvents(snapshot.events, on: req), currentSeasonMatchIds: current.compactMap(\.id))
     }
 }
