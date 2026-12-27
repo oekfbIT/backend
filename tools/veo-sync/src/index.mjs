@@ -19,6 +19,8 @@ const [mode = "sync", ...args] = process.argv.slice(2);
 const only = args.includes("--only") ? args[args.indexOf("--only") + 1] : (mode === "discover" ? args[0] : null);
 const withVideo = !args.includes("--no-video");
 if (args.includes("--types")) config.clipTypes = args[args.indexOf("--types") + 1].split(",").map((t) => t.trim());
+const shotsOnly = args.includes("--shots-only");
+if (shotsOnly) config.clipTypes = ["shot"];
 const forcedSlug = args.includes("--slug") ? args[args.indexOf("--slug") + 1] : null;
 let forcedMatchId = null;
 
@@ -137,7 +139,7 @@ async function importRecordingInner(recording, known, info) {
     events: data.events,
     match_id: forcedMatchId ?? undefined,
     stats: data.stats,
-    raw: { periods: JSON.stringify(data.periods), video_url: data.videoUrl ?? "", reel_url: data.reelUrl ?? "", orientation: data.orientationNote },
+    raw: { shot_clips: String(data.highlights.filter(h => h.type === "shot").length), periods: JSON.stringify(data.periods), video_url: data.videoUrl ?? "", reel_url: data.reelUrl ?? "", orientation: data.orientationNote },
   });
   console.log(`  Status ${summary.status}${summary.review_notes?.length ? ` – ${summary.review_notes.join("; ")}` : ""}`);
   if (!withVideo) { console.log("  Ohne Video (Häkchen aus)"); return; }
@@ -169,11 +171,14 @@ async function importRecordingInner(recording, known, info) {
     }
   };
   for (let i = 0; i < wanted.length; i += 3) await Promise.all(wanted.slice(i, i + 3).map((h, k) => uploadClip(h, i + k)));
+  if (shotsOnly && !wanted.length) throw new Error("Keine Schuss-Clips bei Veo verfügbar.");
+  if (clips.length !== wanted.length) throw new Error("Unvollständiger Download – vorhandene Clips bleiben erhalten.");
   if (clips.length) await backend.addClips(recording.slug, clips);
   console.log(`  ${clips.length}/${wanted.length} Clips auf CDN`);
 
   // Remove clips of earlier runs that are no longer wanted (e.g. shots), only after a successful upload.
-  if (config.pruneCdn && clips.length === wanted.length) {
+  if (shotsOnly) return;
+  if (config.pruneCdn && clips.length === wanted.length && ["goal","shot","penalty","save"].every(t => config.clipTypes.includes(t))) {
     const prefix = `matches/${summary.match_id}/clips/`;
     const keep = new Set(clips.flatMap((c) => [c.video_url, c.thumbnail_url]).filter(Boolean).map((u) => prefix + u.split(prefix)[1]));
     const removed = await pruneFolder(prefix, keep).catch((e) => { console.log(`  Aufräumen fehlgeschlagen: ${e.message}`); return 0; });

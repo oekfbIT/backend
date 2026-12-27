@@ -36,9 +36,9 @@ final class ClientController: RouteCollection {
         // First, define a route that fetches a single match by its ID and includes the events:
         route.get("match", "detail", ":id", use: fetchMatch)
         route.get("veo-visibility", use: VeoVisibilityStore.readResponse)
-        setupVideoRoutes(on: route.grouped(VeoVisibilityMiddleware(surface: .oldHomepage)))
-        setupVideoRoutes(on: route.grouped("base44").grouped(VeoVisibilityMiddleware(surface: .newDashboard)))
-        setupVideoRoutes(on: route.grouped("app").grouped(VeoVisibilityMiddleware(surface: .app)), includeOpponentClips: true)
+        setupVideoRoutes(on: route.grouped(VeoVisibilityMiddleware(surface: .oldHomepage)), source: .homepage)
+        setupVideoRoutes(on: route.grouped("base44").grouped(VeoVisibilityMiddleware(surface: .newDashboard)), source: .pulse)
+        setupVideoRoutes(on: route.grouped("app").grouped(VeoVisibilityMiddleware(surface: .app)), source: .app, includeOpponentClips: true)
         route.get("player", "detail", ":id", use: fetchPlayer)
         route.get("search", use: search)
         

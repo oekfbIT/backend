@@ -124,7 +124,7 @@ enum GoalEvents {
             .filter(\.$match.$id == matchID).filter(\.$type == .assist).filter(\.$goalEventId == goalID)
     }
 
-    private static func makeAssist(playerID: UUID, goal: MatchEvent, match: Match, liveEntry: Bool = false) throws -> MatchEvent {
+    static func makeAssist(playerID: UUID, goal: MatchEvent, match: Match, liveEntry: Bool = false) throws -> MatchEvent {
         guard goal.ownGoal != true, let side = TeamStatisticsService.scoringAssignment(for: goal, in: match),
               let goalID = goal.id, playerID != goal.$player.id else {
             throw Abort(.badRequest, reason: "Für dieses Tor kann keine Vorlage eingetragen werden.")

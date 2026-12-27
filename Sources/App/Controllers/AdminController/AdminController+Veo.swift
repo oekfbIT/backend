@@ -18,9 +18,15 @@ struct AssignVeoRecordingRequest: Content {
 struct StartVeoSyncRequest: Content {
     var veoUrl: String?
     var withVideo: Bool?
+    var shotsOnly: Bool?
 }
 
 struct MatchVeoStatus: Content {
+    let clips: [VeoAdminClip]
+    let goals: [VeoAdminGoal]
+    let eventCounts: [String: Int]
+    let availableShots: Int?
+    let videoPlayback: [AdminVideoPlayback]
     let recording: VeoRecordingSummary?
     let job: VeoSyncJobResponse?
     let clipCount: Int
@@ -52,6 +58,7 @@ extension AdminController {
 
         let match = root.grouped("matches", ":id", "veo")
         match.get(use: matchVeoStatus)
+        match.patch("clips", ":clipId", use: VeoClipEditor.save)
         match.post("sync", use: startMatchVeoSync)
         match.post("summary", use: startMatchVeoSummary)
     }
@@ -84,11 +91,17 @@ extension AdminController {
                 try await job.save(on: req.db)
             }
         }
-        let clips = try await MatchClip.query(on: req.db).filter(\.$matchID == matchID).count()
-        let goals = try await MatchClip.query(on: req.db).filter(\.$matchID == matchID).filter(\.$type == "goal").all()
+        let clips = try await MatchClip.query(on: req.db).filter(\.$matchID == matchID).sort(\.$eventSecond).all()
+        let goals = clips.filter { $0.type == "goal" }
         let playableGoals = goals.filter { !($0.videoURL ?? "").isEmpty || (recording?.videoURL != nil && $0.endSecond > $0.startSecond) }
         let match = try await Match.find(matchID, on: req.db)
-        return MatchVeoStatus(recording: recording.map { VeoRecordingSummary($0) }, job: job.map { VeoSyncJobResponse($0) }, clipCount: clips,
+        let playback = try await VideoPlayback.breakdown(req, match: match, recording: recording, clips: clips)
+        let sheet = try await MatchEvent.query(on: req.db).filter(\.$match.$id == matchID).all()
+        let links = sheet.filter { $0.type == .goal }.map { VeoAdminGoal($0, sheet: sheet) }.sorted { $0.minute < $1.minute }
+        let cards = clips.map { VeoAdminClip($0, recording: recording, goals: links) }
+        let counts = Dictionary(grouping: recording?.events ?? [], by: \.type).mapValues(\.count)
+        return MatchVeoStatus(clips: cards, goals: links, eventCounts: counts,
+                              availableShots: recording?.raw?["shot_clips"].flatMap(Int.init), videoPlayback: playback, recording: recording.map { VeoRecordingSummary($0) }, job: job.map { VeoSyncJobResponse($0) }, clipCount: clips.count,
                               goalClipCount: playableGoals.count, summaryJob: summaryJob.map { VeoSyncJobResponse($0) }, highlightSummaryVideoUrl: match?.highlightSummaryVideoURL)
     }
 
@@ -123,7 +136,7 @@ extension AdminController {
            let updated = running.updatedAt ?? running.createdAt, Date().timeIntervalSince(updated) < 1800 {
             throw Abort(.conflict, reason: "Für dieses Spiel läuft bereits ein Veo-Import.")
         }
-        let body = (try? req.content.decode(StartVeoSyncRequest.self)) ?? StartVeoSyncRequest()
+        let body = req.body.data?.readableBytes == 0 || req.body.data == nil ? StartVeoSyncRequest() : try req.content.decode(StartVeoSyncRequest.self)
         // Accept a full link (…/matches/<slug>/) or the bare slug.
         var slug: String? = nil
         if let text = body.veoUrl?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
@@ -133,7 +146,15 @@ extension AdminController {
                 slug = text
             }
         }
-        let job = VeoSyncJob(matchID: matchID, veoSlug: slug, withVideo: body.withVideo ?? true)
+        let shots = body.shotsOnly == true
+        if shots {
+            guard let rec = try await VeoRecording.query(on: req.db).filter(\.$matchID == matchID).first(),
+                  let rid = rec.id, try await MatchClip.query(on: req.db).filter(\.$veoRecordingID == rid).first() != nil || rec.status == .completed else {
+                throw Abort(.conflict, reason: "Bitte zuerst die Tore importieren.")
+            }
+            slug = rec.veoSlug
+        }
+        let job = VeoSyncJob(matchID: matchID, veoSlug: slug, withVideo: shots || (body.withVideo ?? true), kind: shots ? "shots" : nil)
         if VeoSyncMode.isQueue {
             job.status = "queued"
             job.log = ["In Warteschlange – der Veo-Worker übernimmt in Kürze…"]

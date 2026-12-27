@@ -192,10 +192,13 @@ enum VeoClipSync {
 
     /// Re-applies the current event mapping to all clips of a recording.
     static func refresh(_ recording: VeoRecording, match: Match, on db: Database) async throws {
-        guard let recordingID = recording.id else { return }
+        guard let recordingID = recording.id, let matchID = match.id else { return }
         let clips = try await MatchClip.query(on: db).filter(\.$veoRecordingID == recordingID).all()
+        let sheet = try await MatchEvent.query(on: db).filter(\.$match.$id == matchID).all()
         for clip in clips {
-            apply(clip, event: event(for: clip, in: recording.events), match: match)
+            let mapped = event(for: clip, in: recording.events)
+            apply(clip, event: mapped, match: match)
+            VeoClipEditor.reconcile(clip, event: mapped, match: match, sheet: sheet, events: recording.events)
             if clip.hasChanges { try await clip.save(on: db) }
         }
     }
@@ -215,7 +218,7 @@ struct MatchEventVeoSyncMiddleware: AsyncModelMiddleware {
     }
 
     private func relink(_ event: MatchEvent, on db: Database) async {
-        guard [MatchEventType.goal, .yellowCard, .redCard, .yellowRedCard].contains(event.type) else { return }
+        guard [MatchEventType.goal, .assist, .yellowCard, .redCard, .yellowRedCard].contains(event.type) else { return }
         let matchID = event.$match.id
         do {
             guard let recording = try await VeoRecording.query(on: db).filter(\.$matchID == matchID).first() else { return }

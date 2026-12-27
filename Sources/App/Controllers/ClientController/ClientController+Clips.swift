@@ -47,6 +47,7 @@ struct MatchVideoCard: Content {
 }
 
 struct MatchVideosResponse: Content {
+    let recordingId: UUID?
     let recordingUrl: String?
     let highlightSummaryVideoUrl: String?
     let clips: [MatchClipResponse]
@@ -62,7 +63,10 @@ struct LeagueVideosResponse: Content {
 }
 
 extension ClientController {
-    func setupVideoRoutes(on route: RoutesBuilder, includeOpponentClips: Bool = false) {
+    func setupVideoRoutes(on route: RoutesBuilder, source: VideoPlayback.Source, includeOpponentClips: Bool = false) {
+        route.post("videos", ":kind", ":videoId", "plays") { req async throws -> HTTPStatus in
+            try await VideoPlayback.record(req, source: source)
+        }
         route.get("match", ":matchId", "clips", use: fetchMatchClips)
         route.get("match", ":matchId", "videos", use: fetchMatchVideos)
         route.get("player", ":playerId", "clips", use: fetchPlayerClips)
@@ -86,7 +90,7 @@ extension ClientController {
         let recording = try await VeoRecording.query(on: req.db).filter(\.$matchID == matchID).first()
         let clips = try await MatchClip.query(on: req.db).filter(\.$matchID == matchID).sort(\.$eventSecond).all()
         let match = try await Match.find(matchID, on: req.db)
-        return MatchVideosResponse(recordingUrl: recording?.videoURL, highlightSummaryVideoUrl: match?.highlightSummaryVideoURL, clips: clips.map { MatchClipResponse($0) },
+        return MatchVideosResponse(recordingId: recording?.id, recordingUrl: recording?.videoURL, highlightSummaryVideoUrl: match?.highlightSummaryVideoURL, clips: clips.map { MatchClipResponse($0) },
                                    stats: recording?.stats, analytics: recording?.analytics)
     }
 

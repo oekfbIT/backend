@@ -28,11 +28,13 @@ struct VeoSyncJobResponse: Content {
     let id: UUID?
     let status: String
     let veoSlug: String?
+    let kind: String?
     let withVideo: Bool
     let log: [String]
     let createdAt: Date?
     let updatedAt: Date?
     init(_ j: VeoSyncJob) {
+        kind = j.kind
         id = j.id; status = j.status; veoSlug = j.veoSlug; withVideo = j.withVideo
         log = j.log; createdAt = j.createdAt; updatedAt = j.updatedAt
     }
@@ -72,6 +74,7 @@ enum VeoSyncRunner {
         } else {
             command += "node src/index.mjs match \(job.matchID.uuidString)"
             if let slug = job.veoSlug { command += " --slug \(quote(slug))" }
+            command += job.kind == "shots" ? " --shots-only" : " --types goal"
             if !job.withVideo { command += " --no-video" }
         }
 

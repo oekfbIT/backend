@@ -44,6 +44,8 @@ async function runJob(job) {
   const args = job.kind === "summary" ? ["summary", job.id, job.match_id] : ["match", job.match_id];
   if (job.kind !== "summary") {
     if (job.veo_slug) args.push("--slug", job.veo_slug);
+    if (job.kind === "shots") args.push("--shots-only");
+    else args.push("--types", "goal");
     if (!job.with_video) args.push("--no-video");
   }
   const code = await run(args, (lines) => { lines.forEach((l) => console.log(`  ${l}`)); buffer.push(...lines); });

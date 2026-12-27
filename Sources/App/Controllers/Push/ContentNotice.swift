@@ -38,31 +38,28 @@ enum ContentNotice {
 
     static func highlights(_ clips: [MatchClip], match: Match, req: Request) async {
         do {
-            let tags = tags(clips, match: match)
-            guard !tags.isEmpty, let id = match.id,
+            guard let id = match.id, let recording = clips.first?.veoRecordingID,
+                  clips.contains(where: { $0.matchID == id && !($0.videoURL ?? "").isEmpty }),
                   try await VeoVisibilityStore(database: req.db).read().showVeoOnApp else { return }
-            var players = Set<UUID>(), teams = Set<UUID>()
-            for tag in tags {
-                guard try await claim(tag.key, req: req) else { continue }
-                players.insert(tag.player)
-                if let team = tag.team { teams.insert(team) }
-            }
+            let league = try await Season.find(match.$season.id, on: req.db)?.$league.id
+            if let league, try await League.find(league, on: req.db)?.visibility != true { return }
+            let teams = [match.$homeTeam.id, match.$awayTeam.id]
+            let lineup = (match.homeBlanket?.players ?? []) + (match.awayBlanket?.players ?? [])
+            let players = Set(lineup.map(\.id)).union(tags(clips, match: match).map(\.player))
             var owners = Set<UUID>()
             for player in players {
-                let profile = try await Player.find(player, on: req.db)
-                if let user = await AccountNotice.player(profile?.frozenHistoryTargetID ?? player, req: req)?.id {
-                    owners.insert(user)
-                }
-                if tags.contains(where: { $0.player == player && $0.team == nil }),
-                   let team = profile?.$team.id, team == match.$homeTeam.id || team == match.$awayTeam.id {
-                    teams.insert(team)
-                }
+                if let user = await AccountNotice.player(player, req: req)?.id { owners.insert(user) }
             }
             for team in teams {
                 if let user = await AccountNotice.team(team, req: req)?.id { owners.insert(user) }
             }
-            let tokens = try await AccountNotice.tokens(owners, req: req)
-            await AccountNotice.push(tokens, title: "Neue Highlights", body: "Neue Highlights für dein Team sind verfügbar.",
+            var tokens = try await AccountNotice.tokens(owners, req: req)
+            tokens.formUnion(try await MatchPushNotifier.recipientTokens(matchId: id, teamIds: teams,
+                leagueId: league, playerIds: [], on: req.db))
+            let batch = clips.contains { $0.type == "goal" } ? "goals" : "shots"
+            guard !tokens.isEmpty, try await claim("highlights:\(recording):\(id):\(batch)", req: req) else { return }
+            let fixture = [match.homeBlanket?.name, match.awayBlanket?.name].compactMap { $0 }.joined(separator: " – ")
+            await AccountNotice.push(tokens, title: "Neue Highlights", body: fixture.isEmpty ? "Neue Spiel-Highlights sind verfügbar." : "\(fixture) · Neue Highlights sind verfügbar.",
                 data: ["type": "match.highlights", "matchId": id.uuidString, "path": "/match/\(id)?tab=highlights"], req: req)
         } catch { req.logger.warning("Highlight notification failed: \(error)") }
     }

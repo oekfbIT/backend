@@ -76,6 +76,7 @@ struct VeoSyncController: RouteCollection {
     /// Oldest queued job → "running", returned to the worker. 204 when there is nothing to do.
     func claimJob(req: Request) async throws -> Response {
         let query = VeoSyncJob.query(on: req.db).filter(\.$status == "queued")
+        if req.query[Bool.self, at: "supports_shots"] != true { query.filter(\.$kind != "shots") }
         if req.query[Bool.self, at: "supports_summary"] != true { query.filter(\.$kind != "summary") }
         guard let job = try await query.sort(\.$createdAt, .ascending).first(),
               let id = job.id else { return Response(status: .noContent) }
@@ -156,14 +157,28 @@ struct VeoSyncController: RouteCollection {
         let clips = try req.content.decode([ClipUpsert].self)
         let recordingID = try recording.requireID()
 
-        // Replace earlier clips of this recording (re-runs are idempotent).
-        try await MatchClip.query(on: req.db).filter(\.$veoRecordingID == recordingID).delete()
+        // Reuse the document for a re-cut event, preserving playback counters
+        // and cached clip links. Only discard stale clips after successful saves.
+        var previous = try await MatchClip.query(on: req.db).filter(\.$veoRecordingID == recordingID).all()
 
         guard let match = try await Match.find(matchID, on: req.db) else { throw Abort(.notFound, reason: "Spiel nicht gefunden.") }
+        let oldTypes = Set(previous.map { $0.editorLink?.originalType ?? $0.type })
         var saved: [MatchClip] = []
         var usedEvents = Set<String>()
         for c in clips {
-            let clip = MatchClip()
+            let probe = MatchClip()
+            probe.type = c.type
+            probe.eventSecond = c.eventSecond
+            probe.veoEventID = c.veoEventId
+            let event = VeoClipSync.event(for: probe, in: recording.events)
+            let eventID = event?.veoId ?? c.veoEventId
+            if let eventID, !usedEvents.insert(eventID).inserted { continue }
+            let index = previous.firstIndex { old in
+                if let eventID, let oldID = old.veoEventID { return eventID == oldID }
+                return (old.editorLink?.originalType ?? old.type) == c.type && old.eventSecond == c.eventSecond
+            }
+            let clip = index.map { previous.remove(at: $0) } ?? probe
+            if clip.id != nil && clip.matchID != matchID { clip.editorLink = nil }
             clip.matchID = matchID
             clip.veoRecordingID = recordingID
             clip.source = "veo"
@@ -174,16 +189,21 @@ struct VeoSyncController: RouteCollection {
             clip.videoURL = c.videoUrl
             clip.thumbnailURL = c.thumbnailUrl
             clip.veoEventID = c.veoEventId
-            let event = VeoClipSync.event(for: clip, in: recording.events)
-            // Veo sometimes has two clips of the same goal (AI + manual): keep one per event.
-            if let id = event?.veoId { guard usedEvents.insert(id).inserted else { continue } }
             VeoClipSync.apply(clip, event: event, match: match)
             try await clip.save(on: req.db)
             saved.append(clip)
         }
+        // Each import owns only the categories it actually delivered.
+        let imported = Set(clips.map(\.type))
+        for stale in previous where imported.contains(stale.editorLink?.originalType ?? stale.type) {
+            try await stale.delete(on: req.db)
+        }
         if recording.status != .needsReview { recording.status = .completed }
         try await recording.save(on: req.db)
-        await ContentNotice.highlights(saved, match: match, req: req)
+        try await VeoClipSync.refresh(recording, match: match, on: req.db)
+        if !imported.subtracting(oldTypes).isEmpty {
+            await ContentNotice.highlights(saved, match: match, req: req)
+        }
         return saved.map { MatchClipResponse($0) }
     }
 

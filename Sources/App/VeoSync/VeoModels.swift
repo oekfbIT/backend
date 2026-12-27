@@ -38,6 +38,7 @@ struct VeoEvent: Codable, Equatable {
 
 final class VeoRecording: Model {
     static let schema = "veo_recordings"
+    @OptionalField(key: "playback") var playback: PlaybackCounters?
 
     @ID(key: .id) var id: UUID?
     /// Slug from the Veo URL, e.g. "20261115-bida-united-vs-as-vipers-v3b6395f". Unique.
@@ -75,6 +76,7 @@ final class VeoRecording: Model {
 
 final class MatchClip: Model {
     static let schema = "match_clips"
+    @OptionalField(key: "playback") var playback: PlaybackCounters?
 
     @ID(key: .id) var id: UUID?
     @Field(key: "match") var matchID: UUID
@@ -94,6 +96,7 @@ final class MatchClip: Model {
     @OptionalField(key: "minute") var minute: Int?       // match minute (referee's if linked)
     @OptionalField(key: "video_url") var videoURL: String?
     @OptionalField(key: "thumbnail_url") var thumbnailURL: String?
+    @OptionalField(key: "editor_link") var editorLink: VeoEditorLink?
     @OptionalField(key: "veo_event_id") var veoEventID: String?
     @Timestamp(key: "created_at", on: .create) var createdAt: Date?
 

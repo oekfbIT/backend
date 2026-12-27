@@ -14,7 +14,7 @@ async function call(method, endpoint, body) {
 export const backend = {
   known: () => call("GET", "known"),
   matchInfo: (id) => call("GET", `match/${id}`),
-  claimJob: () => call("POST", "jobs/claim?supports_summary=true"),
+  claimJob: () => call("POST", "jobs/claim?supports_summary=true&supports_shots=true"),
   setSummary: (id, videoUrl) => call("POST", `jobs/${id}/summary-url`, { video_url: videoUrl }),
   jobLog: (id, lines, status) => call("POST", `jobs/${id}/log`, { lines, ...(status ? { status } : {}) }),
   upsertRecording: (payload) => call("POST", "recordings", payload),
