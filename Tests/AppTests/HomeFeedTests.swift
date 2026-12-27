@@ -4,6 +4,14 @@ import FluentMongoDriver
 import XCTVapor
 
 final class HomeFeedTests: XCTestCase {
+    func testPublishedPreviewExcerpt() {
+        XCTAssertEqual(HomeFeed.previewExcerpt("Titel\n\nDer  erste\nSatz.", title: "Titel"), "Der erste Satz.")
+        XCTAssertNil(HomeFeed.previewExcerpt("Titel", title: "Titel"))
+        let long = HomeFeed.previewExcerpt(String(repeating: "Wien ", count: 100), title: "Titel")
+        XCTAssertTrue(long?.hasSuffix("Wien…") == true)
+        XCTAssertLessThanOrEqual(long?.count ?? 0, 361)
+    }
+
     func testBackfillIsIdempotentAndPublicFeedHonorsVisibility() async throws {
         guard let port = Environment.get("SEASON_TEST_MONGO_PORT") else { throw XCTSkip("Isolated MongoDB required") }
         let app = Application(.testing)

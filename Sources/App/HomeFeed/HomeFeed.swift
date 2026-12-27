@@ -47,12 +47,19 @@ enum HomeFeed {
         let awayScore: Int
     }
 
+    struct Review: Content {
+        let id: UUID
+        let title: String
+        let html: String
+    }
+
     struct Recap: Content {
+        var reviews: [Review]? = nil
         let league: String
         let matchdays: [Int]
         let results: [Result]
         let standings: [Item]
-        let matchdayScorers: [Item]
+        var matchdayScorers: [Item]
         let seasonScorers: [Item]
         let goals: Int
     }
@@ -141,10 +148,42 @@ enum HomeFeed {
         let id = try req.parameters.require("id")
         guard id.utf8.count <= 120,
               let post = try await store(req.db).collection(entries).findOne(["_id": id, "kind": Kind.recap.rawValue], as: Post.self).get(),
-              post.date <= Date(), post.recap != nil,
+              post.date <= Date(), var recap = post.recap,
               let leagueId = post.leagueId,
               try await League.find(leagueId, on: req.db)?.visibility == true else { throw Abort(.notFound) }
-        return post
+        recap.matchdayScorers = try await completeScorers(recap, db: req.db)
+        // Generated recap IDs start with the season UUID. Read published news, never draft copy.
+        if let prefix = id.split(separator: ":").first, let season = UUID(uuidString: String(prefix)),
+           let key = try BSONEncoder().encodePrimitive(season) {
+            let scope: Document = ["context.seasonID": key, "context.kind": CommentaryKind.gameDaySummary.rawValue]
+            let summaries = try await store(req.db).collection(CommentaryArticle.schema)
+                .find(scope, as: CommentaryArticle.self).allResults().get()
+            let ids = summaries.filter { recap.matchdays.contains($0.context.gameday) }
+                .sorted { $0.context.gameday < $1.context.gameday }.compactMap(\.publishedNewsID)
+            if !ids.isEmpty {
+                let news = try await NewsItem.query(on: req.db).filter(\.$id ~~ ids).filter(\.$created <= Date()).all()
+                recap.reviews = ids.compactMap { articleID in
+                    guard let story = news.first(where: { $0.id == articleID }),
+                          let title = story.title, let html = story.text, !html.isEmpty else { return nil }
+                    return Review(id: articleID, title: title, html: html)
+                }
+            }
+        }
+        var detail = post
+        detail.recap = recap
+        return detail
+    }
+
+    static func previewExcerpt(_ text: String, title: String) -> String? {
+        var body = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if body.hasPrefix(title) {
+            body = String(body.dropFirst(title.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        let excerpt = body.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+        guard !excerpt.isEmpty else { return nil }
+        guard excerpt.count > 360 else { return excerpt }
+        let prefix = excerpt.prefix(360)
+        return String(prefix.prefix(upTo: prefix.lastIndex(of: " ") ?? prefix.endIndex)) + "…"
     }
 
     @Sendable static func read(_ req: Request) async throws -> Page {
@@ -208,8 +247,10 @@ enum HomeFeed {
             .sort(["publishedPreview.generatedAt": -1, "_id": 1]).limit(count).allResults().get()
         let previewPosts = previews.compactMap { preview -> Post? in
             guard let matchID = preview.context.matchID, let published = preview.publishedPreview else { return nil }
+            let excerpt = previewExcerpt(published.text, title: published.title)
             return Post(id: "preview:" + matchID.uuidString, kind: .preview, date: published.generatedAt,
-                        leagueId: nil, title: published.title, items: [.init(id: matchID, title: published.title)])
+                        leagueId: nil, title: published.title,
+                        items: [.init(id: matchID, title: published.title, subtitle: excerpt)])
         }
         let ordered = (saved + articles + previewPosts).sorted {
             if $0.date != $1.date { return $0.date > $1.date }

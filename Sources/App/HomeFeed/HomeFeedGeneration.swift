@@ -22,10 +22,47 @@ extension HomeFeed {
             let score = row.match.score
             teams[row.match.$homeTeam.id, default: 0] += score.home
             teams[row.match.$awayTeam.id, default: 0] += score.away
+            addGoals(goals)
+        }
+
+        mutating func addGoals(_ goals: [MatchEvent]) {
             for goal in goals where goal.ownGoal != true {
                 if let id = goal.$player.id { players[id, default: 0] += 1 }
             }
         }
+    }
+
+    private static func scorerLookup(_ allGoals: [MatchEvent], db: Database) async throws -> [UUID: Scorer] {
+        let scorerIDs = Array(Set(allGoals.compactMap { $0.$player.id }))
+        let liveScorers = scorerIDs.isEmpty ? [] : try await Player.query(on: db).filter(\.$id ~~ scorerIDs).all()
+        var scorerByID = Dictionary(uniqueKeysWithValues: liveScorers.compactMap { player in
+            player.id.map { ($0, Scorer(title: player.name, image: player.image)) }
+        })
+        for goal in allGoals {
+            if let id = goal.$player.id, scorerByID[id] == nil, let name = goal.name {
+                scorerByID[id] = Scorer(title: name, image: goal.image)
+            }
+        }
+        return scorerByID
+    }
+
+    // Older stored recaps kept only four scorers. Use only the fixtures in this card.
+    static func completeScorers(_ recap: Recap, db: Database) async throws -> [Item] {
+        let saved = recap.matchdayScorers
+        guard saved.count == 4, saved.reduce(0, { $0 + ($1.total ?? 0) }) < recap.goals,
+              !recap.results.isEmpty else { return saved }
+        let ids = recap.results.map(\.id)
+        let goals = try await MatchEvent.query(on: db).filter(\.$match.$id ~~ ids)
+            .filter(\.$type == .goal).all()
+        var totals = Totals()
+        totals.addGoals(goals)
+        guard totals.players.count > saved.count else { return saved }
+        let names = try await scorerLookup(goals, db: db)
+        let ranked = rank(totals.players, before: [:], gain: [:], limit: nil) { id in
+            names[id].map { Item(id: id, title: $0.title, image: $0.image) }
+                ?? saved.first { $0.id == id }
+        }
+        return ranked.count > saved.count ? ranked : saved
     }
 
     static func generate(_ input: Backfill, db: Database, now: Date = Date(), notify: Request? = nil) async throws -> BackfillResult {
@@ -81,16 +118,7 @@ extension HomeFeed {
         let allGoals = !kinds.isDisjoint(with: [.players, .recap]) && !matchIDs.isEmpty
             ? try await MatchEvent.query(on: db).filter(\.$match.$id ~~ matchIDs).filter(\.$type == .goal).all() : []
         let goals = Dictionary(grouping: allGoals, by: { $0.$match.id })
-        let scorerIDs = Array(Set(allGoals.compactMap { $0.$player.id }))
-        let liveScorers = scorerIDs.isEmpty ? [] : try await Player.query(on: db).filter(\.$id ~~ scorerIDs).all()
-        var scorerByID = Dictionary(uniqueKeysWithValues: liveScorers.compactMap { player in
-            player.id.map { ($0, Scorer(title: player.name, image: player.image)) }
-        })
-        for goal in allGoals {
-            if let id = goal.$player.id, scorerByID[id] == nil, let name = goal.name {
-                scorerByID[id] = Scorer(title: name, image: goal.image)
-            }
-        }
+        let scorerByID = try await scorerLookup(allGoals, db: db)
         let eligibleIDs = candidates.compactMap(\.id)
         let clips = kinds.contains(.highlights) && !eligibleIDs.isEmpty
             ? try await MatchClip.query(on: db).filter(\.$matchID ~~ eligibleIDs).filter(\.$videoURL != nil).sort(\.$eventSecond).all() : []
@@ -176,8 +204,8 @@ extension HomeFeed {
                                 gain: row.points - (previous?.points ?? 0), rankChange: previousRank.map { $0 - row.ranking },
                                 rank: row.ranking, played: row.wins + row.draws + row.losses, difference: row.difference)
                         }
-                        let weekendScorers = rank(gained.players, before: [:], gain: [:], item: playerItem)
-                        let seasonScorers = rank(current.players, before: before.players, gain: gained.players, item: playerItem)
+                        let weekendScorers = rank(gained.players, before: [:], gain: [:], limit: nil, item: playerItem)
+                        let seasonScorers = rank(current.players, before: before.players, gain: gained.players, limit: nil, item: playerItem)
                         recap = Recap(league: league.name, matchdays: roundNumbers, results: results, standings: standings,
                                       matchdayScorers: weekendScorers, seasonScorers: seasonScorers,
                                       goals: results.reduce(0) { $0 + $1.homeScore + $1.awayScore })
@@ -204,10 +232,10 @@ extension HomeFeed {
         return .init(posts: count, from: input.from, to: formatter.string(from: to))
     }
 
-    private static func rank(_ totals: [UUID: Int], before: [UUID: Int], gain: [UUID: Int], item: (UUID) -> Item?) -> [Item] {
+    private static func rank(_ totals: [UUID: Int], before: [UUID: Int], gain: [UUID: Int], limit: Int? = 4, item: (UUID) -> Item?) -> [Item] {
         let previousRanks = before.map { (id, value) in (id, before.values.filter { $0 > value }.count + 1) }
         let places = Dictionary(uniqueKeysWithValues: previousRanks)
-        return totals.filter { $0.value > 0 }.sorted {
+        let ranked = totals.filter { $0.value > 0 }.sorted {
             if $0.value != $1.value { return $0.value > $1.value }
             return $0.key.uuidString < $1.key.uuidString
         }.compactMap { entry -> Item? in
@@ -218,7 +246,8 @@ extension HomeFeed {
             row.gain = gain[entry.key] ?? 0
             row.rankChange = places[entry.key].map { $0 - place }
             return row
-        }.prefix(4).map { $0 }
+        }
+        return limit.map { Array(ranked.prefix($0)) } ?? ranked
     }
 }
 
