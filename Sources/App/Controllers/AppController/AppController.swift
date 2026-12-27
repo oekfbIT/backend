@@ -32,6 +32,7 @@ final class AppController: RouteCollection {
         setupPublicTeamRegistrationRoutes(on: route)
         setupNewsRoutes(on: route)
         AppEvents.register(route)
+        route.get("help", "topics") { _ in HelpTopic.catalog }
         setupOfferRoutes(on: route)
         setupPublicSponsorSettingsRoute(on: route)
         setupPublicStadiumDetailRoute(on: route)
