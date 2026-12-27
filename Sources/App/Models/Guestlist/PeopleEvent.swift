@@ -36,6 +36,8 @@ final class PeopleEvent: Model, Content, Codable {
 
     @ID(custom: FieldKeys.id) var id: UUID?
 
+    @OptionalField(key: "ticket_types") var ticketTypes: [TicketType]?
+    var offers: [TicketType] { ticketTypes ?? [.standard] }
     @OptionalField(key: "prizes") var prizes: [EventPrize]?
     @OptionalField(key: FieldKeys.title) var title: String?
     @OptionalField(key: FieldKeys.subtitle) var subtitle: String?
@@ -77,6 +79,7 @@ final class PeopleEvent: Model, Content, Codable {
 
     init(
         id: UUID? = nil,
+        ticketTypes: [TicketType]? = nil,
         prizes: [EventPrize]? = nil,
         title: String? = nil,
         subtitle: String? = nil,
@@ -92,6 +95,7 @@ final class PeopleEvent: Model, Content, Codable {
         publicRegistrationEnabled: Bool? = nil
     ) {
         self.id = id
+        self.ticketTypes = ticketTypes
         self.prizes = prizes
         self.title = title
         self.subtitle = subtitle
@@ -114,6 +118,7 @@ final class PeopleEvent: Model, Content, Codable {
 extension PeopleEvent: Mergeable {
     func merge(from other: PeopleEvent) -> PeopleEvent {
         var merged = self
+        merged.ticketTypes = other.ticketTypes ?? self.ticketTypes
         merged.prizes = other.prizes ?? self.prizes
         merged.title = other.title ?? self.title
         merged.subtitle = other.subtitle ?? self.subtitle

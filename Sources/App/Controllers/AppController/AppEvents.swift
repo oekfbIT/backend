@@ -7,17 +7,16 @@ enum AppEvents {
     static func register(_ root: RoutesBuilder) {
         let routes = root.grouped("events").grouped(Token.authenticator(), ProtectedResponseMiddleware())
         routes.get(use: list)
-        routes.put(":id", "attendance", use: respond)
+        Tickets.register(routes)
     }
 
-    struct Attendance: Content { let going: Bool }
     struct Item: Content {
         let id: UUID
         let title: String
         let subtitle, text, image, location: String?
         let startDate, endDate: Date?
         let past, canRespond: Bool
-        let going: Bool?
+        let ticketTypes: [TicketType]
         let prizes: [EventPrize]?
         let count: Int
     }
@@ -38,7 +37,7 @@ enum AppEvents {
             (event.registrationDeadline.map { $0 > now } ?? true)
     }
 
-    private static func identity(_ req: Request) throws -> String {
+    static func identity(_ req: Request) throws -> String {
         if let user = req.auth.get(User.self) { return try user.requireID().uuidString }
         guard req.headers.bearerAuthorization == nil else { throw Abort(.unauthorized) }
         guard let guest = req.headers.first(name: "X-Event-Guest"),
@@ -47,38 +46,23 @@ enum AppEvents {
         return "guest:" + guest
     }
 
-    private static func item(_ event: PeopleEvent, _ req: Request, _ actor: String) async throws -> Item {
+    private static func item(_ event: PeopleEvent, _ req: Request) async throws -> Item {
         let id = try event.requireID()
-        let store = try DisciplineService(db: req.db).collection("app_event_attendance")
-        let mine = try await store.findOne(["_id": id.uuidString + ":" + actor]).get()
-        let count = try await store.count(["event": id.uuidString, "going": true]).get()
+        let count = try await Tickets.orders(id, req.db).filter { $0.state == "issued" }.reduce(0) { $0 + $1.seats }
         let now = Date()
         return Item(id: id, title: event.title ?? "Event", subtitle: event.subtitle,
                     text: event.text, image: event.image, location: event.location,
                     startDate: event.startDate, endDate: event.endDate,
                     past: closed(event, now: now), canRespond: accepts(event, now: now),
-                    going: mine?["going"] as? Bool, prizes: event.prizes, count: count)
+                    ticketTypes: event.offers, prizes: event.prizes, count: count)
     }
 
     @Sendable static func list(_ req: Request) async throws -> [Item] {
-        let actor = try identity(req)
         let events = try await PeopleEvent.query(on: req.db).sort(\.$startDate).all()
         return try await events.filter(visible)
-            .asyncMap { try await item($0, req, actor) }
+            .asyncMap { try await item($0, req) }
     }
 
-    @Sendable static func respond(_ req: Request) async throws -> Item {
-        let actor = try identity(req)
-        let id = try req.parameters.require("id", as: UUID.self)
-        guard let event = try await PeopleEvent.find(id, on: req.db), visible(event) else { throw Abort(.notFound) }
-        guard accepts(event, now: Date()) else { throw Abort(.conflict) }
-        let input = try req.content.decode(Attendance.self)
-        let store = try DisciplineService(db: req.db).collection("app_event_attendance")
-        let fields: Document = ["event": id.uuidString, "going": input.going]
-        let result = try await store.upsert(["$set": fields], where: ["_id": id.uuidString + ":" + actor]).get()
-        try MongoCommentaryStore.check(result)
-        return try await item(event, req, actor)
-    }
 }
 
 // Seed once so deleting the test event in administration is permanent.

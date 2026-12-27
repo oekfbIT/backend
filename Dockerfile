@@ -79,7 +79,7 @@ RUN export DEBIAN_FRONTEND=noninteractive DEBCONF_NONINTERACTIVE_SEEN=true \
 
 COPY Sources/App/Resources/Portrait/requirements.txt /tmp/portrait-requirements.txt
 RUN python3 -m venv /opt/portrait-venv \
-    && /opt/portrait-venv/bin/pip install --no-cache-dir -r /tmp/portrait-requirements.txt \
+    && /opt/portrait-venv/bin/pip install --no-cache-dir -r /tmp/portrait-requirements.txt qrcode==8.2 reportlab==4.4.4 cryptography==46.0.5 \
     && rm /tmp/portrait-requirements.txt
 ENV PLAYER_BACKGROUND_PYTHON=/opt/portrait-venv/bin/python
 

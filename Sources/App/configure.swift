@@ -184,6 +184,7 @@ public func configure(_ app: Application) throws {
             "sec-ch-ua-mobile",
             "sec-ch-ua-platform",
             "X-Fee-Version",
+            "X-Event-Guest",
             "X-Email-Action-Token"
         ],
         allowCredentials: true

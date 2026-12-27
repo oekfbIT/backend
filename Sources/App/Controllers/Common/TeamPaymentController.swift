@@ -109,9 +109,12 @@ struct TeamPaymentController: RouteCollection {
         response.headers.replaceOrAdd(name: "Referrer-Policy", value: "no-referrer")
         let playerPayment = req.query[String.self, at: "player_payment"] == "return"
         let pool = req.query[String.self, at: "player_pool"] == "return"
-        let label = pool ? "Spielerpool-Registrierung" : playerPayment ? "Persönliche Geldstrafe" : "Guthaben aufladen"
+        let ticket = req.query[String.self, at: "ticket_event"].flatMap(UUID.init(uuidString:))
+        let label = ticket != nil ? "Eventtickets" : pool ? "Spielerpool-Registrierung" : playerPayment ? "Persönliche Geldstrafe" : "Guthaben aufladen"
         let pulseLink: String
-        if pool {
+        if let ticket {
+            pulseLink = "<p><a href=\"oekfbapp:///events?id=\(ticket.uuidString)\">Tickets in der App öffnen</a></p>"
+        } else if pool {
             pulseLink = """
             <p><a href="oekfbapp://player-pool">In der App fortsetzen</a></p>
             <p><a href="https://pitch-pulse-pro-little.base44.app/spielerkonto?pool=login">In Pulse fortsetzen</a></p>
@@ -153,7 +156,7 @@ struct TeamPaymentController: RouteCollection {
             <span class="spinner" aria-hidden="true"></span>
             <strong>Warten auf die Bestätigung in der App …</strong>
           </div>
-          <p>\(pool ? "Öffne deinen Antrag, um den Zahlungsstatus zu prüfen und die Registrierung fortzusetzen." : "Die ÖKFB App prüft deine Zahlung und aktualisiert dein Guthaben, sobald die Zahlung bestätigt ist.")</p>
+          <p>\(ticket != nil ? "Öffne das Event und gib nach bestätigter Zahlung die Namen und E-Mail-Adressen der Gäste ein." : pool ? "Öffne deinen Antrag, um den Zahlungsstatus zu prüfen und die Registrierung fortzusetzen." : "Die ÖKFB App prüft deine Zahlung und aktualisiert dein Guthaben, sobald die Zahlung bestätigt ist.")</p>
           <p class="note">Bitte nicht erneut bezahlen. Die Rückkehr von Stripe allein ist noch keine Zahlungsbestätigung.</p>
           \(pulseLink)
           <details class="note">

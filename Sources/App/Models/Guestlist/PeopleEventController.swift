@@ -53,6 +53,7 @@ final class PeopleEventController: RouteCollection {
 
     func createEvent(req: Request) throws -> EventLoopFuture<PeopleEvent> {
         let dto = try req.content.decode(PeopleEventCreateDTO.self)
+        try TicketType.validate(dto.ticketTypes)
         try dto.prizes?.forEach { try $0.validate() }
         let event = dto.toModel()
 
@@ -87,6 +88,7 @@ final class PeopleEventController: RouteCollection {
         }
 
         let dto = try req.content.decode(PeopleEventUpdateDTO.self)
+        try TicketType.validate(dto.ticketTypes)
         try dto.prizes?.forEach { try $0.validate() }
 
         return PeopleEvent.find(id, on: req.db)
@@ -102,6 +104,7 @@ final class PeopleEventController: RouteCollection {
                 if let value = dto.maxCapacity { existing.maxCapacity = value }
                 if let value = dto.isRegistrationOpen { existing.isRegistrationOpen = value }
                 if let value = dto.registrationDeadline { existing.registrationDeadline = value }
+                if let types = dto.ticketTypes { existing.ticketTypes = types }
                 if let prizes = dto.prizes { existing.prizes = prizes }
                 if let value = dto.tag { existing.tag = value }
                 if let value = dto.publicRegistrationEnabled { existing.publicRegistrationEnabled = value }
@@ -258,34 +261,16 @@ final class PeopleEventController: RouteCollection {
 
     // MARK: - Summary
 
-    func getEventSummary(req: Request) throws -> EventLoopFuture<PeopleEventSummaryDTO> {
-        guard let eventID = req.parameters.get("id", as: PeopleEvent.IDValue.self) else {
-            throw Abort(.badRequest)
-        }
-
-        return PeopleEvent.find(eventID, on: req.db)
-            .unwrap(or: Abort(.notFound))
-            .flatMap { event in
-                PeopleEventGuest.query(on: req.db)
-                    .filter(\.$event.$id == eventID)
-                    .sort(\.$created, .descending)
-                    .all()
-                    .map { guests in
-                        let activeGuests = guests.filter { $0.status != "cancelled" }
-                        let registeredPeople = activeGuests.reduce(0) { result, guest in
-                            result + (guest.numberOfPeople ?? 1)
-                        }
-
-                        return PeopleEventSummaryDTO(
-                            event: PeopleEventResponseDTO(
-                                from: event,
-                                registeredGuests: activeGuests.count,
-                                registeredPeople: registeredPeople
-                            ),
-                            guests: guests.map { PeopleEventGuestResponseDTO(from: $0) }
-                        )
-                    }
-            }
+    func getEventSummary(req: Request) async throws -> PeopleEventSummaryDTO {
+        let id = try req.parameters.require("id", as: UUID.self)
+        guard let event = try await PeopleEvent.find(id, on: req.db) else { throw Abort(.notFound) }
+        let guests = try await PeopleEventGuest.query(on: req.db).filter(\.$event.$id == id).sort(\.$created, .descending).all()
+        let active = guests.filter { $0.status != "cancelled" }
+        let orders = try await Tickets.orders(id, req.db).filter { $0.state == "issued" }
+        return PeopleEventSummaryDTO(event: PeopleEventResponseDTO(from: event, registeredGuests: active.count,
+            registeredPeople: orders.reduce(0) { $0 + $1.seats } + active.reduce(0) { $0 + ($1.numberOfPeople ?? 1) }),
+            guests: guests.map { PeopleEventGuestResponseDTO(from: $0) },
+            tickets: orders.flatMap { order in order.active.map { Tickets.Entry(name: $0.name, email: $0.email, type: order.offer.name, order: order._id) } })
     }
 
     func getAllEventsWithCounts(req: Request) throws -> EventLoopFuture<[PeopleEventResponseDTO]> {
@@ -300,12 +285,15 @@ final class PeopleEventController: RouteCollection {
                         )
                     }
 
+                    let issued = req.eventLoop.makeFutureWithTask {
+                        try await Tickets.orders(eventID, req.db).filter { $0.state == "issued" }.reduce(0) { $0 + $1.seats }
+                    }
                     return PeopleEventGuest.query(on: req.db)
                         .filter(\.$event.$id == eventID)
-                        .all()
-                        .map { guests in
+                        .all().and(issued)
+                        .map { guests, ticketCount in
                             let activeGuests = guests.filter { $0.status != "cancelled" }
-                            let registeredPeople = activeGuests.reduce(0) { result, guest in
+                            let registeredPeople = ticketCount + activeGuests.reduce(0) { result, guest in
                                 result + (guest.numberOfPeople ?? 1)
                             }
 
@@ -358,11 +346,12 @@ final class PeopleEventController: RouteCollection {
         for eventID: PeopleEvent.IDValue,
         req: Request
     ) -> EventLoopFuture<Int> {
-        PeopleEventGuest.query(on: req.db)
+        let tickets = req.eventLoop.makeFutureWithTask { try await Tickets.reserved(eventID, req.db) }
+        return PeopleEventGuest.query(on: req.db)
             .filter(\.$event.$id == eventID)
-            .all()
-            .map { guests in
-                guests
+            .all().and(tickets)
+            .map { guests, held in
+                held + guests
                     .filter { $0.status != "cancelled" }
                     .reduce(0) { result, guest in
                         result + (guest.numberOfPeople ?? 1)
@@ -376,4 +365,5 @@ final class PeopleEventController: RouteCollection {
 struct PeopleEventSummaryDTO: Content {
     var event: PeopleEventResponseDTO
     var guests: [PeopleEventGuestResponseDTO]
+    var tickets: [Tickets.Entry]
 }
