@@ -17,7 +17,7 @@ extension AppController {
 
         news.get("all", use: getAllNews)
         news.get("strafsenat", use: getStrafsenatNews)
-        news.get(":id", use: getNewsByID)
+        news.get(":id", use: ArticleViews.detail)
     }
 
     // 1️⃣ GET /app/news/all
@@ -36,18 +36,5 @@ extension AppController {
             }
             .sort(\.$created, .descending)
             .all()
-    }
-
-    // 3️⃣ GET /app/news/:id
-    func getNewsByID(req: Request) async throws -> NewsItem {
-        guard let id = req.parameters.get("id", as: UUID.self) else {
-            throw Abort(.badRequest, reason: "Missing or invalid news ID.")
-        }
-
-        guard let news = try await NewsItem.find(id, on: req.db) else {
-            throw Abort(.notFound, reason: "News item not found.")
-        }
-
-        return news
     }
 }

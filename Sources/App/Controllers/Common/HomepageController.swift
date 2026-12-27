@@ -22,7 +22,7 @@ final class HomepageController: RouteCollection {
         route.get("homepage", "clubs", ":id", use: fetchClub)
         route.get("homepage", "clubs", "players", ":playerID", use: fetchPlayerDetail)
         route.get(":id", "homepage", "news", use: fetchLeagueNews)
-        route.get("homepage", "news", ":newsItemID", use: fetchNewsItem)
+        route.get("homepage", "news", ":id", use: ArticleViews.detail)
         route.get("homepage", "season", ":seasonID", use: fetchNewsItem)
 
         route.get("homepage", ":id", "tabelle", use: getLeagueTable)

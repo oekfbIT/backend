@@ -30,7 +30,8 @@ final class ClientController: RouteCollection {
         route.get("sponsors", use: fetchSponsors)
         route.get("team", ":id", "sponsors", use: TeamSponsorRoutes.publicSponsors)
         route.get("appversion", use: fetchMinimumAppVersion)
-        route.get("news", "detail", ":id", use: fetchNewsItem)
+        route.post("news", ":id", "views", use: ArticleViews.record)
+        route.get("news", "detail", ":id", use: ArticleViews.detail)
         route.get("matches", "league", ":code", use: fetchFirstSeasonMatches)
         // First, define a route that fetches a single match by its ID and includes the events:
         route.get("match", "detail", ":id", use: fetchMatch)
@@ -224,15 +225,6 @@ final class ClientController: RouteCollection {
             .sort(\.$created, .descending)
             .range(..<per)
             .all()
-    }
-    
-    // MARK: News Detail
-    func fetchNewsItem(req: Request) throws -> EventLoopFuture<NewsItem> {
-        guard let newsItemID = req.parameters.get("id", as: UUID.self) else {
-            throw Abort(.badRequest, reason: "Invalid or missing news item ID")
-        }
-        return NewsItem.find(newsItemID, on: req.db)
-            .unwrap(or: Abort(.notFound, reason: "News item not found"))
     }
     
     // MARK: Gameday
