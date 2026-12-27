@@ -66,7 +66,7 @@ enum VideoPlayback {
     }
 
     static func openMatch(_ req: Request, source: Source) async throws -> HTTPStatus {
-        let id = try req.parameters.require("id", as: UUID.self)
+        let id = try req.parameters.require("matchId", as: UUID.self)
         return try await increment(req, kind: .detail, id: id, source: source)
     }
 
