@@ -8,7 +8,7 @@ enum HomeFeed {
     static let settings = "app_home_feed_settings"
 
     enum Kind: String, Content, CaseIterable {
-        case news, highlights, players, teams, sponsor, preview, report, recap, matchReport = "match_report"
+        case news, highlights, players, teams, sponsor, preview, report, recap
     }
 
     struct Item: Content {
@@ -193,10 +193,16 @@ enum HomeFeed {
               let season = try await Season.find(sid, on: req.db), let league = season.$league.id,
               try await League.find(league, on: req.db)?.visibility == true else { throw Abort(.notFound) }
         let target = "season:\(sid):gameday:\(match.details.gameday)"
-        guard let article = try await store(req.db).article(CommentaryJobService.articleID(target: target)),
-              let newsID = article.publishedNewsID, let news = try await NewsItem.find(newsID, on: req.db),
-              let date = news.created, date <= Date(),
-              let report = article.publishedReports?.first(where: { $0.matches(match) }) else { throw Abort(.notFound) }
+        let repository = store(req.db)
+        // New weekly publications supersede the standalone historical snapshot.
+        let article = try await repository.article(CommentaryJobService.articleID(target: target))
+        if let reports = article?.publishedReports {
+            guard let report = reports.first(where: { $0.matches(match) }) else { throw Abort(.notFound) }
+            return report
+        }
+        guard let report = try await repository.collection("match_detail_reports")
+            .findOne(["_id": id.uuidString], as: IndividualReport.self).get(),
+              report.matches(match) else { throw Abort(.notFound) }
         return report
     }
 
@@ -273,29 +279,7 @@ enum HomeFeed {
                         leagueId: nil, title: published.title,
                         items: [.init(id: matchID, title: published.title, subtitle: excerpt)])
         }
-        var matchPosts: [Post] = []
-        if req.query[Bool.self, at: "include_match_reports"] == true {
-            let snapshots = reports.flatMap { $0.publishedReports ?? [] }
-            if !snapshots.isEmpty {
-                let ids = snapshots.map(\.id)
-                let fixtures = try await Match.query(on: req.db).filter(\.$id ~~ ids).with(\.$season).all()
-                let byID = Dictionary(uniqueKeysWithValues: fixtures.compactMap { m in m.id.map { ($0, m) } })
-                for article in reports {
-                    guard let newsID = article.publishedNewsID,
-                          let date = news.first(where: { $0.id == newsID })?.created else { continue }
-                    for snapshot in article.publishedReports ?? [] {
-                        guard let match = byID[snapshot.id], snapshot.matches(match),
-                              let lid = match.season?.$league.id, visibleIDs.contains(lid),
-                              league == nil || league == lid else { continue }
-                        matchPosts.append(.init(id: "match-report:" + snapshot.id.uuidString, kind: .matchReport,
-                            date: date, leagueId: lid, title: snapshot.title,
-                            items: [.init(id: snapshot.id, title: snapshot.title,
-                                subtitle: previewExcerpt(snapshot.text, title: snapshot.title))]))
-                    }
-                }
-            }
-        }
-        let ordered = (saved + articles + previewPosts + matchPosts).sorted {
+        let ordered = (saved + articles + previewPosts).sorted {
             if $0.date != $1.date { return $0.date > $1.date }
             if $0.kind != $1.kind { return $0.kind.rawValue < $1.kind.rawValue }
             return $0.id < $1.id
