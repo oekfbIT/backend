@@ -88,7 +88,7 @@ extension AppController {
         // Keep the completion requirement on the link across resends and address corrections.
         try await DisciplineService(db: req.db).insertOnce(PlayerAccounts.links, id: id,
             fields: ["userId": UUID().uuidString, "registration": true])
-        try await player.create(on: req.db)
+        try await ClubMembership.create(player, on: req.db)
         let saved = try await createRegistrationInvoice(for: player, req: req, fees: fees).get()
         do {
             try await PlayerAccounts.send(req, player: saved, email: email, change: false)

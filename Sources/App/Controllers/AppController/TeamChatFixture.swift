@@ -43,28 +43,30 @@ extension TeamChat {
     }
 
     static func selfManagedLineup(_ team: UUID, req: Request) async throws -> Bool {
-        let row = try await store(req).collection(settings).findOne(["_id": team.uuidString]).get()
+        let root = try await ClubEntry.find(team, on: req.db)?.root ?? team
+        let row = try await store(req).collection(settings).findOne(["_id": root.uuidString]).get()
         return row?["selfManaged"] as? Bool ?? false
     }
 
     @Sendable static func lineupSettings(_ req: Request) async throws -> LineupSettings {
-        let m = try await member(req, requireEnabled: false)
+        let m = try await member(req, requireEnabled: false, competition: true)
         guard try req.auth.require(User.self).type == .team else { throw Abort(.forbidden) }
         return try await LineupSettings(selfManaged: selfManagedLineup(m.team, req: req))
     }
 
     @Sendable static func updateLineupSettings(_ req: Request) async throws -> LineupSettings {
-        let m = try await member(req, requireEnabled: false)
+        let m = try await member(req, requireEnabled: false, competition: true)
         guard try req.auth.require(User.self).type == .team else { throw Abort(.forbidden) }
         let input = try req.content.decode(LineupSettings.self)
+        let root = try await ClubEntry.find(m.team, on: req.db)?.root ?? m.team
         let result = try await store(req).collection(settings)
-            .upsert(["$set": ["selfManaged": input.selfManaged] as Document], where: ["_id": m.team.uuidString]).get()
+            .upsert(["$set": ["selfManaged": input.selfManaged] as Document], where: ["_id": root.uuidString]).get()
         try MongoCommentaryStore.check(result)
         return input
     }
 
     @Sendable static func nextMatch(_ req: Request) async throws -> NextMatch {
-        let m = try await member(req, requireEnabled: false)
+        let m = try await member(req, requireEnabled: false, competition: true)
         let requestedID = req.query[UUID.self, at: "match_id"]
         guard let match = try await DisciplinarySuspensions(db: req.db).nextFixture(for: m.team),
               let date = match.details.date else { return NextMatch(fixture: nil) }
@@ -115,7 +117,7 @@ extension TeamChat {
     }
 
     @Sendable static func joinNextMatch(_ req: Request) async throws -> HTTPStatus {
-        _ = try await member(req, requireEnabled: false)
+        _ = try await member(req, requireEnabled: false, competition: true)
         return try await PlayerAccounts.edit(req, number: nil, joinOnly: true)
     }
 }

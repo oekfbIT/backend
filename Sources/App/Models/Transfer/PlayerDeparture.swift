@@ -62,6 +62,9 @@ extension PlayerAccounts {
     @Sendable static func leaveTeam(_ req: Request) async throws -> HTTPStatus {
         try PlayerTransferRollout.requireEnabled()
         let input = try req.content.decode(DepartureRequest.self)
+        let (_, current) = try await owner(req)
+        if current.$team.id == nil, let previous = current.lastDepartureID,
+           try await PlayerDeparture.find(previous, on: req.db)?.teamID == input.teamId { return .noContent }
         let owner = try await teamPlayer(req, teamID: input.teamId)
         return try await departPlayer(try owner.requireID(), input: input, manager: false, req: req)
     }
@@ -109,17 +112,7 @@ extension PlayerAccounts {
                 to: ["$set": ["status": "withdrawn"] as Document]
             ).get()
             try MongoCommentaryStore.check(cancelled)
-            // Remove upcoming lineup entries without modifying completed match history.
-            let matches = try DisciplineService(db: db).collection(Match.schema)
-            for (teamKey, side) in [("homeTeam", "homeBlanket"), ("awayTeam", "awayBlanket")] {
-                let reply = try await matches.updateMany(where: [teamKey: input.teamId.uuidString, "status": GameStatus.pending.rawValue,
-                    "details.date": ["$gt": Date()] as Document], to: ["$pull": ["\(side).players": ["id": id.uuidString] as Document] as Document]).get()
-                try MongoCommentaryStore.check(reply)
-            }
-            if team.captain.flatMap(UUID.init(uuidString:)) == id {
-                team.captain = nil
-                try await team.update(on: db)
-            }
+            try await clearUpcoming(player, on: db)
             try await DisciplineService(db: db).closeDepartureCases(playerID: id, teamID: input.teamId, actor: req.auth.require(User.self).requireID())
             try await freezeOthers(player, on: db)
             player.$team.id = nil

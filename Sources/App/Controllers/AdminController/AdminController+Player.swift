@@ -247,7 +247,7 @@ extension AdminController {
             blockdate: nil
         )
 
-        try await player.save(on: req.db)
+        try await ClubMembership.create(player, on: req.db)
         return player
     }
 
@@ -266,7 +266,12 @@ extension AdminController {
             try await PlayerAccounts.requireNewSID(sid, on: req.db)
             player.sid = sid
         }
-        if let teamId = patch.teamId { player.$team.id = teamId }
+        if let teamId = patch.teamId, teamId != player.$team.id {
+            guard player.playerIdentityID == nil, try await ClubEntry.find(teamId, on: req.db) == nil else {
+                throw Abort(.conflict, reason: "Bitte die Transferfunktion verwenden.")
+            }
+            player.$team.id = teamId
+        }
 
         if let image = patch.image { player.image = image }
         if let email = patch.email {
@@ -304,7 +309,7 @@ extension AdminController {
         if patch.blockdate != nil || patch.eligibility == .Gesperrt {
             try await suspensions.importLegacy(player)
         }
-        try await player.save(on: req.db)
+        try await ClubMembership.savePlayer(player, on: req.db, decision: true)
         if patch.eligibility != nil {
             let id = try player.requireID()
             try await suspensions.synchronize(playerId: id)
@@ -330,7 +335,7 @@ extension AdminController {
         player.identification = ""
         player.nameLower = player.name.lowercased()
 
-        try await player.save(on: req.db)
+        try await ClubMembership.savePlayer(player, on: req.db, decision: true)
         if changed { await MembershipNotice.requestDocuments(player, req: req) }
         return .ok
     }

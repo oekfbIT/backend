@@ -202,7 +202,7 @@ extension AppController {
 
         if let bank = payload.bank { player.bank = bank }
 
-        try await player.save(on: req.db)
+        try await ClubMembership.savePlayer(player, on: req.db)
         return .ok // 200, empty body
     }
 

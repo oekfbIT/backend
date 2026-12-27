@@ -423,7 +423,7 @@ enum PlayerAccounts {
         if link.change { try await user.update(on: req.db) }
         else { try await user.create(on: req.db) }
         player.email = user.email
-        try await player.update(on: req.db)
+        try await ClubMembership.savePlayer(player, on: req.db)
         if let previous { await AccountNotice.credentials(previous: previous, current: user.email, req: req) }
         return .noContent
     }

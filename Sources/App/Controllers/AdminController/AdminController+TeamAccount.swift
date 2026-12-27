@@ -149,12 +149,27 @@ extension AdminController {
 
     private func replaceTeamAccount(req: Request, team: Team, userId: UUID, account: TeamAccountResponse) async throws -> TeamAccountResponse {
         let previousId = team.$user.id
-        var result = TeamAccountResponse(user: account.user, teams: (account.teams + [try accountTeamSummary(team)])
+        let entries = try await ClubMembership.teams(team.requireID(), on: req.db)
+        let affected = entries.isEmpty ? [team] : entries
+        var result = try TeamAccountResponse(user: account.user, teams: (account.teams + affected.map(accountTeamSummary))
             .sorted { $0.name < $1.name })
-        // Persist the new owner first: cleanup must never leave this team without an owner.
-        team.$user.id = userId
-        team.usrpass = nil
-        try await team.save(on: req.db)
+        if entries.isEmpty {
+            team.$user.id = userId
+            team.usrpass = nil
+            try await team.save(on: req.db)
+        } else {
+            try await req.db.transaction { db async throws -> Void in
+                let current = try await ClubMembership.teams(team.requireID(), on: db)
+                guard current.count == affected.count, current.allSatisfy({ $0.$user.id == previousId }) else {
+                    throw ClubMembership.conflict
+                }
+                for entry in current {
+                    entry.$user.id = userId
+                    entry.usrpass = nil
+                    try await entry.save(on: db)
+                }
+            }
+        }
 
         var deleted = false
         var cleanupPending = false

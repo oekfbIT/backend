@@ -124,7 +124,7 @@ enum TeamChat {
         group.post("messages", ":message", "like", use: like)
         group.post("messages", ":message", "rsvp", use: rsvp)
     }
-    static func member(_ req: Request, requireEnabled: Bool = true) async throws -> Member {
+    static func member(_ req: Request, requireEnabled: Bool = true, competition: Bool = false) async throws -> Member {
         let teamID = try req.parameters.require("teamId", as: UUID.self)
         let user = try req.auth.require(User.self)
         let uid = try user.requireID().uuidString
@@ -132,11 +132,20 @@ enum TeamChat {
         if user.type == .player {
             let player = try await PlayerAccounts.teamPlayer(req, teamID: teamID)
             guard !player.isFrozen, player.$team.id == teamID else { throw Abort(.forbidden) }
+            if !competition { return try await sharedPlayerMember(player, teamID: teamID, userID: uid, req: req) }
             return try await playerMember(player, teamID: teamID, userID: uid, on: req.db)
         }
         guard user.type == .team, let team = try await Team.find(teamID, on: req.db), team.$user.id == user.id else { throw Abort(.forbidden) }
-        return Member(team: teamID, user: uid, name: team.teamName, image: team.logo)
+        let profile = competition ? team : try await ClubMembership.primary(team, on: req.db)
+        return try Member(team: profile.requireID(), user: uid, name: profile.teamName, image: profile.logo)
     }
+    static func sharedPlayerMember(_ player: Player, teamID: UUID, userID: String, req: Request) async throws -> Member {
+        guard let entry = try await Team.find(teamID, on: req.db) else { throw Abort(.forbidden) }
+        let root = try await ClubMembership.primary(entry, on: req.db)
+        let primary = root.id == teamID ? player : try await PlayerAccounts.teamPlayer(req, teamID: root.requireID())
+        return try await playerMember(primary, teamID: root.requireID(), userID: userID, on: req.db)
+    }
+
     static func playerMember(_ player: Player, teamID: UUID, userID: String, on db: Database) async throws -> Member {
         let joinedAt: Date?
         if let recorded = player.teamJoinedAt {
@@ -164,7 +173,7 @@ enum TeamChat {
     }
 
     @Sendable static func roster(_ req: Request) async throws -> [RosterPlayer] {
-        let access = try await member(req, requireEnabled: false)
+        let access = try await member(req, requireEnabled: false, competition: true)
         let players = try await Player.query(on: req.db)
             .filter(\.$team.$id == access.team)
             .filter(\.$frozenHistoryTargetID == nil)

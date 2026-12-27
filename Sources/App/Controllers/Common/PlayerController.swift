@@ -53,7 +53,7 @@ final class PlayerController: RouteCollection {
                 player.frozenHistoryTargetID = nil
                 player.sid = player.sid.trimmingCharacters(in: .whitespacesAndNewlines)
                 try await PlayerAccounts.requireNewSID(player.sid, on: req.db)
-                try await player.create(on: req.db)
+                try await ClubMembership.create(player, on: req.db)
             }.flatMap {
                 // Fetch the player again to access its properties, especially the $team relation
                 Player.find(player.id, on: req.db).flatMap { savedPlayer in
@@ -165,7 +165,7 @@ final class PlayerController: RouteCollection {
                 player.image = ""
                 player.identification = ""
                 return req.eventLoop.makeFutureWithTask {
-                    try await player.save(on: req.db)
+                    try await ClubMembership.savePlayer(player, on: req.db, decision: true)
                     if changed { await MembershipNotice.requestDocuments(player, req: req) }
                     return .ok
                 }
@@ -214,7 +214,7 @@ final class PlayerController: RouteCollection {
                 guard player.eligibility != eligibility else { return req.eventLoop.makeSucceededFuture(player.asPublic()) }
                 player.eligibility = eligibility
                 return req.eventLoop.makeFutureWithTask {
-                    try await player.save(on: req.db)
+                    try await ClubMembership.savePlayer(player, on: req.db, decision: true)
                     await MembershipNotice.eligibility(player, req: req)
                     let recipient = (player.email ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                     if !recipient.isEmpty {
@@ -239,7 +239,10 @@ final class PlayerController: RouteCollection {
             .unwrap(or: Abort(.notFound))
             .flatMap { player in
                 player.number = newNumber
-                return player.save(on: req.db).map { player.asPublic() }
+                return req.eventLoop.makeFutureWithTask {
+                    try await ClubMembership.savePlayer(player, on: req.db)
+                    return player.asPublic()
+                }
             }
     }
 

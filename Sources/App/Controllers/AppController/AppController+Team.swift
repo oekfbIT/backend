@@ -85,12 +85,12 @@ extension AppController {
                     .all()
                 for captain in currentCaptains where captain.id != playerID {
                     captain.isCaptain = false
-                    try await captain.save(on: database)
+                    try await ClubMembership.savePlayer(captain, on: database)
                 }
             }
             if let bank = body.bank { player.bank = bank }
             if let isCaptain = body.isCaptain { player.isCaptain = isCaptain }
-            try await player.save(on: database)
+            try await ClubMembership.savePlayer(player, on: database)
         }
         return player.asPublic()
     }
@@ -118,7 +118,7 @@ extension AppController {
         ).get()
 
         team.coverimg = url
-        try await team.save(on: req.db)
+        try await ClubMembership.saveProfile(team, on: req.db)
         return TeamFotoResponse(coverimg: url)
     }
 
@@ -395,7 +395,7 @@ extension AppController {
 
         team.coach = updatedCoach
 
-        try await team.save(on: req.db)
+        try await ClubMembership.saveProfile(team, on: req.db)
         return .ok
     }
 
@@ -560,7 +560,7 @@ extension AppController {
 
         team.altCoach = updatedAltCoach
 
-        try await team.save(on: req.db)
+        try await ClubMembership.saveProfile(team, on: req.db)
         return .ok
     }
 
@@ -592,7 +592,7 @@ extension AppController {
             image: image,
             nationality: nationality == "" ? nil : nationality
         )
-        try await team.save(on: req.db)
+        try await ClubMembership.saveProfile(team, on: req.db)
         return .ok
     }
 
@@ -600,7 +600,7 @@ extension AppController {
         let teamID = try req.parameters.require("teamID", as: UUID.self)
         let team = try await ApplicationAccess.requireTeam(teamID, req: req)
         team.president = nil
-        try await team.save(on: req.db)
+        try await ClubMembership.saveProfile(team, on: req.db)
         return .noContent
     }
 

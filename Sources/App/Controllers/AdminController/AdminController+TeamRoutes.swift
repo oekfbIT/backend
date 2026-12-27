@@ -49,6 +49,8 @@ extension AdminController {
         // PATCH /admin/teams/:id
         // -> Patch-style update using Mergeable.
         teams.patch(":id", use: patchTeam)
+        teams.grouped(PermissionMiddleware(.teamsUpdate), PermissionMiddleware(.playersUpdate), PermissionMiddleware(.playersCreate))
+            .post(":id", "club", use: configureClub)
 
         // POST /admin/teams/:id/topup
         // -> Add amount to team balance.
@@ -364,7 +366,7 @@ extension AdminController {
             team.teamNameLower = n.lowercased()
         }
 
-        try await team.save(on: req.db)
+        try await ClubMembership.saveProfile(team, on: req.db)
         return team
     }
 
@@ -608,7 +610,7 @@ extension AdminController {
         player.bank = false
         player.transferred = false
 
-        try await player.save(on: req.db)
+        try await ClubMembership.create(player, on: req.db)
         return player
     }
 
@@ -827,7 +829,7 @@ extension AdminController {
         let url = try await firebaseManager.uploadFile(file: body.logo, to: path).get()
 
         team.logo = url
-        try await team.save(on: req.db)
+        try await ClubMembership.saveProfile(team, on: req.db)
         return team
     }
 
@@ -850,7 +852,7 @@ extension AdminController {
         let url = try await firebaseManager.uploadFile(file: body.coverimg, to: path).get()
 
         team.coverimg = url
-        try await team.save(on: req.db)
+        try await ClubMembership.saveProfile(team, on: req.db)
         return team
     }
 }

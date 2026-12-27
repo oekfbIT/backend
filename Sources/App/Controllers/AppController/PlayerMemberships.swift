@@ -65,7 +65,7 @@ extension PlayerAccounts {
             try await requireNewSID(copy.sid, on: db)
         }
         copy.teamJoinedAt = Date()
-        try await copy.create(on: db)
+        try await ClubMembership.create(copy, on: db)
     }
 
     static func requireNewSID(_ sid: String, on db: Database) async throws {
@@ -74,9 +74,37 @@ extension PlayerAccounts {
         }
     }
 
+    static func clearUpcoming(_ player: Player, on db: Database) async throws {
+        guard let teamID = player.$team.id else { return }
+        let id = try player.requireID()
+        let matches = try DisciplineService(db: db).collection(Match.schema)
+        for (teamKey, side) in [("homeTeam", "homeBlanket"), ("awayTeam", "awayBlanket")] {
+            let filter: Document = [teamKey: teamID.uuidString, "status": GameStatus.pending.rawValue,
+                "details.date": ["$gt": Date()] as Document, "\(side).players.id": id.uuidString]
+            let reply = try await matches.updateMany(where: filter,
+                to: ["$pull": ["\(side).players": ["id": id.uuidString] as Document] as Document]).get()
+            try MongoCommentaryStore.check(reply)
+        }
+        if let team = try await Team.find(teamID, on: db), team.captain.flatMap(UUID.init(uuidString:)) == id {
+            team.captain = nil
+            try await team.update(on: db)
+        }
+    }
+
     static func freezeOthers(_ player: Player, on db: Database) async throws {
         let target = try player.requireID()
         for other in try await registrations(player, on: db) where other.id != target && other.frozenHistoryTargetID != target {
+            if !other.isFrozen {
+                try await clearUpcoming(other, on: db)
+                let id = try other.requireID()
+                let requests = try await Transfer.query(on: db).filter(\.$player == id).filter(\.$status == .warten).all()
+                for request in requests {
+                    try await SeasonTransfers.releasePendingReservation(for: request, on: db)
+                    request.status = .abgelaufen
+                    try await request.update(on: db)
+                }
+                try await Recruiting.expirePending(for: id, on: db)
+            }
             other.frozenHistoryTargetID = target
             try await other.update(on: db)
         }

@@ -108,10 +108,13 @@ enum TeamInventory {
         if user.type == .player {
             let player = try await PlayerAccounts.teamPlayer(req, teamID: id)
             guard !player.isFrozen, player.$team.id == id, let team = try await Team.find(id, on: req.db) else { throw Abort(.forbidden) }
-            return try Access(team: team, person: Holder(id: player.requireID().uuidString, name: player.name, quantity: 0), manager: false)
+            let root = try await ClubMembership.primary(team, on: req.db)
+            let holder = root.id == id ? player : try await PlayerAccounts.teamPlayer(req, teamID: root.requireID())
+            return try Access(team: root, person: Holder(id: holder.requireID().uuidString, name: holder.name, quantity: 0), manager: false)
         }
         guard user.type == .team, let team = try await Team.find(id, on: req.db), team.$user.id == user.id else { throw Abort(.forbidden) }
-        return try Access(team: team, person: Holder(id: user.requireID().uuidString, name: team.teamName, quantity: 0), manager: true)
+        let root = try await ClubMembership.primary(team, on: req.db)
+        return try Access(team: root, person: Holder(id: user.requireID().uuidString, name: root.teamName, quantity: 0), manager: true)
     }
 
     static func documentStore(_ req: Request) -> DisciplineService { DisciplineService(db: req.db) }

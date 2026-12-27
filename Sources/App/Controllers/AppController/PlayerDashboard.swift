@@ -75,7 +75,7 @@ extension PlayerAccounts {
         let activeIDs = memberships.isEmpty ? [id] : memberships.filter { !$0.frozen }.map(\.id)
         var chatUnread = 0
         if TeamChat.enabled, let teamID = player.$team.id {
-            if let member = try? await TeamChat.playerMember(player, teamID: teamID, userID: user.requireID().uuidString, on: req.db) {
+            if let member = try? await TeamChat.sharedPlayerMember(player, teamID: teamID, userID: user.requireID().uuidString, req: req) {
                 chatUnread = (try? await TeamChat.unread(member, req: req)) ?? 0
             }
         }
