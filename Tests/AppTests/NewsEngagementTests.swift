@@ -15,6 +15,8 @@ final class NewsEngagementTests: XCTestCase {
             author: .init(name: "FC · Administration", image: "logo"), text: "Hello", created: Date())
         let json = try JSONEncoder().encode(NewsEngagement.Comment(entry))
         let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: json) as? [String: Any])
+        XCTAssertEqual(NewsEngagement.Comment(entry, viewer: "private").mine, true)
+        XCTAssertEqual(NewsEngagement.Comment(entry, viewer: "another").mine, false)
         XCTAssertEqual(Set(fields.keys), ["id", "author", "text", "created"])
     }
 }
@@ -29,6 +31,9 @@ extension NewsEngagementTests {
         let app = Application(.testing)
         defer { app.shutdown() }
         AppController(path: "app").setupNewsRoutes(on: app.grouped("app"))
+        try app.test(.DELETE, "app/news/\(UUID())/comments/example") { response in
+            XCTAssertEqual(response.status, .unauthorized)
+        }
         try app.test(.POST, "app/news/\(UUID())/comments") { response in
             XCTAssertEqual(response.status, .unauthorized)
         }
@@ -104,5 +109,13 @@ extension NewsEngagementTests {
         let older = try await NewsEngagement.list(req)
         XCTAssertEqual(older.items.map(\.id), [first.id])
         XCTAssertNil(older.next)
+        req.parameters.set("commentID", to: first.id)
+        do { _ = try await NewsEngagement.remove(req); XCTFail("Deleted another user's comment") }
+        catch let error as Abort { XCTAssertEqual(error.status, .notFound) }
+        req.auth.login(lead)
+        let status = try await NewsEngagement.remove(req)
+        XCTAssertEqual(status, .noContent)
+        let remaining = try await NewsEngagement.list(req)
+        XCTAssertTrue(remaining.items.isEmpty)
     }
 }

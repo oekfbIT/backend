@@ -12,6 +12,7 @@ enum NewsEngagement {
         article.get("engagement", use: summary)
         article.put("like", use: like)
         article.get("comments", use: list)
+        article.grouped(User.guardMiddleware()).delete("comments", ":commentID", use: remove)
         article.grouped(User.guardMiddleware()).on(.POST, "comments", body: .collect(maxSize: "16kb"), use: post)
     }
 
@@ -39,7 +40,9 @@ enum NewsEngagement {
         let author: Author
         let text: String
         let created: Date
-        init(_ entry: Entry) {
+        let mine: Bool?
+        init(_ entry: Entry, viewer: String? = nil) {
+            mine = viewer.map { $0 == entry.user }
             id = entry._id
             author = entry.author
             text = entry.text
@@ -135,7 +138,20 @@ enum NewsEngagement {
         let collection = try DisciplineService(db: req.db).collection(comments)
         let result = try await collection.upsert(["$setOnInsert": try BSONEncoder().encode(entry)], where: ["_id": id]).get()
         try MongoCommentaryStore.check(result)
-        return Comment(entry)
+        return Comment(entry, viewer: entry.user)
+    }
+
+    @Sendable static func remove(_ req: Request) async throws -> HTTPStatus {
+        _ = try req.auth.require(User.self)
+        let article = try await articleID(req)
+        let id = try req.parameters.require("commentID")
+        let filter: Document = ["_id": id, "article": article, "user": try actor(req)]
+        let result = try await DisciplineService(db: req.db).collection(comments).deleteOne(where: filter).get()
+        guard result.ok == 1, result.writeConcernError == nil, (result.writeErrors ?? []).isEmpty else {
+            throw Abort(.internalServerError)
+        }
+        guard result.deletes == 1 else { throw Abort(.notFound) }
+        return .noContent
     }
 
     @Sendable static func list(_ req: Request) async throws -> Page {
@@ -146,7 +162,8 @@ enum NewsEngagement {
         }
         let rows = try await DisciplineService(db: req.db).collection(comments)
             .find(query, as: Entry.self).sort(["_id": -1]).limit(31).allResults().get()
-        let items = rows.prefix(30).map(Comment.init)
+        let viewer = req.auth.get(User.self) == nil ? nil : try actor(req)
+        let items = rows.prefix(30).map { Comment($0, viewer: viewer) }
         return Page(items: items, next: rows.count > 30 ? items.last?.id : nil)
     }
 }
