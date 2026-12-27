@@ -804,7 +804,26 @@ extension ClientController {
                     .playersBlockedForNextFixture([playerID], team: teamID).contains(playerID)
             }
         }
-        return playerF.and(seasonsF).and(statsF).and(eventsF).and(blockedF).map { combined, blocked in
+        // Keep legacy requests unchanged. Optional data must not block profile access.
+        let extras = playerF.flatMap { player in
+            req.eventLoop.makeFutureWithTask { () -> (Bool?, Bool?, [PlayerAccounts.Membership]?) in
+                guard (try? req.query.get(String.self, at: "includeProfile")) == "1" else {
+                    return (nil, nil, nil)
+                }
+                let links = try? await PlayerAccounts.memberships(player, on: req.db)
+                    .filter { !$0.frozen && $0.id != playerID && $0.team != nil }
+                do {
+                    let open = try await SeasonTransfers.isOpen(on: req.db)
+                    let status = try await SeasonTransfers.profileStatus(for: player, windowOpen: open, on: req.db)
+                    return (status.used, status.transferable, links)
+                } catch {
+                    req.logger.warning("Player transfer status unavailable")
+                    return (nil, nil, links)
+                }
+            }
+        }
+        return playerF.and(seasonsF).and(statsF).and(eventsF).and(blockedF).and(extras).map { result, details in
+            let (combined, blocked) = result
             let ((playerAndSeasons, stats), events) = combined
             let (player, seasons) = playerAndSeasons
 
@@ -821,7 +840,10 @@ extension ClientController {
                 status: player.status,
                 isCaptain: player.isCaptain,
                 allstats: stats.all,
-                seasonstats: stats.season
+                seasonstats: stats.season,
+                seasonTransferUsed: details.0,
+                transferable: details.1,
+                linkedProfiles: details.2
             )
 
             return PlayerDetailResponse(

@@ -614,6 +614,9 @@ struct PublicPlayer: Content, Codable {
     var isCaptain: Bool?
     var allstats: PlayerStats?
     var seasonstats: PlayerStats?
+    var seasonTransferUsed: Bool?
+    var transferable: Bool?
+    var linkedProfiles: [PlayerAccounts.Membership]?
 }
 
 
