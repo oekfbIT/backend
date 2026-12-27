@@ -19,6 +19,7 @@ extension AppController {
     func setupAccountRoutes(on route: RoutesBuilder) {
         let account = route.grouped("account")
         account.get(use: getAccount)
+        account.get("teams", use: managedTeams)
         account.patch("email", use: updateAccountEmail)
         account.patch("password", use: updateAccountPassword)
     }
@@ -39,6 +40,13 @@ extension AppController {
         try await user.save(on: req.db)
         await AccountNotice.credentials(previous: user.email, current: user.email, passwordChanged: true, req: req)
         return .ok
+    }
+
+    func managedTeams(req: Request) async throws -> [PlayerAccounts.Club] {
+        let user = try req.auth.require(User.self)
+        guard user.type == .team else { throw Abort(.forbidden) }
+        return try await Team.query(on: req.db).filter(\.$user.$id == user.requireID())
+            .all().map(PlayerAccounts.Club.init)
     }
 
     func getAccount(req: Request) throws -> User.Public {

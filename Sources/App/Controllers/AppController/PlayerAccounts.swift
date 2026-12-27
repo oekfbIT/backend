@@ -26,6 +26,7 @@ enum PlayerAccounts {
         account.post(":id", "invite", use: invite)
         account.get("me", use: profile)
         account.get("dashboard", use: dashboard)
+        account.get("registrations", ":id", "stats", use: registrationStats)
         account.patch("health", use: updateHealth)
         account.get("disciplinary-payment", use: disciplinaryPayment)
         account.post("disciplinary-payment", use: startDisciplinaryPayment)
@@ -45,6 +46,8 @@ enum PlayerAccounts {
         let expires: Date
         let change: Bool
         let teamId: UUID?
+        let invitedPlayerId: UUID?
+        let reviewedRecovery: Bool?
         let registration: Bool?
         let selfService: Bool?
     }
@@ -59,6 +62,13 @@ enum PlayerAccounts {
         let revision: String?
         var details: RegistrationDetails? = nil
     }
+    static func validateBirthYear(_ value: String) throws {
+        let year = Calendar(identifier: .gregorian).component(.year, from: Date.viennaNow)
+        guard value.count == 4, (1940...(year - 10)).contains(Int(value) ?? -1) else {
+            throw Abort(.badRequest, reason: "Bitte das Geburtsjahr prüfen.")
+        }
+    }
+
     struct RegistrationDetails: Codable {
         let number: String
         let birthday: String
@@ -67,14 +77,18 @@ enum PlayerAccounts {
 
         func apply(to player: Player) throws {
             let country = nationality.trimmingCharacters(in: .whitespacesAndNewlines)
-            let year = Calendar(identifier: .gregorian).component(.year, from: Date.viennaNow)
-            guard (1...99).contains(Int(number) ?? -1), birthday.count == 4,
-                  (1940...(year - 10)).contains(Int(birthday) ?? -1),
+            try PlayerAccounts.validateBirthYear(birthday)
+            guard (1...99).contains(Int(number) ?? -1),
                   (2...80).contains(country.count), ["Tormann", "Feldspieler"].contains(position) else {
                 throw Abort(.badRequest, reason: "Bitte Rückennummer, Geburtsjahr, Nationalität und Position prüfen.")
             }
+            // Older invitations have no date. New ones already carry the full birthday.
+            if player.birthday.isEmpty || player.birthday.count == 4 {
+                player.birthday = birthday
+            } else if !player.birthday.hasPrefix(birthday + "-") {
+                throw Abort(.badRequest, reason: "Das Geburtsjahr stimmt nicht mit der Anmeldung überein.")
+            }
             player.number = number
-            player.birthday = birthday
             player.nationality = country
             player.position = position
         }
@@ -179,8 +193,8 @@ enum PlayerAccounts {
 
     static func sendRequestedActivation(_ input: ActivationRequest, sid: String, req: Request) async {
         do {
-            let players = try await Player.query(on: req.db).filter(\.$sid == sid).limit(2).all()
-            guard players.count == 1, let player = players.first, input.matches(player),
+            let players = try await Player.query(on: req.db).filter(\.$sid == sid).all()
+            guard let player = players.first(where: input.matches),
                   let saved = player.email else { return }
             try await issueLink(req, player: player, email: address(saved), change: false,
                                 teamID: nil, selfService: true)
@@ -199,8 +213,10 @@ enum PlayerAccounts {
     private static func issueLink(_ req: Request, player: Player, email: String, change: Bool,
                                   teamID: UUID?, selfService: Bool, recovery: Bool = false) async throws {
         let store = DisciplineService(db: req.db)
-        let id = try player.requireID()
+        guard !player.isFrozen else { throw Abort(.conflict) }
+        let id = try await accountID(player, on: req.db)
         try await available(email, req: req)
+        if !change { try await requireUniqueLogin(player, reviewed: recovery, on: req.db) }
         // Keep the same randomly allocated User primary key across resends and concurrent claims.
         try await store.insertOnce(links, id: id, fields: ["userId": UUID().uuidString])
         let records = try store.collection(links)
@@ -214,6 +230,8 @@ enum PlayerAccounts {
         var fields: Document = ["digest": digest(token), "address": email, "change": change,
                                 "expires": Date().addingTimeInterval(48 * 3600), "sent": Date(),
                                 "selfService": selfService]
+        fields["invitedPlayerId"] = try player.requireID().uuidString
+        fields["reviewedRecovery"] = recovery
         if recovery { fields["registration"] = false }
         if let code {
             fields["codeDigest"] = invitationCodeDigest(code, email: email)
@@ -274,7 +292,7 @@ enum PlayerAccounts {
 
     static func requireEditableEmail(_ email: String, for player: Player, on db: Database) async throws {
         if email == player.email { return }
-        let id = try player.requireID()
+        let id = try await accountID(player, on: db)
         let records = try DisciplineService(db: db).collection(links)
         if let row = try await records.findOne(["_id": id.uuidString]).get(),
            try await linkedAccountExists(row, on: db) {
@@ -285,7 +303,7 @@ enum PlayerAccounts {
     @Sendable
     static func invitationStatus(_ req: Request) async throws -> InvitationStatus {
         let player = try await invitationPlayer(req)
-        let id = try player.requireID()
+        let id = try await accountID(player, on: req.db)
         let links = try DisciplineService(db: req.db).collection(Self.links)
         guard let row = try await links.findOne(["_id": id.uuidString]).get() else {
             return InvitationStatus(active: false, pending: false)
@@ -319,7 +337,8 @@ enum PlayerAccounts {
         let records = try DisciplineService(db: req.db).collection(links)
         guard let row = try await records.findOne(invitationFilter(digest: tokenDigest)).get() else { throw invalid }
         let link = try BSONDecoder().decode(Link.self, from: row)
-        guard link.expires > Date(), let player = try await Player.find(link._id, on: req.db),
+        guard link.expires > Date(), let player = try await Player.find(link.invitedPlayerId ?? link._id, on: req.db),
+              !player.isFrozen, try await accountID(player, on: req.db) == link._id,
               link.teamId == nil || link.teamId == player.$team.id else { throw invalid }
         if link.selfService == true {
             guard !player.isFrozen, let saved = player.email, (try? address(saved)) == link.address else { throw invalid }
@@ -350,6 +369,7 @@ enum PlayerAccounts {
             document = nil
         }
         let (link, player, tokenDigest) = try await pending(req, token: input.token)
+        if !link.change { try await requireUniqueLogin(player, reviewed: link.reviewedRecovery == true, on: req.db) }
         try await available(link.address, req: req)
         let user: User
         var claim: Document = ["$unset": [
@@ -414,6 +434,11 @@ enum PlayerAccounts {
         guard user.type == .player, let row = try await DisciplineService(db: req.db).collection(links)
             .findOne(["userId": uid.uuidString]).get(), let key = row["_id"] as? String,
             let id = UUID(uuidString: key), let player = try await Player.find(id, on: req.db) else { throw Abort(.forbidden) }
+        if let target = player.frozenHistoryTargetID {
+            guard let active = try await registrations(player, on: req.db).first(where: { $0.id == target && !$0.isFrozen })
+            else { throw Abort(.forbidden) }
+            return (user, active)
+        }
         return (user, player)
     }
 

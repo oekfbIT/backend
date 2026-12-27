@@ -52,14 +52,17 @@ extension PlayerAccounts {
         let (_, player) = try await owner(req)
         let transferID = try req.parameters.require("id", as: UUID.self)
         let input = try req.content.decode(TransferResponse.self)
-        _ = try await SeasonTransfers.respond(id: transferID, accept: input.accept, req: req, playerOwnerID: player.requireID())
+        guard let transfer = try await Transfer.find(transferID, on: req.db),
+              let registration = try await registrations(player, on: req.db)
+                .first(where: { $0.id == transfer.player && !$0.isFrozen }) else { throw Abort(.forbidden) }
+        _ = try await SeasonTransfers.respond(id: transferID, accept: input.accept, req: req, playerOwnerID: registration.requireID())
         return .noContent
     }
 
     @Sendable static func leaveTeam(_ req: Request) async throws -> HTTPStatus {
         try PlayerTransferRollout.requireEnabled()
-        let (_, owner) = try await owner(req)
         let input = try req.content.decode(DepartureRequest.self)
+        let owner = try await teamPlayer(req, teamID: input.teamId)
         return try await departPlayer(try owner.requireID(), input: input, manager: false, req: req)
     }
 
@@ -118,6 +121,7 @@ extension PlayerAccounts {
                 try await team.update(on: db)
             }
             try await DisciplineService(db: db).closeDepartureCases(playerID: id, teamID: input.teamId, actor: req.auth.require(User.self).requireID())
+            try await freezeOthers(player, on: db)
             player.$team.id = nil
             player.teamJoinedAt = nil
             player.team_oeid = nil

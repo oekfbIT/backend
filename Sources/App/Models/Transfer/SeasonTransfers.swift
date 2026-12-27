@@ -491,7 +491,7 @@ enum SeasonTransfers {
                 reservation.transferID = transferID
                 try await reservation.create(on: db)
             }
-            if admin || fromApplication { placeInDestinationSquad(player, for: transfer) }
+            if admin || fromApplication { try await placeInDestinationSquad(player, for: transfer, on: db) }
             try await transfer.create(on: db)
             // When self-service is enabled, serialize requests with departures via the player document.
             if PlayerTransferRollout.enabled || includeDeparted { player.membershipRevision = UUID() }
@@ -587,7 +587,7 @@ enum SeasonTransfers {
                 try await releasePendingReservation(for: transfer, on: db)
                 transfer.completedAt = now
                 transfer.seasonID = try await primarySeason(for: target, on: db)?.id ?? transfer.seasonID
-                placeInDestinationSquad(player, for: transfer)
+                try await placeInDestinationSquad(player, for: transfer, on: db)
                 try await player.update(on: db)
                 try await Recruiting.expirePending(for: transfer.player, on: db)
                 transfer.status = .angenommen
@@ -609,7 +609,8 @@ enum SeasonTransfers {
         return result
     }
 
-    private static func placeInDestinationSquad(_ player: Player, for transfer: Transfer) {
+    private static func placeInDestinationSquad(_ player: Player, for transfer: Transfer, on db: Database) async throws {
+        try await PlayerAccounts.freezeOthers(player, on: db)
         transfer.originBank = player.bank == true
         player.$team.id = transfer.team
         player.teamJoinedAt = transfer.completedAt

@@ -5,6 +5,42 @@ import MongoKitten
 import XCTVapor
 
 final class PlayerAccountTests: XCTestCase {
+    func testTeamRegistrationRequiresBirthday() throws {
+        let payload = RegisterTeamPlayerRequest(teamID: UUID(), name: "Player", email: "player@example.org",
+            birthday: "2000-02-29", playerImage: File(data: ByteBuffer(), filename: "player.jpg"), removeBackground: false)
+        var fields = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(payload)) as? [String: Any])
+        fields.removeValue(forKey: "birthday")
+        let data = try JSONSerialization.data(withJSONObject: fields)
+        XCTAssertThrowsError(try JSONDecoder().decode(RegisterTeamPlayerRequest.self, from: data)) {
+            guard case DecodingError.keyNotFound(let key, _) = $0 else { return XCTFail("Unexpected error: \($0)") }
+            XCTAssertEqual(key.stringValue, "birthday")
+        }
+    }
+
+    func testActivationPreservesBirthday() throws {
+        let player = Player()
+        player.birthday = "2000-02-29"
+        let details = PlayerAccounts.RegistrationDetails(number: "9", birthday: "2000", nationality: "AT", position: "Tormann")
+        try details.apply(to: player)
+        XCTAssertEqual(player.birthday, "2000-02-29")
+        player.birthday = "1999-02-28"
+        XCTAssertThrowsError(try details.apply(to: player))
+        player.birthday = ""
+        try details.apply(to: player)
+        XCTAssertEqual(player.birthday, "2000")
+    }
+
+    func testPlayerBirthdayValidation() throws {
+        let now = Date(timeIntervalSince1970: 1_704_067_200) // 2024-01-01
+        for invalid in ["", " ", "1998", "1998-2-03", "1998-02-29", "2000-04-31",
+                        "0000-01-01", "2024-01-01", "2025-01-01", "2000-01-01T00:00:00Z"] {
+            XCTAssertThrowsError(try Player.validateBirthday(invalid, now: now)) {
+                XCTAssertEqual(($0 as? Abort)?.status, .badRequest)
+            }
+        }
+        try Player.validateBirthday("2000-02-29", now: now)
+    }
+
     func testValidationAndPrivateDecisions() throws {
         XCTAssertEqual(try PlayerAccounts.address(" User@Example.org "), "user@example.org")
         XCTAssertThrowsError(try PlayerAccounts.address("a@b.c\nBcc: other@example.org"))
@@ -92,7 +128,7 @@ final class PlayerAccountTests: XCTestCase {
         let service = AppController(path: "app")
         app.grouped(Token.authenticator(), User.guardMiddleware()).post("app", "register", "team", use: service.registerTeamPlayer)
         for (address, status) in [("bad", HTTPStatus.badRequest), ("Rookie@example.org", .ok), ("rookie@example.org", .conflict)] {
-            let payload = try RegisterTeamPlayerRequest(teamID: team.requireID(), name: "New Player", email: address,
+            let payload = try RegisterTeamPlayerRequest(teamID: team.requireID(), name: "New Player", email: address, birthday: "1998-07-14",
                 playerImage: File(data: ByteBuffer(bytes: [255,216,255]), filename: "portrait.jpg"), removeBackground: false)
             try app.test(.POST, "app/register/team", headers: teamHeaders, beforeRequest: {
                 try $0.content.encode(payload, as: .formData)
@@ -126,6 +162,7 @@ final class PlayerAccountTests: XCTestCase {
         XCTAssertThrowsError(try YellowCardSuspension.requireEligible(pendingPlayer, for: Match(), at: Date()))
         XCTAssertEqual(registered?.hasCompleteEligibilityApplication, true)
         XCTAssertEqual(registered?.number, "8")
+        XCTAssertEqual(registered?.birthday, "1998-07-14")
         try app.test(.GET, statusPath, headers: teamHeaders) {
             let state = try $0.content.decode(PlayerAccounts.InvitationStatus.self)
             XCTAssertTrue(state.active)

@@ -130,7 +130,7 @@ enum TeamChat {
         let uid = try user.requireID().uuidString
         if requireEnabled && !enabled { throw Abort(.serviceUnavailable, reason: "Teamchat ist noch nicht freigeschaltet.") }
         if user.type == .player {
-            let (_, player) = try await PlayerAccounts.owner(req)
+            let player = try await PlayerAccounts.teamPlayer(req, teamID: teamID)
             guard !player.isFrozen, player.$team.id == teamID else { throw Abort(.forbidden) }
             return try await playerMember(player, teamID: teamID, userID: uid, on: req.db)
         }
@@ -299,13 +299,13 @@ enum TeamChat {
     }
     static func participants(_ m: Member, req: Request, presenceRows: [Presence]) async throws -> [Participant] {
         let roster = try await Player.query(on: req.db).filter(\.$team.$id == m.team).filter(\.$frozenHistoryTargetID == nil).all()
-        let links = try await store(req).collection(PlayerAccounts.links).find(["_id": ["$in": roster.compactMap { $0.id?.uuidString }] as Document]).allResults().get()
-        let users = try await User.query(on: req.db).filter(\.$id ~~ links.compactMap { ($0["userId"] as? String).flatMap(UUID.init(uuidString:)) }).filter(\.$type == .player).all()
+        let owners = try await PlayerAccounts.rosterAccounts(roster, on: req.db)
+        let users = try await User.query(on: req.db).filter(\.$id ~~ Array(owners.values)).filter(\.$type == .player).all()
         let activated = Set(users.compactMap { $0.id?.uuidString })
         let online = Set(presenceRows.filter { ($0.onlineUntil ?? .distantPast) > Date() }.map(\.user))
         var result: [Participant] = []
         for player in roster {
-            guard let id = player.id?.uuidString, let link = links.first(where: { $0["_id"] as? String == id }), let uid = link["userId"] as? String, activated.contains(uid) else { continue }
+            guard let id = player.id, let uid = owners[id]?.uuidString, activated.contains(uid) else { continue }
             result.append(Participant(id: uid, name: player.name, image: player.image, online: online.contains(uid), management: false))
         }
         if let team = try await Team.find(m.team, on: req.db), let owner = team.$user.id, try await User.find(owner, on: req.db) != nil {

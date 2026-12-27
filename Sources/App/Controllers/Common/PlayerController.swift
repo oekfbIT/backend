@@ -45,9 +45,16 @@ final class PlayerController: RouteCollection {
     // New create function that also creates a Rechnung
     func create(req: Request) throws -> EventLoopFuture<Player> {
         let player = try req.content.decode(Player.self)
+        try Player.validateBirthday(player.birthday)
 
         return FeeService.load(req).flatMap { fees in
-            return player.create(on: req.db).flatMap {
+            return req.eventLoop.makeFutureWithTask {
+                player.playerIdentityID = nil
+                player.frozenHistoryTargetID = nil
+                player.sid = player.sid.trimmingCharacters(in: .whitespacesAndNewlines)
+                try await PlayerAccounts.requireNewSID(player.sid, on: req.db)
+                try await player.create(on: req.db)
+            }.flatMap {
                 // Fetch the player again to access its properties, especially the $team relation
                 Player.find(player.id, on: req.db).flatMap { savedPlayer in
                     guard let savedPlayer = savedPlayer else {
@@ -131,7 +138,9 @@ final class PlayerController: RouteCollection {
             )
             copy.transferred = original.transferred
 
-            return copy.save(on: req.db).flatMap {
+            return req.eventLoop.makeFutureWithTask {
+                try await PlayerAccounts.saveCopy(copy, from: original, on: req.db)
+            }.flatMap {
                 copy.$team.load(on: req.db).transform(to: copy.asPublic())
             }
         }

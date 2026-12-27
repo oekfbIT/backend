@@ -69,10 +69,8 @@ struct FixtureNotice {
         if !lineup.isEmpty {
             do {
                 let current = try await Player.query(on: req.db).filter(\.$id ~~ lineup)
-                    .filter(\.$team.$id ~~ teams).all(\.$id).map { $0.uuidString }
-                let rows = try await DisciplineService(db: req.db).collection(PlayerAccounts.links)
-                    .find(["_id": ["$in": current] as Document]).allResults().get()
-                owners.formUnion(rows.compactMap { ($0["userId"] as? String).flatMap(UUID.init(uuidString:)) })
+                    .filter(\.$team.$id ~~ teams).filter(\.$frozenHistoryTargetID == nil).all()
+                owners.formUnion(try await PlayerAccounts.rosterAccounts(current, on: req.db).values)
             } catch { req.logger.warning("Fixture lineup lookup failed") }
         }
         do { recipients.formUnion(try await AccountNotice.tokens(owners, req: req)) }

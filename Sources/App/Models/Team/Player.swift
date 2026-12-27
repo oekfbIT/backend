@@ -22,6 +22,19 @@ struct Profile: Codable, Content {
 final class Player: Model, Content, Codable {
     static let schema = "players"
 
+    static func validateBirthday(_ birthday: String, now: Date = Date()) throws {
+        let format = DateFormatter()
+        format.locale = Locale(identifier: "en_US_POSIX")
+        format.timeZone = TimeZone(identifier: "Europe/Vienna")
+        format.dateFormat = "yyyy-MM-dd"
+        format.isLenient = false
+        guard birthday.utf8.count == 10, let date = format.date(from: birthday),
+              format.string(from: date) == birthday,
+              birthday >= "1940-01-01", birthday < format.string(from: now) else {
+            throw Abort(.badRequest, reason: "Bitte ein gültiges Geburtsdatum im Format JJJJ-MM-TT eingeben.")
+        }
+    }
+
     @ID(custom: FieldKeys.id) var id: UUID?
     @Field(key: FieldKeys.sid) var sid: String
     @OptionalField(key: FieldKeys.image) var image: String?

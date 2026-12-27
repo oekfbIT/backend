@@ -46,6 +46,7 @@ extension PlayerAccounts {
         let position: String
         let number: String
         let team: Club?
+        let memberships: [Membership]
         let stats: PlayerStats
         let fixture: Fixture?
         let teamChatEnabled: Bool
@@ -70,6 +71,8 @@ extension PlayerAccounts {
     @Sendable static func dashboard(_ req: Request) async throws -> Dashboard {
         let (user, player) = try await owner(req)
         let id = try player.requireID()
+        let memberships = try await memberships(player, on: req.db)
+        let activeIDs = memberships.isEmpty ? [id] : memberships.filter { !$0.frozen }.map(\.id)
         var chatUnread = 0
         if TeamChat.enabled, let teamID = player.$team.id {
             if let member = try? await TeamChat.playerMember(player, teamID: teamID, userID: user.requireID().uuidString, on: req.db) {
@@ -108,9 +111,9 @@ extension PlayerAccounts {
         let health = (profile?["health"] as? String).flatMap(HealthStatus.init(rawValue:))
         return try await Dashboard(health: health, seasonTransferUsed: transfer.used, transferable: transfer.transferable,
             id: id, name: player.name, image: player.image, position: player.position,
-            number: player.number, team: club, stats: player.getStats(on: req.db).get(), fixture: fixture,
+            number: player.number, team: club, memberships: memberships, stats: player.getStats(on: req.db).get(), fixture: fixture,
             teamChatEnabled: TeamChat.enabled, teamChatUnread: chatUnread, playerTransfersEnabled: PlayerTransferRollout.enabled, transferWindowOpen: windowOpen, onTransferMarket: player.$team.id == nil && (player.lastDepartureID != nil || player.poolRegistration == true),
-            transfers: Transfer.query(on: req.db).filter(\.$player == id).sort(\.$created, .descending).all(),
+            transfers: Transfer.query(on: req.db).filter(\.$player ~~ activeIDs).sort(\.$created, .descending).all(),
             departures: PlayerDeparture.query(on: req.db).filter(\.$playerID == id).sort(\.$departedAt, .descending).all(),
             personalFineBalanceMinor: balance < 0 ? balance : nil, personalFineBlocked: balance < 0 || pending)
     }
@@ -124,7 +127,12 @@ extension PlayerAccounts {
     }
 
     static func edit(_ req: Request, number: Int?, joinOnly: Bool = false) async throws -> HTTPStatus {
-        let (_, player) = try await owner(req)
+        let player: Player
+        if let team = req.parameters.get("teamId", as: UUID.self) {
+            player = try await teamPlayer(req, teamID: team)
+        } else {
+            player = try await owner(req).1
+        }
         let id = try player.requireID()
         let matchID = try req.parameters.require("id", as: UUID.self)
         let store = DisciplineService(db: req.db)

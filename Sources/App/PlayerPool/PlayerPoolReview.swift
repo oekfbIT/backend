@@ -212,7 +212,7 @@ extension PlayerPool {
                     path: "players/\(id)/pool-portrait", req: req)
                 let formatter = ISO8601DateFormatter()
                 formatter.formatOptions = [.withFullDate]
-                let player = Player(id: id, sid: String(Int.random(in: 100_000..<1_000_000)), image: image,
+                let player = Player(id: id, sid: try await PlayerAccounts.unusedSID(on: req.db), image: image,
                     team_oeid: nil, email: row.email, name: row.first + " " + row.last, number: "",
                     birthday: String(row.birthday.prefix(4)), teamID: nil,
                     nationality: nationalityCode(row.nationality) ?? row.nationality, position: "Feldspieler",

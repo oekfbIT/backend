@@ -18,6 +18,7 @@ struct RegisterTeamPlayerRequest: Content {
 
     let name: String
     let email: String
+    let birthday: String
     let playerImage: File
     let removeBackground: Bool?
 }
@@ -65,6 +66,8 @@ extension AppController {
         guard user.type == .team || user.hasPermission(.playersCreate) else { throw Abort(.forbidden) }
         let name = payload.name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard (1...80).contains(name.count) else { throw Abort(.badRequest, reason: "Bitte den vollständigen Namen eingeben.") }
+        try Player.validateBirthday(payload.birthday)
+        try PlayerAccounts.validateBirthYear(String(payload.birthday.prefix(4)))
         let email = try PlayerAccounts.address(payload.email)
         try UploadValidation.validate(payload.playerImage, allowed: [.jpeg, .png])
         try await PlayerAccounts.available(email, req: req)
@@ -78,8 +81,8 @@ extension AppController {
             : payload.playerImage
         let id = UUID()
         let url = try await PlayerAccounts.upload(portrait, path: PlayerImageService.destination(for: portrait, playerID: id), req: req)
-        let player = Player(id: id, sid: generateSixDigitSID(), image: url, team_oeid: nil, email: email,
-            name: name, number: "", birthday: "", teamID: payload.teamID, nationality: "", position: "",
+        let player = Player(id: id, sid: try await PlayerAccounts.unusedSID(on: req.db), image: url, team_oeid: nil, email: email,
+            name: name, number: "", birthday: payload.birthday, teamID: payload.teamID, nationality: "", position: "",
             eligibility: .Warten, registerDate: currentRegisterDateString(), identification: nil, status: true,
             isCaptain: false, bank: false)
         // Keep the completion requirement on the link across resends and address corrections.
@@ -170,12 +173,6 @@ extension AppController {
     }
 
     // MARK: - Small helpers
-
-    /// Random 6-digit SID as string.
-    private func generateSixDigitSID() -> String {
-        let value = Int.random(in: 100_000..<1_000_000)
-        return String(value)
-    }
 
     /// "yyyy-MM-dd" in Europe/Vienna, to match your registerDate style.
     private func currentRegisterDateString() -> String {

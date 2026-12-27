@@ -455,7 +455,7 @@ extension AdminController {
         // Keep derived field consistent.
         copied.nameLower = copied.name.lowercased()
 
-        try await copied.save(on: req.db)
+        try await PlayerAccounts.saveCopy(copied, from: sourcePlayer, on: req.db)
         return .ok
     }
 
@@ -566,6 +566,7 @@ extension AdminController {
         let teamId = try team.requireID()
 
         let body = try req.content.decode(CreatePlayerManualRequest.self)
+        try Player.validateBirthday(body.birthday)
 
         let sid = body.sid.trimmingCharacters(in: .whitespacesAndNewlines)
         let name = body.name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -586,6 +587,7 @@ extension AdminController {
 
         // Create player without depending on a huge initializer
         let player = Player()
+        try await PlayerAccounts.requireNewSID(sid, on: req.db)
         player.sid = sid
         player.name = name
         player.nameLower = name.lowercased()
@@ -763,8 +765,8 @@ extension AdminController {
         }
 
         // Save sequentially (Mongo standalone friendly; no transactions)
-        for p in copies {
-            try await p.save(on: req.db)
+        for (source, copy) in zip(players, copies) {
+            try await PlayerAccounts.saveCopy(copy, from: source, on: req.db)
         }
 
         return .ok

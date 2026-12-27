@@ -188,6 +188,7 @@ extension AdminController {
     // POST /admin/players/register (multipart/form-data)
     func registerPlayer(req: Request) async throws -> Player {
         let payload = try req.content.decode(AdminRegisterPlayerRequest.self)
+        try Player.validateBirthday(payload.birthday)
 
         try UploadValidation.validate(payload.playerImage, allowed: [.jpeg, .png])
 
@@ -196,8 +197,13 @@ extension AdminController {
             throw Abort(.notFound, reason: "Team not found.")
         }
 
-        let sid = (payload.sid?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
-            ?? generateSixDigitSID()
+        let sid: String
+        if let supplied = payload.sid?.trimmingCharacters(in: .whitespacesAndNewlines), !supplied.isEmpty {
+            try await PlayerAccounts.requireNewSID(supplied, on: req.db)
+            sid = supplied
+        } else {
+            sid = try await PlayerAccounts.unusedSID(on: req.db)
+        }
 
         // upload images
         let firebase = req.application.firebaseManager
@@ -255,7 +261,11 @@ extension AdminController {
         }
 
         let previousEligibility = player.eligibility
-        if let sid = patch.sid { player.sid = sid }
+        if let sid = patch.sid?.trimmingCharacters(in: .whitespacesAndNewlines), sid != player.sid {
+            guard player.playerIdentityID == nil else { throw Abort(.conflict, reason: "Verknüpfte SID kann nicht einzeln geändert werden.") }
+            try await PlayerAccounts.requireNewSID(sid, on: req.db)
+            player.sid = sid
+        }
         if let teamId = patch.teamId { player.$team.id = teamId }
 
         if let image = patch.image { player.image = image }
@@ -368,7 +378,7 @@ extension AdminController {
         }
         copy.nameLower = copy.name.lowercased()
 
-        try await copy.save(on: req.db)
+        try await PlayerAccounts.saveCopy(copy, from: original, on: req.db)
         return copy
     }
     
@@ -575,10 +585,6 @@ extension AdminController {
 }
 
 // MARK: - small helpers
-private func generateSixDigitSID() -> String {
-    String(Int.random(in: 100_000..<1_000_000))
-}
-
 private func currentRegisterDateString() -> String {
     let f = DateFormatter()
     f.dateFormat = "yyyy-MM-dd"

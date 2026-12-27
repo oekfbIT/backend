@@ -106,7 +106,7 @@ enum TeamInventory {
         let id = try req.parameters.require("teamId", as: UUID.self)
         let user = try req.auth.require(User.self)
         if user.type == .player {
-            let (_, player) = try await PlayerAccounts.owner(req)
+            let player = try await PlayerAccounts.teamPlayer(req, teamID: id)
             guard !player.isFrozen, player.$team.id == id, let team = try await Team.find(id, on: req.db) else { throw Abort(.forbidden) }
             return try Access(team: team, person: Holder(id: player.requireID().uuidString, name: player.name, quantity: 0), manager: false)
         }

@@ -99,10 +99,8 @@ enum ContentNotice {
                 teamIds: match == nil ? ids : sides, leagueId: league, playerIds: [], on: req.db))
             if !ids.isEmpty {
                 let roster = try await Player.query(on: req.db).filter(\.$team.$id ~~ ids)
-                    .filter(\.$frozenHistoryTargetID == nil).all(\.$id).map { $0.uuidString }
-                let links = try await DisciplineService(db: req.db).collection(PlayerAccounts.links)
-                    .find(["_id": ["$in": roster] as Document]).allResults().get()
-                let players = links.compactMap { ($0["userId"] as? String).flatMap(UUID.init(uuidString:)) }
+                    .filter(\.$frozenHistoryTargetID == nil).all()
+                let players = Array(try await PlayerAccounts.rosterAccounts(roster, on: req.db).values)
                 let managers = teams.compactMap { $0.$user.id }
                 let users = try await User.query(on: req.db).group(.or) { group in
                     group.group(.and) { $0.filter(\.$type == .player).filter(\.$id ~~ players) }

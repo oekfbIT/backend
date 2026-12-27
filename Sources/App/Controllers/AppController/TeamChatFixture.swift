@@ -93,7 +93,7 @@ extension TeamChat {
         var restriction: String?
         let isPlayer = try req.auth.require(User.self).type == .player
         if isPlayer {
-            let (_, player) = try await PlayerAccounts.owner(req)
+            let player = try await PlayerAccounts.teamPlayer(req, teamID: m.team)
             let playerID = try player.requireID()
             let lineup = isHome ? homeLineup : awayLineup
             joined = lineup.contains { $0.id == playerID }

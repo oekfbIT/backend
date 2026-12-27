@@ -15,6 +15,8 @@ enum AccountNotice {
 
     static func player(_ id: UUID, req: Request) async -> User? {
         do {
+            guard let player = try await Player.find(id, on: req.db) else { return nil }
+            let id = try await PlayerAccounts.accountID(player, on: req.db)
             guard let row = try await DisciplineService(db: req.db).collection(PlayerAccounts.links)
                 .findOne(["_id": id.uuidString]).get(),
                   let key = row["userId"] as? String, let owner = UUID(uuidString: key),
