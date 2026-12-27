@@ -47,6 +47,11 @@ extension HomeFeed {
     }
 
     // Older stored recaps kept only four scorers. Use only the fixtures in this card.
+    static func goalNames(_ events: [MatchEvent], db: Database) async throws -> [UUID: String] {
+        guard !events.isEmpty else { return [:] }
+        return try await scorerLookup(events, db: db).mapValues(\.title)
+    }
+
     static func completeScorers(_ recap: Recap, db: Database) async throws -> [Item] {
         let saved = recap.matchdayScorers
         guard saved.count == 4, saved.reduce(0, { $0 + ($1.total ?? 0) }) < recap.goals,

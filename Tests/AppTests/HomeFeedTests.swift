@@ -4,6 +4,19 @@ import FluentMongoDriver
 import XCTVapor
 
 final class HomeFeedTests: XCTestCase {
+    func testMatchCardLeaders() {
+        let a = UUID(), b = UUID(), c = UUID(), match = UUID()
+        let names = [a: "A", b: "B", c: "C"]
+        func goal(_ player: UUID, own: Bool = false) -> MatchEvent {
+            MatchEvent(id: UUID(), matchId: match, type: .goal, playerId: player,
+                       minute: 5, name: names[player], image: nil, number: nil, ownGoal: own)
+        }
+        XCTAssertTrue(HomeFeed.topScorers([goal(a, own: true)], names: names).isEmpty)
+        let rows = HomeFeed.topScorers([goal(c), goal(b), goal(a), goal(c), goal(b, own: true)], names: names)
+        XCTAssertEqual(rows.map(\.id), [c, a])
+        XCTAssertEqual(rows.compactMap(\.total), [2, 1])
+    }
+
     func testPublishedPreviewExcerpt() {
         XCTAssertEqual(HomeFeed.previewExcerpt("Titel\n\nDer  erste\nSatz.", title: "Titel"), "Der erste Satz.")
         XCTAssertNil(HomeFeed.previewExcerpt("Titel", title: "Titel"))

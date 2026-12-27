@@ -21,6 +21,8 @@ enum HomeFeed {
         var rankChange: Int? = nil
         var homeLogo: String? = nil
         var awayLogo: String? = nil
+        var home: String? = nil
+        var away: String? = nil
         var rank: Int? = nil
         var played: Int? = nil
         var difference: Int? = nil
@@ -45,6 +47,10 @@ enum HomeFeed {
         let awayLogo: String
         let homeScore: Int
         let awayScore: Int
+        var status: String? = nil
+        var report: String? = nil
+        var scorers: [Item]? = nil
+        var events: [Goal]? = nil
     }
 
     struct Review: Content {
@@ -57,7 +63,7 @@ enum HomeFeed {
         var reviews: [Review]? = nil
         let league: String
         let matchdays: [Int]
-        let results: [Result]
+        var results: [Result]
         let standings: [Item]
         var matchdayScorers: [Item]
         let seasonScorers: [Item]
@@ -172,7 +178,7 @@ enum HomeFeed {
         }
         var detail = post
         detail.recap = recap
-        return detail
+        return try await matchCards([detail], db: req.db, detail: true).first ?? detail
     }
 
     static func previewExcerpt(_ text: String, title: String) -> String? {
@@ -284,7 +290,11 @@ enum HomeFeed {
             if $0.kind != $1.kind { return $0.kind.rawValue < $1.kind.rawValue }
             return $0.id < $1.id
         }
-        return Page(posts: Array(ordered.dropFirst(offset).prefix(limit)), nextOffset: ordered.count > offset + limit ? offset + limit : nil)
+        var page = Array(ordered.dropFirst(offset).prefix(limit))
+        if req.query[Bool.self, at: "match_cards"] == true {
+            page = try await matchCards(page, db: req.db, detail: false)
+        }
+        return Page(posts: page, nextOffset: ordered.count > offset + limit ? offset + limit : nil)
     }
 
     @Sendable static func getSchedule(_ req: Request) async throws -> Schedule {
