@@ -16,6 +16,7 @@ func routes(_ app: Application) throws {
     // model CRUD controllers must never be registered directly on `app` because
     // Fluent models contain private fields (emails, ID documents, balances, etc.).
     let publicRoutes: [RouteCollection] = [
+        ChatbotController(),
         HomepageController(path: "client"),
         ClientController(path: "webClient"),
         CommentatorController(),
