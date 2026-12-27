@@ -115,11 +115,13 @@ struct PeopleEventCreateDTO: Content {
     var maxCapacity: Int?
     var isRegistrationOpen: Bool?
     var registrationDeadline: Date?
+    var prizes: [EventPrize]?
     var tag: String?
     var publicRegistrationEnabled: Bool?
 
     func toModel() -> PeopleEvent {
         PeopleEvent(
+            prizes: prizes,
             title: title,
             subtitle: subtitle,
             text: text,
@@ -147,6 +149,7 @@ struct PeopleEventUpdateDTO: Content {
     var maxCapacity: Int?
     var isRegistrationOpen: Bool?
     var registrationDeadline: Date?
+    var prizes: [EventPrize]?
     var tag: String?
     var publicRegistrationEnabled: Bool?
 }
@@ -163,6 +166,7 @@ struct PeopleEventResponseDTO: Content {
     var maxCapacity: Int?
     var isRegistrationOpen: Bool?
     var registrationDeadline: Date?
+    var prizes: [EventPrize]?
     var tag: String?
     var created: Date?
     var publicRegistrationEnabled: Bool
@@ -186,6 +190,7 @@ struct PeopleEventResponseDTO: Content {
         self.maxCapacity = event.maxCapacity
         self.isRegistrationOpen = event.isRegistrationOpen
         self.registrationDeadline = event.registrationDeadline
+        self.prizes = event.prizes
         self.tag = event.tag
         self.created = event.created
         self.publicRegistrationEnabled = event.isPublicRegistrationVisible

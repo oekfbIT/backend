@@ -53,6 +53,7 @@ final class PeopleEventController: RouteCollection {
 
     func createEvent(req: Request) throws -> EventLoopFuture<PeopleEvent> {
         let dto = try req.content.decode(PeopleEventCreateDTO.self)
+        try dto.prizes?.forEach { try $0.validate() }
         let event = dto.toModel()
 
         return event.save(on: req.db).map { event }
@@ -86,6 +87,7 @@ final class PeopleEventController: RouteCollection {
         }
 
         let dto = try req.content.decode(PeopleEventUpdateDTO.self)
+        try dto.prizes?.forEach { try $0.validate() }
 
         return PeopleEvent.find(id, on: req.db)
             .unwrap(or: Abort(.notFound))
@@ -100,6 +102,7 @@ final class PeopleEventController: RouteCollection {
                 if let value = dto.maxCapacity { existing.maxCapacity = value }
                 if let value = dto.isRegistrationOpen { existing.isRegistrationOpen = value }
                 if let value = dto.registrationDeadline { existing.registrationDeadline = value }
+                if let prizes = dto.prizes { existing.prizes = prizes }
                 if let value = dto.tag { existing.tag = value }
                 if let value = dto.publicRegistrationEnabled { existing.publicRegistrationEnabled = value }
 

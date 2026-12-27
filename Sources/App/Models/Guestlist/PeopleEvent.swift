@@ -9,6 +9,26 @@ import Foundation
 import Fluent
 import Vapor
 
+struct EventPrize: Content {
+    let placement: String
+    let text: String?
+    let image: String?
+
+    func validate() throws {
+        let label = placement.trimmingCharacters(in: .whitespacesAndNewlines)
+        let description = text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let photo = image ?? ""
+        guard !label.isEmpty, !description.isEmpty || !photo.isEmpty else {
+            throw Abort(.badRequest, reason: "Platzierung und Preistext oder Bild erforderlich.")
+        }
+        if !photo.isEmpty {
+            guard let url = URL(string: photo), url.scheme == "https", url.host != nil else {
+                throw Abort(.badRequest, reason: "Ungültige Bild-URL.")
+            }
+        }
+    }
+}
+
 // MARK: - PeopleEvent Model
 
 final class PeopleEvent: Model, Content, Codable {
@@ -16,6 +36,7 @@ final class PeopleEvent: Model, Content, Codable {
 
     @ID(custom: FieldKeys.id) var id: UUID?
 
+    @OptionalField(key: "prizes") var prizes: [EventPrize]?
     @OptionalField(key: FieldKeys.title) var title: String?
     @OptionalField(key: FieldKeys.subtitle) var subtitle: String?
     @OptionalField(key: FieldKeys.text) var text: String?
@@ -56,6 +77,7 @@ final class PeopleEvent: Model, Content, Codable {
 
     init(
         id: UUID? = nil,
+        prizes: [EventPrize]? = nil,
         title: String? = nil,
         subtitle: String? = nil,
         text: String? = nil,
@@ -70,6 +92,7 @@ final class PeopleEvent: Model, Content, Codable {
         publicRegistrationEnabled: Bool? = nil
     ) {
         self.id = id
+        self.prizes = prizes
         self.title = title
         self.subtitle = subtitle
         self.text = text
@@ -91,6 +114,7 @@ final class PeopleEvent: Model, Content, Codable {
 extension PeopleEvent: Mergeable {
     func merge(from other: PeopleEvent) -> PeopleEvent {
         var merged = self
+        merged.prizes = other.prizes ?? self.prizes
         merged.title = other.title ?? self.title
         merged.subtitle = other.subtitle ?? self.subtitle
         merged.text = other.text ?? self.text

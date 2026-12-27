@@ -18,6 +18,7 @@ enum AppEvents {
         let startDate, endDate: Date?
         let past, canRespond: Bool
         let going: Bool?
+        let prizes: [EventPrize]?
         let count: Int
     }
 
@@ -56,7 +57,7 @@ enum AppEvents {
                     text: event.text, image: event.image, location: event.location,
                     startDate: event.startDate, endDate: event.endDate,
                     past: closed(event, now: now), canRespond: accepts(event, now: now),
-                    going: mine?["going"] as? Bool, count: count)
+                    going: mine?["going"] as? Bool, prizes: event.prizes, count: count)
     }
 
     @Sendable static func list(_ req: Request) async throws -> [Item] {
