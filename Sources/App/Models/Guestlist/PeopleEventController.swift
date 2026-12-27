@@ -56,6 +56,7 @@ final class PeopleEventController: RouteCollection {
         try TicketType.validate(dto.ticketTypes)
         try dto.prizes?.forEach { try $0.validate() }
         let event = dto.toModel()
+        try event.validateSettings()
 
         return event.save(on: req.db).map { event }
     }
@@ -104,6 +105,23 @@ final class PeopleEventController: RouteCollection {
                 if let value = dto.maxCapacity { existing.maxCapacity = value }
                 if let value = dto.isRegistrationOpen { existing.isRegistrationOpen = value }
                 if let value = dto.registrationDeadline { existing.registrationDeadline = value }
+                if let value = dto.eventType { existing.eventType = value }
+                if let value = dto.appVisible { existing.appVisible = value }
+                if let value = dto.visibleFrom { existing.visibleFrom = value }
+                if let value = dto.visibleUntil { existing.visibleUntil = value }
+                for field in dto.clearFields ?? [] {
+                    switch field {
+                    case "visibleFrom": existing.visibleFrom = nil
+                    case "visibleUntil": existing.visibleUntil = nil
+                    case "registrationDeadline": existing.registrationDeadline = nil
+                    case "maxCapacity": existing.maxCapacity = nil
+                    case "endDate": existing.endDate = nil
+                    case "startDate": existing.startDate = nil
+                    default: return req.eventLoop.makeFailedFuture(Abort(.badRequest))
+                    }
+                }
+                do { try existing.validateSettings() }
+                catch { return req.eventLoop.makeFailedFuture(error) }
                 if let types = dto.ticketTypes { existing.ticketTypes = types }
                 if let prizes = dto.prizes { existing.prizes = prizes }
                 if let value = dto.tag { existing.tag = value }
@@ -267,7 +285,14 @@ final class PeopleEventController: RouteCollection {
         let guests = try await PeopleEventGuest.query(on: req.db).filter(\.$event.$id == id).sort(\.$created, .descending).all()
         let active = guests.filter { $0.status != "cancelled" }
         let orders = try await Tickets.orders(id, req.db).filter { $0.state == "issued" }
-        return PeopleEventSummaryDTO(event: PeopleEventResponseDTO(from: event, registeredGuests: active.count,
+        let enabled = try await TeamPaymentController.paymentsEnabled(on: req)
+        let config = try? TeamStripeConfiguration()
+        let cardMode: String
+        if !enabled { cardMode = "disabled" }
+        else if let config, (try? config.checkoutReturnURLs(topUpID: "check", playerDebt: true)) != nil {
+            cardMode = config.livemode ? "live" : req.application.environment == .production ? "disabled" : "test"
+        } else { cardMode = "unconfigured" }
+        return PeopleEventSummaryDTO(cardMode: cardMode, maxCents: config?.maximumMinor, event: PeopleEventResponseDTO(from: event, registeredGuests: active.count,
             registeredPeople: orders.reduce(0) { $0 + $1.seats } + active.reduce(0) { $0 + ($1.numberOfPeople ?? 1) }),
             guests: guests.map { PeopleEventGuestResponseDTO(from: $0) },
             tickets: orders.flatMap { order in order.active.map { Tickets.Entry(name: $0.name, email: $0.email, type: order.offer.name, order: order._id) } })
@@ -363,6 +388,8 @@ final class PeopleEventController: RouteCollection {
 // MARK: - Summary DTO
 
 struct PeopleEventSummaryDTO: Content {
+    let cardMode: String
+    let maxCents: Int?
     var event: PeopleEventResponseDTO
     var guests: [PeopleEventGuestResponseDTO]
     var tickets: [Tickets.Entry]

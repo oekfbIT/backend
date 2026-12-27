@@ -16,13 +16,16 @@ enum AppEvents {
         let subtitle, text, image, location: String?
         let startDate, endDate: Date?
         let past, canRespond: Bool
+        let eventType: String?
         let ticketTypes: [TicketType]
         let prizes: [EventPrize]?
         let count: Int
     }
 
-    static func visible(_ event: PeopleEvent) -> Bool {
-        guard event.isPublicRegistrationVisible || event.id == MeistercupDemoMigration().id else { return false }
+    static func visible(_ event: PeopleEvent, now: Date = Date()) -> Bool {
+        guard event.appVisible ?? (event.isPublicRegistrationVisible || event.id == MeistercupDemoMigration().id),
+              event.visibleFrom.map({ $0 <= now }) ?? true,
+              event.visibleUntil.map({ now < $0 }) ?? true else { return false }
         // The published legacy Gala Night has no dates.
         return event.startDate != nil || event.endDate != nil || event.id == PeopleEvent.legacyGalaID
     }
@@ -46,21 +49,24 @@ enum AppEvents {
         return "guest:" + guest
     }
 
-    private static func item(_ event: PeopleEvent, _ req: Request) async throws -> Item {
+    private static func item(_ event: PeopleEvent, _ req: Request, _ actor: String?) async throws -> Item? {
         let id = try event.requireID()
-        let count = try await Tickets.orders(id, req.db).filter { $0.state == "issued" }.reduce(0) { $0 + $1.seats }
+        let orders = try await Tickets.orders(id, req.db)
+        let listed = visible(event)
+        guard listed || orders.contains(where: { $0.owner == actor && $0.seats > 0 }) else { return nil }
+        let count = orders.filter { $0.state == "issued" }.reduce(0) { $0 + $1.seats }
         let now = Date()
         return Item(id: id, title: event.title ?? "Event", subtitle: event.subtitle,
                     text: event.text, image: event.image, location: event.location,
                     startDate: event.startDate, endDate: event.endDate,
-                    past: closed(event, now: now), canRespond: accepts(event, now: now),
-                    ticketTypes: event.offers, prizes: event.prizes, count: count)
+                    past: closed(event, now: now), canRespond: listed && accepts(event, now: now),
+                    eventType: event.eventType, ticketTypes: event.offers, prizes: event.prizes, count: count)
     }
 
     @Sendable static func list(_ req: Request) async throws -> [Item] {
         let events = try await PeopleEvent.query(on: req.db).sort(\.$startDate).all()
-        return try await events.filter(visible)
-            .asyncMap { try await item($0, req) }
+        let actor = try? identity(req)
+        return try await events.asyncMap { try await item($0, req, actor) }.compactMap { $0 }
     }
 
 }

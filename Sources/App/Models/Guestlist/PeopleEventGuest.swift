@@ -115,6 +115,10 @@ struct PeopleEventCreateDTO: Content {
     var maxCapacity: Int?
     var isRegistrationOpen: Bool?
     var registrationDeadline: Date?
+    var eventType: String?
+    var appVisible: Bool?
+    var visibleFrom: Date?
+    var visibleUntil: Date?
     var ticketTypes: [TicketType]?
     var prizes: [EventPrize]?
     var tag: String?
@@ -122,6 +126,10 @@ struct PeopleEventCreateDTO: Content {
 
     func toModel() -> PeopleEvent {
         PeopleEvent(
+            eventType: eventType,
+            appVisible: appVisible,
+            visibleFrom: visibleFrom,
+            visibleUntil: visibleUntil,
             ticketTypes: ticketTypes,
             prizes: prizes,
             title: title,
@@ -141,6 +149,7 @@ struct PeopleEventCreateDTO: Content {
 }
 
 struct PeopleEventUpdateDTO: Content {
+    var clearFields: [String]?
     var title: String?
     var subtitle: String?
     var text: String?
@@ -151,6 +160,10 @@ struct PeopleEventUpdateDTO: Content {
     var maxCapacity: Int?
     var isRegistrationOpen: Bool?
     var registrationDeadline: Date?
+    var eventType: String?
+    var appVisible: Bool?
+    var visibleFrom: Date?
+    var visibleUntil: Date?
     var ticketTypes: [TicketType]?
     var prizes: [EventPrize]?
     var tag: String?
@@ -169,6 +182,10 @@ struct PeopleEventResponseDTO: Content {
     var maxCapacity: Int?
     var isRegistrationOpen: Bool?
     var registrationDeadline: Date?
+    var eventType: String?
+    var appVisible: Bool?
+    var visibleFrom: Date?
+    var visibleUntil: Date?
     var ticketTypes: [TicketType]?
     var prizes: [EventPrize]?
     var tag: String?
@@ -194,6 +211,10 @@ struct PeopleEventResponseDTO: Content {
         self.maxCapacity = event.maxCapacity
         self.isRegistrationOpen = event.isRegistrationOpen
         self.registrationDeadline = event.registrationDeadline
+        self.eventType = event.eventType
+        self.appVisible = event.appVisible
+        self.visibleFrom = event.visibleFrom
+        self.visibleUntil = event.visibleUntil
         self.ticketTypes = event.offers
         self.prizes = event.prizes
         self.tag = event.tag

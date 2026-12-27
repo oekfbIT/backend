@@ -118,3 +118,65 @@ extension AppEventsTests {
         }
     }
 }
+
+extension AppEventsTests {
+    func testAppVisibilityWindowAndDefaultPricing() throws {
+        let start = Date(), end = start.addingTimeInterval(3600)
+        let event = PeopleEvent(eventType: "Turnier", appVisible: true, visibleFrom: start, visibleUntil: end,
+            ticketTypes: [], startDate: start, endDate: end, publicRegistrationEnabled: false)
+        XCTAssertFalse(AppEvents.visible(event, now: start.addingTimeInterval(-1)))
+        XCTAssertTrue(AppEvents.visible(event, now: start))
+        XCTAssertFalse(AppEvents.visible(event, now: end))
+        XCTAssertEqual(event.offers, [.standard])
+        event.appVisible = false
+        event.publicRegistrationEnabled = true
+        XCTAssertFalse(AppEvents.visible(event, now: start))
+        XCTAssertNoThrow(try event.validateSettings())
+        event.visibleUntil = start
+        XCTAssertThrowsError(try event.validateSettings())
+        event.visibleUntil = nil
+        event.endDate = start
+        XCTAssertThrowsError(try event.validateSettings())
+    }
+}
+
+extension AppEventsTests {
+    func testAdminSchedulingAndTicketSettings() async throws {
+        guard let port = Environment.get("REGISTRATION_TEST_MONGO_PORT"), Int(port) != nil else {
+            throw XCTSkip("Set REGISTRATION_TEST_MONGO_PORT for isolated settings tests")
+        }
+        let app = Application(.testing)
+        let database = "settings_" + UUID().uuidString
+        try app.databases.use(.mongo(connectionString: "mongodb://127.0.0.1:\(port)/\(database)"), as: .mongo)
+        let mongo = try XCTUnwrap(app.db as? MongoDatabaseRepresentable).raw
+        defer { try? mongo.drop().wait(); app.shutdown() }
+        AppEvents.register(app.grouped("app"))
+        try PeopleEventController(path: "people-events").setupRoutes(on: app)
+        let event = PeopleEvent(title: "Test", startDate: Date().addingTimeInterval(7200), publicRegistrationEnabled: false)
+        try await event.create(on: app.db)
+        let path = "/people-events/\(try event.requireID())"
+        var settings = PeopleEventUpdateDTO()
+        settings.appVisible = true
+        settings.eventType = "Turnier"
+        settings.visibleFrom = Date().addingTimeInterval(600)
+        settings.visibleUntil = Date().addingTimeInterval(6000)
+        settings.ticketTypes = [.standard, TicketType(name:"VIP",cents:1250,group:true,limit:5)]
+        try app.test(.PATCH,path,beforeRequest:{try $0.content.encode(settings)}) { XCTAssertEqual($0.status,.ok) }
+        try app.test(.GET,"/app/events") { XCTAssertTrue(try $0.content.decode([AppEvents.Item].self).isEmpty) }
+        var patch = PeopleEventUpdateDTO()
+        patch.clearFields = ["visibleFrom","visibleUntil"]
+        try app.test(.PATCH,path,beforeRequest:{try $0.content.encode(patch)}) { XCTAssertEqual($0.status,.ok) }
+        try app.test(.GET,"/app/events") {
+            let item = try XCTUnwrap($0.content.decode([AppEvents.Item].self).first)
+            XCTAssertEqual(item.eventType,"Turnier")
+            XCTAssertEqual(item.ticketTypes,settings.ticketTypes)
+        }
+        try app.test(.GET,path+"/summary") {
+            XCTAssertEqual($0.status,.ok)
+            let summary = try $0.content.decode(PeopleEventSummaryDTO.self)
+            XCTAssertTrue(["test","live","unconfigured","disabled"].contains(summary.cardMode))
+            XCTAssertNil(summary.event.visibleFrom)
+            XCTAssertNil(summary.event.visibleUntil)
+        }
+    }
+}

@@ -36,8 +36,12 @@ final class PeopleEvent: Model, Content, Codable {
 
     @ID(custom: FieldKeys.id) var id: UUID?
 
+    @OptionalField(key: "event_type") var eventType: String?
+    @OptionalField(key: "app_visible") var appVisible: Bool?
+    @OptionalField(key: "visible_from") var visibleFrom: Date?
+    @OptionalField(key: "visible_until") var visibleUntil: Date?
     @OptionalField(key: "ticket_types") var ticketTypes: [TicketType]?
-    var offers: [TicketType] { ticketTypes ?? [.standard] }
+    var offers: [TicketType] { ticketTypes.flatMap { $0.isEmpty ? nil : $0 } ?? [.standard] }
     @OptionalField(key: "prizes") var prizes: [EventPrize]?
     @OptionalField(key: FieldKeys.title) var title: String?
     @OptionalField(key: FieldKeys.subtitle) var subtitle: String?
@@ -75,10 +79,27 @@ final class PeopleEvent: Model, Content, Codable {
         static var created: FieldKey { "created" }
     }
 
+    func validateSettings() throws {
+        if let startDate, let endDate, endDate <= startDate {
+            throw Abort(.badRequest, reason: "Das Ende muss nach dem Beginn liegen.")
+        }
+        if let visibleFrom, let visibleUntil, visibleUntil <= visibleFrom {
+            throw Abort(.badRequest, reason: "Ungültiger Sichtbarkeitszeitraum.")
+        }
+        if let maxCapacity, maxCapacity < 1 { throw Abort(.badRequest) }
+        if let eventType, !(1...80).contains(eventType.trimmingCharacters(in: .whitespacesAndNewlines).count) {
+            throw Abort(.badRequest)
+        }
+    }
+
     init() {}
 
     init(
         id: UUID? = nil,
+        eventType: String? = nil,
+        appVisible: Bool? = nil,
+        visibleFrom: Date? = nil,
+        visibleUntil: Date? = nil,
         ticketTypes: [TicketType]? = nil,
         prizes: [EventPrize]? = nil,
         title: String? = nil,
@@ -95,6 +116,10 @@ final class PeopleEvent: Model, Content, Codable {
         publicRegistrationEnabled: Bool? = nil
     ) {
         self.id = id
+        self.eventType = eventType
+        self.appVisible = appVisible
+        self.visibleFrom = visibleFrom
+        self.visibleUntil = visibleUntil
         self.ticketTypes = ticketTypes
         self.prizes = prizes
         self.title = title
@@ -118,6 +143,10 @@ final class PeopleEvent: Model, Content, Codable {
 extension PeopleEvent: Mergeable {
     func merge(from other: PeopleEvent) -> PeopleEvent {
         var merged = self
+        merged.eventType = other.eventType ?? self.eventType
+        merged.appVisible = other.appVisible ?? self.appVisible
+        merged.visibleFrom = other.visibleFrom ?? self.visibleFrom
+        merged.visibleUntil = other.visibleUntil ?? self.visibleUntil
         merged.ticketTypes = other.ticketTypes ?? self.ticketTypes
         merged.prizes = other.prizes ?? self.prizes
         merged.title = other.title ?? self.title
