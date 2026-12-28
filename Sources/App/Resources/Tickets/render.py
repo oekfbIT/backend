@@ -103,7 +103,9 @@ elif mode == "apple":
 elif mode == "google":
     from cryptography.hazmat.primitives import hashes, serialization
     from cryptography.hazmat.primitives.asymmetric import padding
-    account = json.loads(Path(env["WALLET_ACCOUNT"]).read_text())
+    credential = env["WALLET_ACCOUNT"]
+    account = json.loads(base64.b64decode(credential[7:], validate=True)
+                         if credential.startswith("base64:") else Path(credential).read_bytes())
     cls = env["WALLET_CLASS"]
     loc = lambda s: {"defaultValue":{"language":"de","value":s}}
     obj = dict(id=cls.split(".")[0]+"."+t["code"],classId=cls,state="ACTIVE",
