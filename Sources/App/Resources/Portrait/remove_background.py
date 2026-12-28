@@ -32,6 +32,39 @@ def check_runtime():
     print("Portrait inference runtime and model verified.")
 
 
+def box_mean(values, radius):
+    # Separable running sums keep memory bounded independently of kernel size.
+    span = 2 * radius + 1
+    for axis in (0, 1):
+        pad = [(0, 0), (0, 0)]
+        pad[axis] = (radius + 1, radius)
+        sums = np.pad(values, pad, mode="edge").cumsum(axis=axis)
+        values = (sums[span:] - sums[:-span] if axis == 0 else
+                  sums[:, span:] - sums[:, :-span]) / span
+    return values
+
+
+def refine_matte(portrait, confidence):
+    # Guided filter: follow local brightness edges only near the model boundary.
+    guide = portrait.convert("L")
+    guide.thumbnail((1024, 1024), Image.Resampling.LANCZOS)
+    light = np.asarray(guide, dtype=np.float32) / 255.0
+    mask = np.asarray(Image.fromarray(confidence).resize(guide.size, Image.Resampling.BILINEAR))
+    radius = max(2, round(max(guide.size) / 128))
+
+    def mean(x):
+        return box_mean(x, radius)
+
+    brightness, probability = mean(light), mean(mask)
+    variance = np.maximum(mean(light * light) - brightness ** 2, 0)
+    slope = (mean(light * mask) - brightness * probability) / (variance + 0.0025)
+    guided = mean(slope) * light + mean(probability - slope * brightness)
+    refined = np.clip(guided, mask - 0.25, mask + 0.25)
+    alpha = np.clip((refined - 0.15) / 0.70, 0, 1)
+    alpha = (alpha * alpha * (3 - 2 * alpha) * 255).round().astype(np.uint8)
+    return Image.fromarray(alpha).resize(portrait.size, Image.Resampling.BILINEAR)
+
+
 def remove_background(source, destination):
     try:
         with Image.open(source) as image:
@@ -45,15 +78,19 @@ def remove_background(source, destination):
     input_detail = interpreter.get_input_details()[0]
     _, height, width, _ = input_detail["shape"]
     rgb = portrait.convert("RGB").resize((width, height), Image.Resampling.BILINEAR)
-    input_tensor = np.asarray(rgb, dtype=np.float32)[None, ...] / 255.0
-    interpreter.set_tensor(input_detail["index"], input_tensor)
-    interpreter.invoke()
-    confidence = interpreter.get_tensor(interpreter.get_output_details()[0]["index"])[0, :, :, 0]
-    alpha = np.clip((confidence - 0.18) / 0.64, 0, 1)
-    alpha = (alpha * alpha * (3 - 2 * alpha) * 255).astype(np.uint8)
-    if alpha.max() < 128:
+    pixels = np.asarray(rgb, dtype=np.float32) / 255.0
+    output_index = interpreter.get_output_details()[0]["index"]
+
+    def predict(data):
+        interpreter.set_tensor(input_detail["index"], np.ascontiguousarray(data[None, ...]))
+        interpreter.invoke()
+        return interpreter.get_tensor(output_index)[0, :, :, 0]
+
+    # Average mirrored predictions before thresholding to reduce asymmetric cutouts.
+    confidence = (predict(pixels) + predict(pixels[:, ::-1])[:, ::-1]) * 0.5
+    if not np.isfinite(confidence).all() or confidence.max() < 0.5:
         raise InvalidPortrait("Person could not be detected")
-    matte = Image.fromarray(alpha).resize(portrait.size, Image.Resampling.BILINEAR)
+    matte = refine_matte(portrait, confidence)
     existing_alpha = np.asarray(portrait.getchannel("A"), dtype=np.float32)
     portrait.putalpha(Image.fromarray((existing_alpha * np.asarray(matte) / 255).astype(np.uint8)))
     while True:
