@@ -82,8 +82,16 @@ elif mode == "apple":
             canvas.paste(img,((canvas.width-img.width)//2,(canvas.height-img.height)//2),img)
             files[key+suffix+".png"] = png(canvas)
     manifest = encode({k:hashlib.sha1(v).hexdigest() for k,v in files.items()})
-    cert = lambda key: x509.load_pem_x509_certificate(Path(env[key]).read_bytes())
-    private = ser.load_pem_private_key(Path(env["PASS_KEY"]).read_bytes(),password=None)
+    def signing_material(key):
+        value = env[key]
+        if value.startswith("base64:"):
+            return base64.b64decode(value[7:], validate=True)
+        return Path(value).read_bytes()
+
+    def cert(key):
+        return x509.load_pem_x509_certificate(signing_material(key))
+
+    private = ser.load_pem_private_key(signing_material("PASS_KEY"), password=None)
     files["manifest.json"] = manifest
     files["signature"] = (pkcs7.PKCS7SignatureBuilder().set_data(manifest)
         .add_signer(cert("PASS_CERT"),private,hashes.SHA256()).add_certificate(cert("PASS_WWDR"))
