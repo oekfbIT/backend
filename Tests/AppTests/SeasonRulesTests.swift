@@ -421,6 +421,7 @@ final class SeasonRulesTests: XCTestCase {
         req.auth.login(account)
         let market = try await Recruiting.market(req)
         XCTAssertFalse(market.transferOpen)
+        XCTAssertFalse(market.transferable)
         XCTAssertEqual(market.clubs.count, 6)
         XCTAssertEqual(market.clubs.filter(\.profile.open).map(\.id), [teamID.uuidString])
         try req.content.encode(Recruiting.Apply(note: "Ich möchte mitspielen."))
@@ -484,6 +485,13 @@ final class SeasonRulesTests: XCTestCase {
         }
         req.auth.login(account)
         let finalHistory = try await Recruiting.market(req)
+        XCTAssertTrue(finalHistory.transferOpen)
+        XCTAssertFalse(finalHistory.transferable)
+        XCTAssertFalse(finalHistory.applicationsEnabled)
+        req.parameters.set("teamId", to: try XCTUnwrap(otherIDs.first).uuidString)
+        try req.content.encode(Recruiting.Apply(note: nil))
+        do { _ = try await Recruiting.apply(req); XCTFail("A completed transfer must block new applications") }
+        catch let abort as Abort { XCTAssertEqual(abort.status, .forbidden) }
         XCTAssertEqual(finalHistory.applications.filter { $0.status == "accepted" }.count, 1)
         XCTAssertEqual(finalHistory.applications.filter { $0.status == "expired" }.count, 4)
         XCTAssertEqual(finalHistory.applications.first { $0.id == toCancel.id }?.status, "cancelled")

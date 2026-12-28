@@ -60,6 +60,7 @@ enum Recruiting {
         let clubs: [Club]
         let applications: [PlayerApplication]
         let applicationsEnabled: Bool
+        let transferable: Bool
         let transferOpen: Bool
         let currentTeam: String?
     }
@@ -132,8 +133,11 @@ enum Recruiting {
         let records = history.map { row in
             PlayerApplication(id: row._id, team: row.team, teamName: names[row.team] ?? "Mannschaft", status: row.status, created: row.created)
         }
-        return try await Market(clubs: clubs, applications: records, applicationsEnabled: PlayerTransferRollout.enabled,
-                                transferOpen: SeasonTransfers.isOpen(on: req.db), currentTeam: player.$team.id?.uuidString)
+        let open = try await SeasonTransfers.isOpen(on: req.db)
+        let transferable = open ? try await SeasonTransfers.profileStatus(for: player, windowOpen: true, on: req.db).transferable : false
+        return Market(clubs: clubs, applications: records,
+                      applicationsEnabled: PlayerTransferRollout.enabled && transferable,
+                      transferable: transferable, transferOpen: open, currentTeam: player.$team.id?.uuidString)
     }
 
     @Sendable static func apply(_ req: Request) async throws -> HTTPStatus {
@@ -153,6 +157,9 @@ enum Recruiting {
             ]).get() != nil { return nil }
             guard try await SeasonTransfers.isOpen(on: db) else {
                 throw Abort(.forbidden, reason: "Das Transferfenster ist geschlossen.")
+            }
+            guard try await SeasonTransfers.profileStatus(for: player, windowOpen: true, on: db).transferable else {
+                throw Abort(.forbidden, reason: "Du bist derzeit nicht transferierbar.")
             }
             guard try await Team.find(target, on: db) != nil, try await profile(target.uuidString, on: db).open else {
                 throw Abort(.conflict, reason: "Dieses Team nimmt derzeit keine Bewerbungen an.")
