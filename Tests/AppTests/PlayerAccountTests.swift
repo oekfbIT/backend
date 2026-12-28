@@ -20,14 +20,21 @@ final class PlayerAccountTests: XCTestCase {
     func testActivationPreservesBirthday() throws {
         let player = Player()
         player.birthday = "2000-02-29"
-        let details = PlayerAccounts.RegistrationDetails(number: "9", birthday: "2000", nationality: "AT", position: "Tormann")
+        let details = PlayerAccounts.RegistrationDetails(number: "9", birthday: "2000-02-29", nationality: "AT", position: "Tormann")
         try details.apply(to: player)
         XCTAssertEqual(player.birthday, "2000-02-29")
-        player.birthday = "1999-02-28"
+        player.birthday = "2000-02-28"
         XCTAssertThrowsError(try details.apply(to: player))
-        player.birthday = ""
-        try details.apply(to: player)
-        XCTAssertEqual(player.birthday, "2000")
+        for existing in ["", "2000"] {
+            player.birthday = existing
+            for invalid in ["", "2000", "2000-02-30"] {
+                let input = PlayerAccounts.RegistrationDetails(number: "9", birthday: invalid, nationality: "AT", position: "Tormann")
+                XCTAssertThrowsError(try input.apply(to: player))
+                XCTAssertEqual(player.birthday, existing)
+            }
+            try details.apply(to: player)
+            XCTAssertEqual(player.birthday, "2000-02-29")
+        }
     }
 
     func testPlayerBirthdayValidation() throws {
@@ -148,7 +155,7 @@ final class PlayerAccountTests: XCTestCase {
         try app.test(.POST, "player-account/activate", beforeRequest: { try $0.content.encode(activation) }) {
             XCTAssertEqual($0.status, .badRequest)
         }
-        activation.details = .init(number: "8", birthday: "1998", nationality: "Österreich", position: "Tormann")
+        activation.details = .init(number: "8", birthday: "1998-07-14", nationality: "Österreich", position: "Tormann")
         let upload = try PlayerAccounts.RegistrationUpload(payload: String(decoding: JSONEncoder().encode(activation), as: UTF8.self),
             identification: File(data: ByteBuffer(string: "%PDF-1.4"), filename: "id.pdf"))
         try app.test(.POST, "player-account/activate", beforeRequest: { try $0.content.encode(upload, as: .formData) }) {

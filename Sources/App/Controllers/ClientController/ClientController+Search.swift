@@ -37,7 +37,7 @@ struct PublicSearchResults: Content {
 
 extension ClientController {
     /// Public, read-only search used by the website.
-    /// GET /webClient/search?query=...
+    /// GET /webClient/search?query=...&league_id=... (optional)
     func search(req: Request) async throws -> PublicSearchResults {
         guard let suppliedQuery = try? req.query.get(String.self, at: "query") else {
             throw Abort(.badRequest, reason: "Query cannot be empty.")
@@ -50,17 +50,31 @@ extension ClientController {
 
         let pattern = NSRegularExpression.escapedPattern(for: query)
 
-        async let teamsCount = Team.query(on: req.db)
-            .mongoRegex("teamName", pattern)
-            .count()
-        async let teams = Team.query(on: req.db)
+        let countQuery = Team.query(on: req.db).mongoRegex("teamName", pattern)
+        let teamQuery = Team.query(on: req.db).mongoRegex("teamName", pattern)
+        let playerQuery = Player.query(on: req.db)
+        if let rawLeague = req.query[String.self, at: "league_id"] {
+            guard let leagueID = UUID(uuidString: rawLeague) else {
+                throw Abort(.badRequest, reason: "Invalid league ID.")
+            }
+            let ids = try await Team.query(on: req.db)
+                .filter(\.$league.$id == leagueID).all(\.$id)
+            guard !ids.isEmpty else {
+                return PublicSearchResults(teams: [], teams_count: 0, players: [], players_count: 0)
+            }
+            countQuery.filter(\.$league.$id == leagueID)
+            teamQuery.filter(\.$league.$id == leagueID)
+            playerQuery.filter(\.$team.$id ~~ ids)
+        }
+
+        async let teamsCount = countQuery.count()
+        async let teams = teamQuery
             .with(\.$league)
             .with(\.$players)
-            .mongoRegex("teamName", pattern)
             .sort(\.$teamName, .ascending)
             .limit(50)
             .all()
-        async let directlyMatchingPlayers = Player.query(on: req.db)
+        async let directlyMatchingPlayers = playerQuery
             .filter(\.$frozenHistoryTargetID == nil)
             .with(\.$team) { team in
                 team.with(\.$league)

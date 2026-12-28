@@ -77,17 +77,17 @@ enum PlayerAccounts {
 
         func apply(to player: Player) throws {
             let country = nationality.trimmingCharacters(in: .whitespacesAndNewlines)
-            try PlayerAccounts.validateBirthYear(birthday)
+            try Player.validateBirthday(birthday)
+            try PlayerAccounts.validateBirthYear(String(birthday.prefix(4)))
             guard (1...99).contains(Int(number) ?? -1),
                   (2...80).contains(country.count), ["Tormann", "Feldspieler"].contains(position) else {
-                throw Abort(.badRequest, reason: "Bitte Rückennummer, Geburtsjahr, Nationalität und Position prüfen.")
+                throw Abort(.badRequest, reason: "Bitte Rückennummer, Geburtsdatum, Nationalität und Position prüfen.")
             }
-            // Older invitations have no date. New ones already carry the full birthday.
-            if player.birthday.isEmpty || player.birthday.count == 4 {
-                player.birthday = birthday
-            } else if !player.birthday.hasPrefix(birthday + "-") {
-                throw Abort(.badRequest, reason: "Das Geburtsjahr stimmt nicht mit der Anmeldung überein.")
+            let existing = player.birthday
+            guard existing.isEmpty || existing == birthday || existing == String(birthday.prefix(4)) else {
+                throw Abort(.badRequest, reason: "Das Geburtsdatum stimmt nicht mit der Anmeldung überein.")
             }
+            player.birthday = birthday
             player.number = number
             player.nationality = country
             player.position = position
