@@ -25,6 +25,7 @@ extension AppController {
         let status: Bool?
         let isCaptain: Bool?
         var goals: Int? = nil
+        var appearances: Int? = nil
     }
 
     struct TeamTransferHistoryEntry: Content {
@@ -37,6 +38,7 @@ extension AppController {
         let next: SeasonTransfers.OptionsCursor?
         let supportsFilters: Bool
         var supportsMarketSort: Bool = true
+        var supportsAppearances: Bool = true
     }
 
     private struct TransferOptionsQuery: Content {
@@ -49,6 +51,7 @@ extension AppController {
         var nationality: String?
         var sort: SeasonTransfers.MarketSort?
         var minimumGoals: Int?
+        var minimumAppearances: Int?
     }
 
     func setupTransferRoutes(on root: RoutesBuilder) {
@@ -331,13 +334,17 @@ extension AppController {
             after = nil
         }
         if let minimum = query.minimumGoals, minimum < 1 { throw Abort(.badRequest) }
+        if let minimum = query.minimumAppearances, minimum < 1 { throw Abort(.badRequest) }
+        let needsAppearances = query.sort == .appearances || query.minimumAppearances != nil
+        let appearances = needsAppearances ? try await SeasonTransfers.lineupAppearances(leagueID: query.leagueID, on: req.db) : nil
         let needsGoals = query.sort == .goals || query.minimumGoals != nil
         let goals = needsGoals ? try await SeasonTransfers.allTimeGoals(leagueID: query.leagueID, on: req.db) : nil
         let players = try await SeasonTransfers.options(
             for: team, after: after, limit: size + 1, search: search, includeDeparted: includeDeparted,
             leagueID: query.leagueID, withoutTeam: query.withoutTeam, eligibility: query.eligibility,
             nationality: query.nationality, sort: query.sort ?? .name, goals: goals ?? [:],
-            minimumGoals: query.minimumGoals, on: req.db
+            minimumGoals: query.minimumGoals, appearances: appearances ?? [:],
+            minimumAppearances: query.minimumAppearances, on: req.db
         )
         let items = Array(players.prefix(size))
         let next: SeasonTransfers.OptionsCursor?
@@ -346,10 +353,10 @@ extension AppController {
         } else {
             next = nil
         }
-        return TransferOptionsPage(items: transferPlayerOptions(items, goals: goals), next: next, supportsFilters: true, supportsMarketSort: true)
+        return TransferOptionsPage(items: transferPlayerOptions(items, goals: goals, appearances: appearances), next: next, supportsFilters: true, supportsMarketSort: true)
     }
 
-    private func transferPlayerOptions(_ players: [Player], goals: [UUID: Int]? = nil) -> [TransferPlayerOption] {
+    private func transferPlayerOptions(_ players: [Player], goals: [UUID: Int]? = nil, appearances: [UUID: Int]? = nil) -> [TransferPlayerOption] {
         players.map {
             TransferPlayerOption(
                 id: $0.id,
@@ -363,7 +370,8 @@ extension AppController {
                 eligibility: $0.eligibility,
                 status: $0.status,
                 isCaptain: $0.isCaptain,
-                goals: $0.id.flatMap { goals?[$0, default: 0] }
+                goals: $0.id.flatMap { goals?[$0, default: 0] },
+                appearances: $0.id.flatMap { appearances?[$0, default: 0] }
             )
         }
     }

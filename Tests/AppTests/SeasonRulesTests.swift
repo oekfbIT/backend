@@ -170,6 +170,8 @@ final class SeasonRulesTests: XCTestCase {
             XCTAssertEqual(updated?.eligibility, day == 4 ? .Gesperrt : .Spielberechtigt)
         }
 
+        let counts = try await SeasonTransfers.lineupAppearances(leagueID: league, on: app.db)
+        XCTAssertEqual(counts[playerID], 4)
         let suspended = try await Player.find(playerID, on: app.db)
         XCTAssertEqual(suspended?.yellowCardSuspensionSeasonID, first.id)
         let upcoming = Match(details: MatchDetails(gameday: 5, date: now), homeTeamId: targetID,
@@ -533,6 +535,14 @@ final class SeasonRulesTests: XCTestCase {
         XCTAssertTrue(otherStatus.isEmpty)
         let otherCountry = try await SeasonTransfers.options(for: target, nationality: "Deutschland", on: app.db)
         XCTAssertTrue(otherCountry.isEmpty)
+        let pendingCounts = try await SeasonTransfers.lineupAppearances(leagueID: nil, on: app.db)
+        XCTAssertNil(pendingCounts[id])
+        let qualified = try await SeasonTransfers.options(for: target, sort: .appearances,
+            appearances: [id: 5], minimumAppearances: 5, on: app.db)
+        XCTAssertEqual(qualified.compactMap(\.id), [id])
+        let belowMinimum = try await SeasonTransfers.options(for: target, sort: .appearances,
+            appearances: [id: 4], minimumAppearances: 5, on: app.db)
+        XCTAssertTrue(belowMinimum.isEmpty)
 
         let previousRollout = Environment.get("PLAYER_SELF_SERVICE_TRANSFERS_ENABLED")
         setenv("PLAYER_SELF_SERVICE_TRANSFERS_ENABLED", "false", 1)

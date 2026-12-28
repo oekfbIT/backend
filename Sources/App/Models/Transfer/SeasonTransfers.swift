@@ -101,7 +101,7 @@ enum SeasonTransfers {
     static let optionsPageSize = 50
 
     enum MarketSort: String, Codable {
-        case name, firstName, firstNameDesc, lastName, lastNameDesc, goals
+        case name, firstName, firstNameDesc, lastName, lastNameDesc, goals, appearances
 
         func orderedNames(_ candidates: [(UUID, String)]) -> [UUID] {
             let surname = self == .lastName || self == .lastNameDesc
@@ -116,6 +116,44 @@ enum SeasonTransfers {
         }
     }
 
+    private static func currentProfiles(on db: Database) async throws -> [UUID: UUID] {
+        // Historic events can still point at an earlier linked player profile.
+        let profiles = try await Player.query(on: db).filter(\.$frozenHistoryTargetID != nil)
+            .field(\.$id).field(\.$frozenHistoryTargetID).all()
+        var current: [UUID: UUID] = [:]
+        for profile in profiles {
+            if let id = profile.id { current[id] = profile.frozenHistoryTargetID }
+        }
+        return current
+    }
+
+    static func lineupAppearances(leagueID: UUID?, on db: Database) async throws -> [UUID: Int] {
+        let matches = Match.query(on: db).filter(\.$status !~ [.pending, .cancelled])
+        if let leagueID {
+            let seasons = try await Season.query(on: db).filter(\.$league.$id == leagueID).all(\.$id)
+            guard !seasons.isEmpty else { return [:] }
+            matches.filter(\.$season.$id ~~ seasons)
+        }
+        let current = try await currentProfiles(on: db)
+        var counts: [UUID: Int] = [:]
+        // Keep only a batch of lineups in memory, never load events or related teams.
+        let batchSize = 500
+        var cursor: UUID?
+        while true {
+            let batch = matches.copy().field(\.$id).field(\.$homeBlanket).field(\.$awayBlanket)
+            if let cursor { batch.filter(\.$id > cursor) }
+            let rows = try await batch.sort(\.$id).limit(batchSize).all()
+            for match in rows {
+                let roster = (match.homeBlanket?.players ?? []) + (match.awayBlanket?.players ?? [])
+                let ids = Set(roster.map { current[$0.id] ?? $0.id })
+                for id in ids { counts[id, default: 0] += 1 }
+            }
+            guard rows.count == batchSize, let last = rows.last else { break }
+            cursor = try last.requireID()
+        }
+        return counts
+    }
+
     static func allTimeGoals(leagueID: UUID?, on db: Database) async throws -> [UUID: Int] {
         let query = Season.query(on: db)
         if let leagueID { query.filter(\.$league.$id == leagueID) }
@@ -125,13 +163,7 @@ enum SeasonTransfers {
             .filter(\.$status != .pending).filter(\.$status != .cancelled).all(\.$id).compactMap { $0 }
         guard !matches.isEmpty else { return [:] }
 
-        // Historic events can still point at an earlier linked player profile.
-        let profiles = try await Player.query(on: db).filter(\.$frozenHistoryTargetID != nil)
-            .field(\.$id).field(\.$frozenHistoryTargetID).all()
-        var current: [UUID: UUID] = [:]
-        for profile in profiles {
-            if let id = profile.id { current[id] = profile.frozenHistoryTargetID }
-        }
+        let current = try await currentProfiles(on: db)
         var counts: [UUID: Int] = [:]
         let batchSize = 2000
         for offset in stride(from: 0, to: matches.count, by: batchSize) {
@@ -264,6 +296,7 @@ enum SeasonTransfers {
         includeDeparted: Bool = false, leagueID: UUID? = nil, withoutTeam: Bool? = nil,
         eligibility: PlayerEligibility? = nil, nationality: String? = nil,
         sort: MarketSort = .name, goals: [UUID: Int] = [:], minimumGoals: Int? = nil,
+        appearances: [UUID: Int] = [:], minimumAppearances: Int? = nil,
         on db: Database
     ) async throws -> [Player] {
         let open = try await isOpen(on: db)
@@ -348,13 +381,18 @@ enum SeasonTransfers {
             guard !ids.isEmpty else { return [] }
             players.filter(\.$id ~~ ids)
         }
+        if let minimumAppearances {
+            let ids = appearances.compactMap { $0.value >= minimumAppearances ? $0.key : nil }
+            guard !ids.isEmpty else { return [] }
+            players.filter(\.$id ~~ ids)
+        }
         if sort != .name {
             // Use the full name and ID as stable tie breakers before paging.
             let candidates = players.copy().sort(\.$name).sort(\.$id)
             let page: [UUID]
-            if sort == .goals {
+            if sort == .goals || sort == .appearances {
                 let ids = try await candidates.all(\.$id).compactMap { $0 }
-                page = try rankedIDs(ids, goals: goals, after: after?.id, limit: limit)
+                page = try rankedIDs(ids, goals: sort == .appearances ? appearances : goals, after: after?.id, limit: limit)
             } else {
                 let names = try await candidates.field(\.$id).field(\.$name).all()
                 let ordered = sort.orderedNames(try names.map { (try $0.requireID(), $0.name) })
