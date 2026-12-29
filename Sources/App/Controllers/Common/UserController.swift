@@ -165,6 +165,7 @@ final class UserController: RouteCollection {
 
     func login(req: Request) throws -> EventLoopFuture<NewSession> {
         let user = try req.auth.require(User.self)
+        guard user.type == .admin else { throw Abort(.forbidden) }
         let token = try user.createToken(source: .login)
         return token.save(on: req.db).flatMapThrowing {
             NewSession(token: token.value, user: try user.asPublic())

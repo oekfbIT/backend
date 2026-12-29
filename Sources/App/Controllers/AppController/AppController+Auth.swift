@@ -101,8 +101,16 @@ extension AppController {
     }
 
     /// Mirrors `UserController.login` but under `/app/auth/login`.
+    static func permitsLogin(_ account: UserType, role: String) -> Bool {
+        [.team, .referee, .player].contains(account) && account.rawValue == role
+    }
+
     func appLogin(req: Request) throws -> EventLoopFuture<AppSession> {
         let user = try req.auth.require(User.self)
+        let role = try req.query.get(String.self, at: "role")
+        guard Self.permitsLogin(user.type, role: role) else {
+            throw Abort(.forbidden, reason: "Account type does not match this login.")
+        }
         let token = try user.createToken(source: .login)
         let userID = try user.requireID()
 

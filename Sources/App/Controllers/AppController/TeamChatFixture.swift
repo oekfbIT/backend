@@ -33,6 +33,7 @@ extension TeamChat {
         let jersey: String?
         let homeLineup: [FixturePlayer]
         let awayLineup: [FixturePlayer]
+        let fixtureSuspendedPlayerIds: [UUID]
         let joined: Bool
         let canJoin: Bool
         let restriction: String?
@@ -113,6 +114,7 @@ extension TeamChat {
         return try NextMatch(fixture: ChatFixture(id: id, home: PlayerAccounts.Club(home), away: PlayerAccounts.Club(away),
             date: date, location: match.details.location, stadium: match.details.stadium, jersey: jersey,
             homeLineup: homeLineup.map(FixturePlayer.init), awayLineup: awayLineup.map(FixturePlayer.init),
+            fixtureSuspendedPlayerIds: try await DisciplinarySuspensions(db: req.db).playersBlocked(for: id),
             joined: joined, canJoin: isPlayer && !joined && restriction == nil, restriction: restriction))
     }
 

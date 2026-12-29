@@ -775,6 +775,7 @@ extension ClientController {
 
     // MARK: Player Detail (one season-grouped snapshot)
     struct PlayerTotals: Content {
+        let eligibility: PlayerEligibility
         let nationality: String
         let matchesPlayed: Int
         let goalsScored: Int
@@ -788,7 +789,7 @@ extension ClientController {
             throw Abort(.notFound)
         }
         let stats = try await PlayerStatisticsService.calculate(playerID: id, on: req.db).get().all
-        return PlayerTotals(nationality: player.nationality, matchesPlayed: stats.matchesPlayed, goalsScored: stats.goalsScored,
+        return PlayerTotals(eligibility: player.eligibility, nationality: player.nationality, matchesPlayed: stats.matchesPlayed, goalsScored: stats.goalsScored,
                             yellowCards: stats.yellowCards, redCards: stats.redCards)
     }
 

@@ -5,6 +5,15 @@ import MongoKitten
 import XCTVapor
 
 final class PlayerAccountTests: XCTestCase {
+    func testAppLoginRoleMatrix() {
+        for account: UserType in [.team, .referee, .player, .admin, .manager] {
+            for role in ["team", "referee", "player", "admin", "manager", "", "unknown"] {
+                let allowed = account.rawValue == role && account != .admin && account != .manager
+                XCTAssertEqual(AppController.permitsLogin(account, role: role), allowed, "\(account) / \(role)")
+            }
+        }
+    }
+
     func testTeamRegistrationRequiresBirthday() throws {
         let payload = RegisterTeamPlayerRequest(teamID: UUID(), name: "Player", email: "player@example.org",
             birthday: "2000-02-29", playerImage: File(data: ByteBuffer(), filename: "player.jpg"), removeBackground: false)
@@ -212,7 +221,12 @@ final class PlayerAccountTests: XCTestCase {
         XCTAssertEqual(saved?.email, email)
         var auth = HTTPHeaders()
         auth.basicAuthorization = .init(username: email, password: "test-password")
-        try await app.test(.POST, "app/auth/login", headers: auth) {
+        for role in ["team", "referee", "admin", "manager", "unknown"] {
+            try await app.test(.POST, "app/auth/login?role=\(role)", headers: auth) {
+                XCTAssertEqual($0.status, .forbidden)
+            }
+        }
+        try await app.test(.POST, "app/auth/login?role=player", headers: auth) {
             let login = try $0.content.decode(AppSession.self)
             XCTAssertEqual(login.user.type, .player)
             auth = ["Authorization": "Bearer " + login.token]

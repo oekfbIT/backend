@@ -108,7 +108,7 @@ extension PulseCommunityController {
                 throw Abort(.tooManyRequests, reason: "Maximal 15 aktive Storys pro Profil.")
             }
             let (file, type) = try await req.application.threadPool.runIfActive(eventLoop: req.eventLoop) {
-                try StoryMedia.normalize(input.media)
+                try StoryMedia.normalize(input.media, crop: input.crop)
             }.get()
             let storyId = UUID().uuidString
             let firebase = req.application.firebaseManager

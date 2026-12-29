@@ -62,6 +62,7 @@ extension PulseCommunityController {
         var uploaderName: String?
         var uploaderSid: String?
         var uploaderId: UUID?
+        var uploaderKind: String?
         var canRemove: Bool?
         init(_ story: PulseStory, access: String = "public", manager: Bool = false, contributor: UUID? = nil) {
             if manager || access == "admin" {
@@ -72,9 +73,10 @@ extension PulseCommunityController {
             if access == "owner" {
                 canRemove = manager || (contributor != nil && story.playerId == contributor)
             }
-            if access == "admin" {
-                playerId = story.playerId
-                playerName = story.playerName
+            if access == "admin" { playerId = story.playerId }
+            if access == "owner" || access == "admin" {
+                uploaderKind = story.playerId == nil ? "team" : "player"
+                playerName = story.playerName ?? (story.playerId == nil ? nil : story.uploaderName)
                 playerImage = story.playerImage
             }
             leagueId = story.leagueId

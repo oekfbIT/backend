@@ -25,6 +25,7 @@ struct PlayerOverview: Codable {
     var name: String
     var number: Int
     var image: String?
+    var eligibility: PlayerEligibility?
     var yellowCard: Int?
     var redYellowCard: Int?
     var redCard: Int?
@@ -35,6 +36,7 @@ struct PlayerOverview: Codable {
         case name
         case number
         case image
+        case eligibility
         case yellowCard = "yellow_card"
         case redYellowCard = "red_yellow_card"
         case redCard = "red_card"

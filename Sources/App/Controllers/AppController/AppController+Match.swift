@@ -102,6 +102,22 @@ extension AppController {
 
         let fixtureSuspended = match.status == .pending
             ? try await DisciplinarySuspensions(db: req.db).playersBlocked(for: match.requireID()) : nil
+        // Stored lineups can predate eligibility or a later suspension.
+        let ids = (homeBlanket.players + awayBlanket.players).map(\.id)
+        if !ids.isEmpty {
+            let players = try await Player.query(on: req.db).filter(\.$id ~~ ids).all()
+            var eligibility: [UUID: PlayerEligibility] = [:]
+            for player in players {
+                if let id = player.id { eligibility[id] = player.eligibility }
+            }
+            for id in fixtureSuspended ?? [] { eligibility[id] = .Gesperrt }
+            for index in homeBlanket.players.indices {
+                homeBlanket.players[index].eligibility = eligibility[homeBlanket.players[index].id]
+            }
+            for index in awayBlanket.players.indices {
+                awayBlanket.players[index].eligibility = eligibility[awayBlanket.players[index].id]
+            }
+        }
         return AppModels.AppMatch(
             id: try match.requireID(),
             details: match.details,

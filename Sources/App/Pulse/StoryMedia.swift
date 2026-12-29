@@ -7,6 +7,22 @@ enum StoryMedia {
     struct Upload: Content {
         let media: File
         let caption: String?
+        let crop: String?
+    }
+
+    // Fractions of the oriented source image, independent of screen size.
+    struct Crop: Decodable {
+        let x, y, width, height: Double
+
+        static func filter(_ raw: String?) throws -> String {
+            guard let raw else { return "" }
+            guard raw.utf8.count <= 512,
+                let c = try? JSONDecoder().decode(Self.self, from: Data(raw.utf8)),
+                c.x >= 0, c.y >= 0, c.width > 0, c.height > 0,
+                c.x + c.width <= 1.000001, c.y + c.height <= 1.000001
+            else { throw Abort(.badRequest, reason: "Ungültiger Bildausschnitt.") }
+            return "crop=iw*\(c.width):ih*\(c.height):iw*\(c.x):ih*\(c.y):exact=1,"
+        }
     }
 
     private static func run(_ tool: String, _ arguments: [String]) throws -> Data {
@@ -40,7 +56,8 @@ enum StoryMedia {
         let format: Format
     }
 
-    static func normalize(_ file: File) throws -> (File, String) {
+    static func normalize(_ file: File, crop: String? = nil) throws -> (File, String) {
+        let cropFilter = try Crop.filter(crop)
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -70,7 +87,7 @@ enum StoryMedia {
         let name = image ? "story.jpg" : "story.mp4"
         let output = dir.appendingPathComponent(name)
         let fit =
-            "scale=720:1280:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=720:1280:(ow-iw)/2:(oh-ih)/2,setsar=1"
+            "scale=720:1280:force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1"
         let encode =
             image
             ? ["-frames:v", "1", "-q:v", "2"]
@@ -83,7 +100,7 @@ enum StoryMedia {
             "ffmpeg",
             options + [
                 "-i", input.path, "-map", "0:v:0", "-map_metadata", "-1",
-                "-vf", image ? fit : "fps=30," + fit, "-threads", "2",
+                "-vf", image ? cropFilter + fit : "fps=30," + fit, "-threads", "2",
             ] + encode + [output.path])
         let data = try Data(contentsOf: output)
         guard !data.isEmpty else { throw Abort(.badRequest) }

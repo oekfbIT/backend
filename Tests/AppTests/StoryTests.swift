@@ -18,6 +18,28 @@ final class StoryTests: XCTestCase {
         XCTAssertFalse(PulseCommunityController.canPost(player))
     }
 
+    func testPrivateUploader() {
+        var story = PulseStory(id: "post", teamId: UUID(), teamName: "Club", teamLogo: "", url: "private",
+            type: "image", caption: "", at: Date(), expires: Date(), removed: false)
+        XCTAssertEqual(PulseCommunityController.StoryPublic(story, access: "owner").uploaderKind, "team")
+        story.playerId = UUID()
+        story.playerName = "Player"
+        story.playerImage = "portrait"
+        let member = PulseCommunityController.StoryPublic(story, access: "owner")
+        XCTAssertEqual(member.uploaderKind, "player")
+        XCTAssertEqual(member.playerName, "Player")
+        XCTAssertEqual(member.playerImage, "portrait")
+        let feed = PulseCommunityController.StoryPublic(story)
+        XCTAssertNil(feed.playerName)
+        XCTAssertNil(feed.playerImage)
+        XCTAssertNil(feed.uploaderKind)
+    }
+
+    func testCropBounds() throws {
+        XCTAssertThrowsError(try StoryMedia.Crop.filter(#"{"x":0.9,"y":0,"width":0.5,"height":1}"#))
+        XCTAssertThrowsError(try StoryMedia.Crop.filter(#"{"x":0,"y":0,"width":0,"height":1}"#))
+    }
+
     func testMediaLimits() throws {
         for seconds in [0, 60, 61] {
             let name = seconds == 0 ? "test.jpg" : "test.mp4"
@@ -32,6 +54,10 @@ final class StoryTests: XCTestCase {
             process.waitUntilExit()
             guard process.terminationStatus != 127 else { throw XCTSkip("ffmpeg required") }
             let file = try File(data: ByteBuffer(bytes: Data(contentsOf: path)), filename: name)
+            if seconds == 0 {
+                let cropped = try StoryMedia.normalize(file, crop: #"{"x":0.25,"y":0,"width":0.5625,"height":1}"#)
+                XCTAssertEqual(cropped.1, "image")
+            }
             if seconds > 60 {
                 XCTAssertThrowsError(try StoryMedia.normalize(file))
             } else {
