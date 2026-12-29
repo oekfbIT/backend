@@ -86,8 +86,25 @@ extension PulseCommunityController {
             stories: rows.map { StoryPublic($0, access: "owner", manager: identity.player == nil, contributor: identity.player?.id) }, counts: counts, restriction: restriction, roster: roster)
     }
 
+    static func requireAdminPublisher(_ user: User, team: UUID, selected: String?) throws {
+        guard user.type == .admin, user.hasPermission(.contentManage) else { throw Abort(.forbidden) }
+        guard selected.flatMap(UUID.init(uuidString:)) == team else {
+            throw Abort(.conflict, reason: "Bitte das Team für die Story erneut auswählen.")
+        }
+    }
+
+    // Publishing on behalf of a club does not grant ownership, member management or deletion.
+    private func publishingAuthor(_ req: Request) async throws -> Author {
+        let user = try req.auth.require(User.self)
+        guard user.type == .admin else { return try await author(req) }
+        guard let id = req.parameters.get("teamId", as: UUID.self) else { throw Abort(.forbidden) }
+        try Self.requireAdminPublisher(user, team: id, selected: req.headers.first(name: "X-Story-Team"))
+        guard let team = try await Team.find(id, on: req.db) else { throw Abort(.notFound) }
+        return try Author(id: id, userId: user.requireID(), team: team, player: nil, name: team.teamName, logo: team.logo)
+    }
+
     func postStory(req: Request) async throws -> StoryPublic {
-        let identity = try await author(req)
+        let identity = try await publishingAuthor(req)
         try await requirePublisher(identity, req: req)
         let input = try req.content.decode(StoryMedia.Upload.self)
         let caption = (input.caption ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -142,7 +159,7 @@ extension PulseCommunityController {
             if let preview {
                 thumbnail = try await firebase.uploadFile(file: preview, to: "team_stories/\(id)/\(storyId)/preview.jpg").get()
             }
-            let current = try await author(req)
+            let current = try await publishingAuthor(req)
             guard current.id == identity.id, let team = current.team, team.id == identity.team?.id else { throw Abort(.forbidden) }
             try await requirePublisher(current, req: req)
             let roster = input.tags == nil ? [] : try await tagRoster(team.requireID(), req: req)

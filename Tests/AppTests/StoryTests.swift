@@ -4,6 +4,22 @@ import MongoKitten
 @testable import App
 
 final class StoryTests: XCTestCase {
+    func testAdminPublisherRequiresContentPermissionAndExplicitTeam() throws {
+        let team = UUID()
+        let user = User()
+        user.permissions = [.contentManage]
+        for type in [UserType.team, .manager, .player, .referee] {
+            user.type = type
+            XCTAssertThrowsError(try PulseCommunityController.requireAdminPublisher(user, team: team, selected: team.uuidString))
+        }
+        user.type = .admin
+        XCTAssertThrowsError(try PulseCommunityController.requireAdminPublisher(user, team: team, selected: nil))
+        XCTAssertThrowsError(try PulseCommunityController.requireAdminPublisher(user, team: team, selected: UUID().uuidString))
+        try PulseCommunityController.requireAdminPublisher(user, team: team, selected: team.uuidString)
+        user.permissions = [.teamsUpdate]
+        XCTAssertThrowsError(try PulseCommunityController.requireAdminPublisher(user, team: team, selected: team.uuidString))
+    }
+
     func testStoryTags() throws {
         let player = StoryTag(id: UUID(), name: "Player", image: nil)
         let id = player.id.uuidString
