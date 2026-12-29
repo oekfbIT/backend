@@ -42,12 +42,20 @@ extension TeamChat {
 
     @Sendable static func readSounds(_ req: Request) async throws -> SoundPreference {
         let id = try req.auth.require(User.self).requireID().uuidString
+        return try await loadPreference(id, req: req)
+    }
+
+    static func loadPreference(_ id: String, req: Request) async throws -> SoundPreference {
         return try await store(req).collection(preferences)
             .findOne(["_id": id], as: SoundPreference.self).get() ?? SoundPreference(enabled: true)
     }
 
     @Sendable static func saveSounds(_ req: Request) async throws -> SoundPreference {
         let id = try req.auth.require(User.self).requireID().uuidString
+        return try await storePreference(id, req: req)
+    }
+
+    static func storePreference(_ id: String, req: Request) async throws -> SoundPreference {
         let input = try req.content.decode(SoundPreference.self)
         let result = try await store(req).collection(preferences)
             .upsert(["$set": ["enabled": input.enabled] as Document], where: ["_id": id]).get()
@@ -97,6 +105,8 @@ extension TeamChat {
                 if item.customSounds == true { supported.insert(item.expo_token) }
                 if item.owner.hasPrefix("account:") {
                     owners[item.expo_token] = [String(item.owner.dropFirst("account:".count))]
+                } else if owners[item.expo_token] == nil {
+                    owners[item.expo_token] = [item.owner]
                 }
             }
         }

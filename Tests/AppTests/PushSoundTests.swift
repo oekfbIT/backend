@@ -3,7 +3,7 @@ import XCTest
 
 final class PushSoundTests: XCTestCase {
     func testRouting() {
-        for reason in ["goal", "yellowCard", nil] {
+        for reason in ["goal", "gameStarted", "gameEnded", "yellowCard", nil] {
             for supported in [true, false] {
                 let muted = PushSound.select(muted: true, supported: supported, reason: reason)
                 XCTAssertNil(muted.file)

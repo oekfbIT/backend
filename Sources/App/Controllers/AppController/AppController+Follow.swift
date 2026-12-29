@@ -35,6 +35,16 @@ extension AppController {
 
     func setupFollowRoutes(on route: RoutesBuilder) {
         let follow = route.grouped("follow").grouped(Token.authenticator(), ProtectedResponseMiddleware())
+        follow.get("sounds") { req async throws -> TeamChat.SoundPreference in
+            let owner = try self.followOwner(req)
+            guard owner.hasPrefix("guest:") else { throw Abort(.forbidden) }
+            return try await TeamChat.loadPreference(owner, req: req)
+        }
+        follow.post("sounds") { req async throws -> TeamChat.SoundPreference in
+            let owner = try self.followOwner(req)
+            guard owner.hasPrefix("guest:") else { throw Abort(.forbidden) }
+            return try await TeamChat.storePreference(owner, req: req)
+        }
         follow.get(use: listFollows)
         follow.post(use: upsertFollow)
         follow.delete(":id", use: deleteFollow)
