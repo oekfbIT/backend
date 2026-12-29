@@ -16,7 +16,7 @@ final class PulseCommunityTests: XCTestCase {
         XCTAssertEqual(PulseStore.kickoff(wall), wall.addingTimeInterval(-7200))
         XCTAssertThrowsError(try PulseCommunityController.validateTip(hs: 21, away: 0, nick: "Name"))
         XCTAssertEqual(try PulseCommunityController.validateTip(hs: 1, away: 0, nick: "<b> Test </b>"), "Test")
-        XCTAssertThrowsError(try PulseCommunityController.storyFile(.init(data: Data("<svg/>".utf8).base64EncodedString(), mime: "image/jpeg", caption: nil)))
+        XCTAssertThrowsError(try StoryMedia.normalize(.init(data: ByteBuffer(string: "<svg/>"), filename: "image.jpg")))
     }
 
     func testCentralRecordsAndAuthorization() async throws {
@@ -149,6 +149,29 @@ final class PulseCommunityTests: XCTestCase {
         try app.test(.GET, "/admin/pulse/ratings", beforeRequest: { $0.headers.bearerAuthorization = .init(token: "owner") }) { XCTAssertEqual($0.status, .forbidden) }
         let story = PulseStory(id: UUID().uuidString, teamId: teamId, teamName: "Home", teamLogo: "", url: "https://example.test/image.jpg", type: "image", caption: "Test", at: Date(), expires: Date().addingTimeInterval(3600), removed: false)
         try await store.save(story, collection: PulseStory.collection, id: story.id)
+        let teamPath = "/app/pulse/teams/\(teamId)/stories"
+        try app.test(.GET, teamPath, beforeRequest: { $0.headers.bearerAuthorization = .init(token: "owner") }) {
+            XCTAssertEqual(try $0.content.decode(PulseCommunityController.OwnStories.self).stories.count, 1)
+        }
+        try app.test(.POST, teamPath, beforeRequest: { $0.headers.bearerAuthorization = .init(token: "stranger") }) {
+            XCTAssertEqual($0.status, .forbidden)
+        }
+        try app.test(.POST, "/app/pulse/player/stories", beforeRequest: { $0.headers.bearerAuthorization = .init(token: "owner") }) {
+            XCTAssertEqual($0.status, .forbidden)
+        }
+        struct Report: Content {
+            let action: String
+            let storyId: String
+            let visitor: String
+            let reasons: [String]
+            let message: String
+        }
+        let report = Report(action: "report", storyId: story.id, visitor: "anon:testdevice1234567890", reasons: ["politics", "insults"], message: "Test")
+        for _ in 0..<2 {
+            try app.test(.POST, "/webClient/pulse/stories", beforeRequest: { try $0.content.encode(report) }) {
+                XCTAssertEqual($0.status, .ok)
+            }
+        }
         let view = PulseCommunityController.StoryRequest(action: "view", teamIds: nil, storyIds: nil, storyId: story.id, visitor: "anon:testdevice1234567890")
         for _ in 0..<2 {
             try app.test(.POST, "/webClient/pulse/stories", beforeRequest: { try $0.content.encode(view) }) { response in
@@ -168,7 +191,48 @@ final class PulseCommunityTests: XCTestCase {
             let dashboard = try response.content.decode(PulseCommunityController.StoryDashboard.self)
             XCTAssertEqual(dashboard.historicalViews, 1)
             XCTAssertEqual(dashboard.stories.first?.views, 1)
+            XCTAssertEqual(dashboard.stories.first?.reports.count, 1)
             XCTAssertEqual(dashboard.legacyTeams.first?.teamName, "Home")
+        }
+        let account = User(userID: "player", type: .player, firstName: "Test", lastName: "Player", verified: true, email: "player@example.test", passwordHash: "test")
+        try await account.create(on: app.db)
+        try await Token(userId: account.requireID(), token: "player", source: .login, expiresAt: nil).create(on: app.db)
+        let player = Player(sid: "p", image: nil, team_oeid: nil, email: nil, name: "Test", number: "1",
+            birthday: "", teamID: teamId, nationality: "", position: "", eligibility: .Warten,
+            registerDate: "", identification: nil, status: true, bank: false)
+        try await player.create(on: app.db)
+        try await DisciplineService(db: app.db).insertOnce(PlayerAccounts.links, id: player.requireID(), fields: ["userId": account.requireID().uuidString])
+        let playerPath = "/app/pulse/player/stories"
+        for state in [PlayerEligibility.Warten, .Gesperrt, .Abgelehnt, .Spielberechtigt] {
+            player.eligibility = state
+            try await player.update(on: app.db)
+            try app.test(.GET, playerPath, beforeRequest: { $0.headers.bearerAuthorization = .init(token: "player") }) {
+                let profile = try $0.content.decode(PulseCommunityController.OwnStories.self)
+                XCTAssertEqual(profile.restriction == nil, state == .Spielberechtigt)
+            }
+            if state != .Spielberechtigt {
+                try app.test(.POST, playerPath, beforeRequest: { $0.headers.bearerAuthorization = .init(token: "player") }) {
+                    XCTAssertEqual($0.status, .forbidden)
+                }
+            }
+        }
+        let archived = PulseStory(id: UUID().uuidString, teamId: teamId, teamName: "Home", teamLogo: "",
+            url: "https://firebasestorage.googleapis.com/test", type: "image", caption: "private",
+            at: Date().addingTimeInterval(-90000), expires: Date().addingTimeInterval(-3600), removed: false, playerId: player.id)
+        try await store.save(archived, collection: PulseStory.collection, id: archived.id)
+        try app.test(.GET, StoryMedia.link(archived)) { XCTAssertEqual($0.status, .notFound) }
+        try app.test(.GET, playerPath, beforeRequest: { $0.headers.bearerAuthorization = .init(token: "player") }) {
+            XCTAssertEqual(try $0.content.decode(PulseCommunityController.OwnStories.self).stories.first?.id, archived.id)
+        }
+        try app.test(.DELETE, teamPath + "/" + archived.id, beforeRequest: { $0.headers.bearerAuthorization = .init(token: "owner") }) {
+            XCTAssertEqual($0.status, .notFound)
+        }
+        try app.test(.POST, "/admin/pulse/stories/\(archived.id)/review", beforeRequest: { request in
+            request.headers.bearerAuthorization = .init(token: "admin")
+            try request.content.encode(PulseCommunityController.Review(decision: "suspend", days: 7))
+        }) { XCTAssertEqual($0.status, .ok) }
+        try app.test(.POST, playerPath, beforeRequest: { $0.headers.bearerAuthorization = .init(token: "player") }) {
+            XCTAssertEqual($0.status, .forbidden)
         }
         let viewsCount = try await store.collection(PulseStoryView.collection).count().get()
         XCTAssertEqual(viewsCount, 2)
