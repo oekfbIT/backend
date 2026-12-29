@@ -84,6 +84,9 @@ struct PlayerDebtWallet {
             "$push": ["disciplinaryWalletEntries": try BSONEncoder().encode(entry)] as Document,
             "$set": [receipt: delta] as Document
         ])
+        if delta < 0, try await state(for: playerID).balance < 0 {
+            try await PendingLineups(db: db).remove(playerID)
+        }
         if !changed {
             let previous = try await ledger(for: playerID).entries.first { $0.key == key }
             guard previous?.amountMinor == delta, previous?.adminId == admin, previous?.reference == reference else {

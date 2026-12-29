@@ -444,11 +444,7 @@ extension AppController {
         guard player.$team.id == homeTeam.id else {
             throw Abort(.badRequest, reason: "Player does not belong to the home team.")
         }
-        try YellowCardSuspension.requireEligible(player, for: match, at: match.details.date ?? Date())
-        try await DisciplinarySuspensions(db: req.db).requireEligible([playerRequest.playerId], for: match, at: match.details.date ?? Date())
-        guard player.bank != true else {
-            throw Abort(.forbidden, reason: "Bench players cannot be added to the lineup.")
-        }
+        try await PlayerAccounts.validateEntry(player, match: match, date: match.details.date ?? Date(), db: req.db)
 
         if let index = match.homeBlanket?.players.firstIndex(where: { $0.id == player.id }) {
             match.homeBlanket?.players[index].number = playerRequest.number
@@ -525,11 +521,7 @@ extension AppController {
         guard player.$team.id == awayTeam.id else {
             throw Abort(.badRequest, reason: "Player does not belong to the away team.")
         }
-        try YellowCardSuspension.requireEligible(player, for: match, at: match.details.date ?? Date())
-        try await DisciplinarySuspensions(db: req.db).requireEligible([playerRequest.playerId], for: match, at: match.details.date ?? Date())
-        guard player.bank != true else {
-            throw Abort(.forbidden, reason: "Bench players cannot be added to the lineup.")
-        }
+        try await PlayerAccounts.validateEntry(player, match: match, date: match.details.date ?? Date(), db: req.db)
 
         guard let playerId = player.id else {
             throw Abort(.internalServerError, reason: "Player ID is missing.")

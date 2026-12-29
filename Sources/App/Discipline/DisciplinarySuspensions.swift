@@ -236,6 +236,8 @@ struct DisciplinarySuspensions {
 
     func synchronize(playerId: UUID, now: Date = Date()) async throws {
         let records = try await active(for: [playerId], at: now)
+        let fixtures = records.contains { $0.matchIds == nil } ? nil : records.flatMap { $0.matchIds ?? [] }
+        try await PendingLineups(db: db).remove(playerId, fixtures: fixtures)
         let end = records.compactMap(\.endsAt).max()
         let matchSuspended = records.contains { $0.matchCount != nil && $0.matchIds == nil }
         let players = try collection(Player.schema)

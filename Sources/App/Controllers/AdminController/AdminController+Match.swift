@@ -379,13 +379,7 @@ extension AdminController {
         guard player.$team.id == match.homeTeam.id else {
             throw Abort(.badRequest, reason: "Player does not belong to the home team.")
         }
-        guard !player.isFrozen else { throw Abort(.forbidden, reason: "Das Profil ist eingefroren.") }
-        guard !player.registrationNeedsApproval else {
-            throw Abort(.forbidden, reason: "Die Spieleranmeldung ist noch nicht freigegeben.")
-        }
-        guard player.bank != true else {
-            throw Abort(.forbidden, reason: "Bench players cannot be added to the lineup.")
-        }
+        try await PlayerAccounts.validateEntry(player, match: match, date: match.details.date ?? Date(), db: req.db)
         guard let pid = player.id else {
             throw Abort(.internalServerError, reason: "Player ID missing")
         }
@@ -448,13 +442,7 @@ extension AdminController {
         guard player.$team.id == match.awayTeam.id else {
             throw Abort(.badRequest, reason: "Player does not belong to the away team.")
         }
-        guard !player.isFrozen else { throw Abort(.forbidden, reason: "Das Profil ist eingefroren.") }
-        guard !player.registrationNeedsApproval else {
-            throw Abort(.forbidden, reason: "Die Spieleranmeldung ist noch nicht freigegeben.")
-        }
-        guard player.bank != true else {
-            throw Abort(.forbidden, reason: "Bench players cannot be added to the lineup.")
-        }
+        try await PlayerAccounts.validateEntry(player, match: match, date: match.details.date ?? Date(), db: req.db)
         guard let pid = player.id else {
             throw Abort(.internalServerError, reason: "Player ID missing")
         }

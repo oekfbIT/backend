@@ -158,6 +158,9 @@ struct DisciplineService {
     func projectSuspensions(_ id: UUID, review: DisciplinaryReview) async throws {
         let store = DisciplinarySuspensions(db: db)
         for subject in review.subjects {
+            if subject.personalFine == true, try await PlayerDebtWallet(db: db).hasPendingPersonalFine(for: subject.playerId) {
+                try await PendingLineups(db: db).remove(subject.playerId)
+            }
             let initial = subject.provisional
             let provisionalSuspension = initial?.verdict.kind == .suspension ? initial : nil
             let effective = subject.final ?? provisionalSuspension

@@ -60,6 +60,54 @@ final class DisciplinaryExpiryTests: XCTestCase {
         XCTAssertEqual(notice.closedOnReplyExpiryAt, closed)
     }
 
+    func testPendingLineupRemovalRespectsFixtureScopeAndHistory() async throws {
+        guard let uri = Environment.get("DISCIPLINE_TEST_MONGO_URI"),
+              var connection = URLComponents(string: uri),
+              connection.scheme == "mongodb", connection.host == "127.0.0.1" || connection.host == "localhost" else {
+            throw XCTSkip("Use an isolated local MongoDB.")
+        }
+        let app = Application(.testing)
+        let database = "oekfb_expiry_test_\(UUID().uuidString.replacingOccurrences(of: "-", with: ""))"
+        connection.path = "/" + database
+        let testURI = try XCTUnwrap(connection.string)
+        try app.databases.use(.mongo(connectionString: testURI), as: .mongo)
+        app.databases.middleware.use(PlayerLineupMiddleware(), on: .mongo)
+        defer { try? (app.db as? MongoDatabaseRepresentable)?.raw.drop().wait(); app.shutdown() }
+
+
+        let team = UUID(), id = UUID(), other = UUID()
+        let player = Player(id: id, sid: "1", image: nil, team_oeid: nil, email: nil, name: "Test", number: "1",
+            birthday: "", teamID: team, nationality: "", position: "", eligibility: .Spielberechtigt,
+            registerDate: "", identification: nil, status: true, bank: false)
+        try await player.create(on: app.db)
+        let sheet = Blankett(name: "Team", dress: nil, logo: nil, players: [id, other].map {
+            PlayerOverview(id: $0, sid: "1", name: "Test", number: 1)
+        })
+        let home = UUID(), away = UUID(), done = UUID()
+        for fixture in [home, away, done] {
+            let match = Match(id: fixture, details: MatchDetails(gameday: 1),
+                homeTeamId: fixture == away ? UUID() : team, awayTeamId: fixture == away ? team : UUID(),
+                homeBlanket: fixture == away ? nil : sheet, awayBlanket: fixture == away ? sheet : nil,
+                score: Score(home: 0, away: 0), status: fixture == done ? .done : .pending)
+            try await match.create(on: app.db)
+        }
+        func ids(_ fixture: UUID) async throws -> [UUID] {
+            let match = try await Match.find(fixture, on: app.db)
+            return (match?.homeBlanket ?? match?.awayBlanket)?.players.map(\.id) ?? []
+        }
+        try await PendingLineups(db: app.db).remove(id, fixtures: [home])
+        let first = try await ids(home)
+        let untouched = try await ids(away)
+        XCTAssertEqual(first, [other])
+        XCTAssertEqual(untouched, [id, other])
+        player.eligibility = .Gesperrt
+        try await player.update(on: app.db)
+        let second = try await ids(away)
+        let history = try await ids(done)
+        XCTAssertEqual(second, [other])
+        XCTAssertEqual(history, [id, other])
+    }
+
     func testClosesExpiredDecisionsAndKeepsOriginalTermsAndReplies() async throws {
         guard let uri = Environment.get("DISCIPLINE_TEST_MONGO_URI"),
               var connection = URLComponents(string: uri),

@@ -62,7 +62,7 @@ extension PlayerAccounts {
     }
 
     static func validateEntry(_ player: Player, match: Match, date: Date, db: Database) async throws {
-        guard player.bank != true, [.Spielberechtigt, .Gesperrt].contains(player.eligibility) else {
+        guard player.bank != true, player.eligibility == .Spielberechtigt else {
             throw Abort(.forbidden, reason: "Du bist für die Aufstellung nicht freigegeben.")
         }
         try YellowCardSuspension.requireEligible(player, for: match, at: date)
