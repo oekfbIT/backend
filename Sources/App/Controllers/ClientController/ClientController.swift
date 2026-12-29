@@ -51,6 +51,7 @@ final class ClientController: RouteCollection {
         setupVideoRoutes(on: route.grouped("base44").grouped(VeoVisibilityMiddleware(surface: .newDashboard)), source: .pulse)
         setupVideoRoutes(on: route.grouped("app").grouped(VeoVisibilityMiddleware(surface: .app)), source: .app, includeOpponentClips: true)
         route.get("player", "detail", ":id", use: fetchPlayer)
+        route.get("player", "stats", ":id", use: fetchPlayerTotals)
         route.get("search", use: search)
         
         route.get("leaderboard", ":id", "goal", use: getGoalLeaderBoardSeason)
@@ -773,6 +774,23 @@ extension ClientController {
     }
 
     // MARK: Player Detail (one season-grouped snapshot)
+    struct PlayerTotals: Content {
+        let matchesPlayed: Int
+        let goalsScored: Int
+        let yellowCards: Int
+        let redCards: Int
+    }
+
+    func fetchPlayerTotals(req: Request) async throws -> PlayerTotals {
+        guard let id = req.parameters.get("id", as: UUID.self) else { throw Abort(.badRequest) }
+        guard try await Player.query(on: req.db).field(\.$id)
+            .filter(\.$id == id).filter(\.$frozenHistoryTargetID == nil).first() != nil
+        else { throw Abort(.notFound) }
+        let stats = try await PlayerStatisticsService.calculate(playerID: id, on: req.db).get().all
+        return PlayerTotals(matchesPlayed: stats.matchesPlayed, goalsScored: stats.goalsScored,
+                            yellowCards: stats.yellowCards, redCards: stats.redCards)
+    }
+
     func fetchPlayer(req: Request) throws -> EventLoopFuture<PlayerDetailResponse> {
         guard let playerID = req.parameters.get("id", as: UUID.self) else {
             throw Abort(.badRequest, reason: "Invalid or missing player ID")
