@@ -9,6 +9,30 @@ final class StatisticsTests: XCTestCase {
     private let teamID = UUID(uuidString: "93675315-BC12-4DE5-814A-A9540C301287")!
     private let leagueID = UUID(uuidString: "554ACBEE-A0D3-4E5E-8DCF-50825136C3C8")!
 
+    func testPlayerTotalsRouteIncludesZeroesAndNationality() throws {
+        guard let uri = Environment.get("STATS_TEST_MONGO_URI"), var connection = URLComponents(string: uri),
+              connection.host == "127.0.0.1" else { throw XCTSkip("Requires isolated local MongoDB") }
+        connection.path = "/stats_test_" + UUID().uuidString
+        let app = Application(.testing)
+        try app.databases.use(.mongo(connectionString: XCTUnwrap(connection.string)), as: .mongo)
+        defer { try? (app.db as? MongoDatabaseRepresentable)?.raw.drop().wait(); app.shutdown() }
+        try app.register(collection: ClientController(path: "webClient"))
+        let player = Player(id: playerID, sid: "1", image: nil, team_oeid: nil, email: nil, name: "Test", number: "10",
+            birthday: "", teamID: teamID, nationality: "Frankreich", position: "", eligibility: .Spielberechtigt,
+            registerDate: "", identification: nil, status: true, bank: false)
+        try player.create(on: app.db).wait()
+        let path = "webClient/player/stats/" + playerID.uuidString
+        try app.test(.GET, path) { response in
+            XCTAssertEqual(response.status, .ok)
+            let totals = try response.content.decode(ClientController.PlayerTotals.self)
+            XCTAssertEqual(totals.nationality, "Frankreich")
+            XCTAssertEqual([totals.matchesPlayed, totals.goalsScored, totals.yellowCards, totals.redCards], [0, 0, 0, 0])
+        }
+        player.frozenHistoryTargetID = UUID()
+        try player.update(on: app.db).wait()
+        try app.test(.GET, path) { XCTAssertEqual($0.status, .notFound) }
+    }
+
     func testLineupQueriesUseLiteralEmbeddedIDNotMongoRootID() throws {
         // Exercise the actual installed Mongo driver's translation, not just
         // FieldKey.description (which displays both cases as "id").

@@ -775,6 +775,7 @@ extension ClientController {
 
     // MARK: Player Detail (one season-grouped snapshot)
     struct PlayerTotals: Content {
+        let nationality: String
         let matchesPlayed: Int
         let goalsScored: Int
         let yellowCards: Int
@@ -783,11 +784,11 @@ extension ClientController {
 
     func fetchPlayerTotals(req: Request) async throws -> PlayerTotals {
         guard let id = req.parameters.get("id", as: UUID.self) else { throw Abort(.badRequest) }
-        guard try await Player.query(on: req.db).field(\.$id)
-            .filter(\.$id == id).filter(\.$frozenHistoryTargetID == nil).first() != nil
-        else { throw Abort(.notFound) }
+        guard let player = try await Player.find(id, on: req.db), !player.isFrozen else {
+            throw Abort(.notFound)
+        }
         let stats = try await PlayerStatisticsService.calculate(playerID: id, on: req.db).get().all
-        return PlayerTotals(matchesPlayed: stats.matchesPlayed, goalsScored: stats.goalsScored,
+        return PlayerTotals(nationality: player.nationality, matchesPlayed: stats.matchesPlayed, goalsScored: stats.goalsScored,
                             yellowCards: stats.yellowCards, redCards: stats.redCards)
     }
 
