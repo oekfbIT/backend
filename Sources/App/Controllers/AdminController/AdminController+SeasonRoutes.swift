@@ -17,6 +17,13 @@ extension AdminController {
         seasons.get(":id", use: getSeasonByID)
         seasons.get(":id", "transfers", use: getSeasonTransfers)
         seasons.get(":id", "yellow-cards", use: getSeasonYellowCards)
+        seasons.get(":id", "red-cards") { req async throws -> [LeaderBoard] in
+            try await self.seasonCards(req, type: .redCard)
+        }
+        seasons.get(":id", "yellow-red-cards") { req async throws -> [LeaderBoard] in
+            try await self.seasonCards(req, type: .yellowRedCard)
+        }
+        seasons.get(":id", "blocked-players", use: getSeasonBlockedPlayers)
 
         // GET /admin/seasons/:id/bundle
         seasons.get(":id", "bundle", use: getSeasonBundle)
@@ -256,9 +263,47 @@ extension AdminController {
     }
 
     func getSeasonYellowCards(req: Request) async throws -> [LeaderBoard] {
+        try await seasonCards(req, type: .yellowCard)
+    }
+
+    struct SeasonBlockedPlayer: Content {
+        let playerid: UUID
+        let name: String
+        let image: String?
+        let teamName: String
+        let teamimg: String
+        let until: Date?
+        let remainingMatches: Int?
+    }
+
+    func getSeasonBlockedPlayers(req: Request) async throws -> [SeasonBlockedPlayer] {
+        let teams = try await getSeasonTeams(req: req).map { $0.team }
+        let byID = Dictionary(teams.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        guard !teams.isEmpty else { return [] }
+        let players = try await Player.query(on: req.db)
+            .filter(\.$team.$id ~~ Array(byID.keys))
+            .sort(\.$name).all()
+        let now = Date()
+        let active = try await DisciplinarySuspensions(db: req.db)
+            .active(for: players.compactMap(\.id), at: now)
+        let records = Dictionary(grouping: active, by: \.playerId)
+        return players.compactMap { player in
+            guard let id = player.id, let teamID = player.$team.id, let team = byID[teamID] else { return nil }
+            let bans = records[id] ?? []
+            let until = (bans.compactMap(\.endsAt) + [player.effectiveBlockdate].compactMap { $0 })
+                .filter { $0 > now }.max()
+            let indefinite = player.eligibility == .Gesperrt && player.effectiveBlockdate == nil
+            guard !bans.isEmpty || until != nil || indefinite || player.staffMatchSuspended == true else { return nil }
+            return SeasonBlockedPlayer(playerid: id, name: player.name, image: player.image,
+                teamName: team.name, teamimg: team.logo, until: until,
+                remainingMatches: bans.compactMap(\.remainingMatches).max())
+        }
+    }
+
+    private func seasonCards(_ req: Request, type: MatchEventType) async throws -> [LeaderBoard] {
         let season = try await requireSeason(req: req, param: "id")
         return try await LeaderboardService.fetch(
-            leagueID: nil, eventType: .yellowCard, primaryOnly: false,
+            leagueID: nil, eventType: type, primaryOnly: false,
             seasonID: season.requireID(), on: req.db
         ).get()
     }
