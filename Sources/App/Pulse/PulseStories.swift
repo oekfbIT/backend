@@ -2,6 +2,22 @@ import Fluent
 import MongoKitten
 import Vapor
 
+struct StoryTag: Content {
+    let id: UUID
+    let name: String
+    let image: String?
+
+    static func resolve(_ raw: String?, roster: [StoryTag]) throws -> [StoryTag] {
+        guard let raw, !raw.isEmpty else { return [] }
+        var seen = Set<UUID>()
+        return try raw.components(separatedBy: ",").compactMap { value in
+            guard let id = UUID(uuidString: value), let player = roster.first(where: { $0.id == id })
+            else { throw Abort(.badRequest, reason: "Bitte nur aktuelle Teammitglieder markieren.") }
+            return seen.insert(id).inserted ? player : nil
+        }
+    }
+}
+
 struct PulseStory: Content {
     static let collection = "pulse_team_stories"
     let id: String
@@ -23,6 +39,9 @@ struct PulseStory: Content {
     var uploaderName: String? = nil
     var uploaderSid: String? = nil
     var publisher: UUID? = nil
+    var tags: [StoryTag]? = nil
+    var thumbnail: String? = nil
+    var uploadId: UUID? = nil
     var mediaKey: String? = nil
     var decision: String? = nil
     var reviewedAt: Date? = nil
@@ -30,7 +49,7 @@ struct PulseStory: Content {
     enum CodingKeys: String, CodingKey {
         case id = "_id"
         case teamId, teamName, teamLogo, url, type, caption, at, expires, removed, playerId, playerName, playerImage,
-            leagueId, leagueName, uploaderName, uploaderSid, publisher, mediaKey, decision, reviewedAt, moderator
+            leagueId, leagueName, uploaderName, uploaderSid, publisher, tags, thumbnail, uploadId, mediaKey, decision, reviewedAt, moderator
     }
 }
 
@@ -63,6 +82,8 @@ extension PulseCommunityController {
         var uploaderSid: String?
         var uploaderId: UUID?
         var uploaderKind: String?
+        let tags: [StoryTag]
+        let thumbnail: String?
         var canRemove: Bool?
         init(_ story: PulseStory, access: String = "public", manager: Bool = false, contributor: UUID? = nil) {
             if manager || access == "admin" {
@@ -86,6 +107,8 @@ extension PulseCommunityController {
             teamName = story.teamName
             teamLogo = story.teamLogo
             url = StoryMedia.link(story, access: access)
+            tags = story.tags ?? []
+            thumbnail = story.thumbnail == nil ? nil : url + (url.contains("?") ? "&" : "?") + "thumbnail=1"
             type = story.type
             caption = story.caption
             at = story.at
@@ -103,6 +126,7 @@ extension PulseCommunityController {
         let stories: [StoryPublic]
         let counts: [String: Int]
         let restriction: String?
+        var roster: [StoryTag] = []
     }
     struct StoryRequest: Content {
         let action: String

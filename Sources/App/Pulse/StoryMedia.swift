@@ -8,6 +8,7 @@ enum StoryMedia {
         let media: File
         let caption: String?
         let crop: String?
+        let tags: String?
     }
 
     // Fractions of the oriented source image, independent of screen size.
@@ -56,7 +57,7 @@ enum StoryMedia {
         let format: Format
     }
 
-    static func normalize(_ file: File, crop: String? = nil) throws -> (File, String) {
+    static func normalize(_ file: File, crop: String? = nil) throws -> (File, String, File?) {
         let cropFilter = try Crop.filter(crop)
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
@@ -104,7 +105,14 @@ enum StoryMedia {
             ] + encode + [output.path])
         let data = try Data(contentsOf: output)
         guard !data.isEmpty else { throw Abort(.badRequest) }
-        return (File(data: ByteBuffer(bytes: data), filename: name), image ? "image" : "video")
+        var thumbnail: File?
+        if !image {
+            let frame = dir.appendingPathComponent("preview.jpg")
+            _ = try run("ffmpeg", ["-i", output.path, "-vf", "thumbnail=12,scale=360:-2",
+                                   "-frames:v", "1", "-q:v", "3", frame.path])
+            thumbnail = try File(data: ByteBuffer(bytes: Data(contentsOf: frame)), filename: "preview.jpg")
+        }
+        return (File(data: ByteBuffer(bytes: data), filename: name), image ? "image" : "video", thumbnail)
     }
 
     // Keep the permanent Firebase download token on the server. Archive links
@@ -140,7 +148,10 @@ extension PulseCommunityController {
         }
         var headers = HTTPHeaders()
         if let range = req.headers.first(name: .range) { headers.add(name: .range, value: range) }
-        let upstream = try await req.client.get(URI(string: story.url), headers: headers)
+        let preview = req.query[String.self, at: "thumbnail"] == "1"
+        guard let url = preview ? story.thumbnail : Optional(story.url),
+            url.hasPrefix("https://firebasestorage.googleapis.com/") else { throw Abort(.notFound) }
+        let upstream = try await req.client.get(URI(string: url), headers: headers)
         guard [.ok, .partialContent].contains(upstream.status), let bytes = upstream.body else {
             throw Abort(.badGateway)
         }

@@ -54,6 +54,13 @@ extension PulseCommunityController {
         }
     }
 
+    private func tagRoster(_ teamId: UUID, req: Request) async throws -> [StoryTag] {
+        let players = try await Player.query(on: req.db).filter(\.$team.$id == teamId).sort(\.$name).all()
+        return try players.filter { !$0.isFrozen }.map {
+            StoryTag(id: try $0.requireID(), name: $0.name, image: $0.image)
+        }
+    }
+
     func ownStories(req: Request) async throws -> OwnStories {
         let identity = try await author(req)
         var restriction: String?
@@ -72,9 +79,11 @@ extension PulseCommunityController {
             .sort(["at": -1]).allResults().get()
         let views = try await dailyViews(store, ids: rows.map(\.id))
         let counts = Dictionary(grouping: views, by: \._id.story).mapValues { $0.reduce(0) { $0 + $1.count } }
+        guard let teamId else { throw Abort(.forbidden) }
+        let roster = try await tagRoster(teamId, req: req)
         return .init(
-            playerId: identity.player?.id, team: .init(id: teamId ?? identity.id, name: identity.name, logo: identity.logo),
-            stories: rows.map { StoryPublic($0, access: "owner", manager: identity.player == nil, contributor: identity.player?.id) }, counts: counts, restriction: restriction)
+            playerId: identity.player?.id, team: .init(id: teamId, name: identity.name, logo: identity.logo),
+            stories: rows.map { StoryPublic($0, access: "owner", manager: identity.player == nil, contributor: identity.player?.id) }, counts: counts, restriction: restriction, roster: roster)
     }
 
     func postStory(req: Request) async throws -> StoryPublic {
@@ -85,6 +94,10 @@ extension PulseCommunityController {
         guard caption.count <= 250 else { throw Abort(.badRequest, reason: "Maximal 250 Zeichen.") }
         let store = PulseStore(db: req.db)
         guard let id = identity.team?.id?.uuidString else { throw Abort(.forbidden) }
+        if let expected = req.headers.first(name: "X-Story-Team"), UUID(uuidString: expected) != identity.team?.id {
+            throw Abort(.conflict, reason: "Dein Team hat sich geändert.")
+        }
+        let uploadId = req.headers.first(name: "X-Story-Upload").flatMap { UUID(uuidString: $0) }
         let lock = try store.collection("pulse_story_locks")
         try await MongoCommentaryStore(database: req.db).update(
             "pulse_story_locks", query: ["_id": id],
@@ -101,13 +114,23 @@ extension PulseCommunityController {
             ).get()
         }
         do {
+            if let uploadId, let existing = try await store.collection(PulseStory.collection).findOne(
+                ["teamId": id, "publisher": identity.userId.uuidString, "uploadId": uploadId.uuidString],
+                as: PulseStory.self
+            ).get() {
+                await release()
+                return StoryPublic(existing)
+            }
             var filter: Document = ["teamId": id]
             filter["removed"] = false
             filter["expires"] = ["$gt": Date()] as Document
             guard try await store.collection(PulseStory.collection).count(filter).get() < 15 else {
                 throw Abort(.tooManyRequests, reason: "Maximal 15 aktive Storys pro Profil.")
             }
-            let (file, type) = try await req.application.threadPool.runIfActive(eventLoop: req.eventLoop) {
+            if let raw = input.tags, let teamId = identity.team?.id {
+                _ = try await StoryTag.resolve(raw, roster: tagRoster(teamId, req: req))
+            }
+            let (file, type, preview) = try await req.application.threadPool.runIfActive(eventLoop: req.eventLoop) {
                 try StoryMedia.normalize(input.media, crop: input.crop)
             }.get()
             let storyId = UUID().uuidString
@@ -115,9 +138,15 @@ extension PulseCommunityController {
             try await firebase.authenticate().get()
             let url = try await firebase.uploadFile(file: file, to: "team_stories/\(id)/\(storyId)/\(file.filename)")
                 .get()
+            var thumbnail: String?
+            if let preview {
+                thumbnail = try await firebase.uploadFile(file: preview, to: "team_stories/\(id)/\(storyId)/preview.jpg").get()
+            }
             let current = try await author(req)
             guard current.id == identity.id, let team = current.team, team.id == identity.team?.id else { throw Abort(.forbidden) }
             try await requirePublisher(current, req: req)
+            let roster = input.tags == nil ? [] : try await tagRoster(team.requireID(), req: req)
+            let tags = try StoryTag.resolve(input.tags, roster: roster)
             let league = try await League.find(team.$league.id, on: req.db)
             let now = Date()
             let user = try req.auth.require(User.self)
@@ -128,7 +157,7 @@ extension PulseCommunityController {
                 leagueId: team.$league.id, leagueName: league?.name,
                 uploaderName: current.player?.name ?? (user.firstName + " " + user.lastName),
                 uploaderSid: current.player?.sid ?? team.sid, publisher: current.userId,
-                mediaKey: UUID().uuidString)
+                tags: tags, thumbnail: thumbnail, uploadId: uploadId, mediaKey: UUID().uuidString)
             try await store.save(story, collection: PulseStory.collection, id: storyId, insertOnly: true)
             await release()
             notifyFollowers(current, storyId: storyId, req: req)

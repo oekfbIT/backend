@@ -1,8 +1,34 @@
 import XCTVapor
+import MongoKitten
 
 @testable import App
 
 final class StoryTests: XCTestCase {
+    func testStoryTags() throws {
+        let player = StoryTag(id: UUID(), name: "Player", image: nil)
+        let id = player.id.uuidString
+        XCTAssertEqual(try StoryTag.resolve(id + "," + id, roster: [player]).map(\.id), [player.id])
+        XCTAssertThrowsError(try StoryTag.resolve(id, roster: []))
+        XCTAssertThrowsError(try StoryTag.resolve("bad", roster: [player]))
+        XCTAssertTrue(try StoryTag.resolve(nil, roster: []).isEmpty)
+    }
+
+    func testPublicTagsAndProtectedPreview() throws {
+        var story = PulseStory(id: "post", teamId: UUID(), teamName: "Club", teamLogo: "", url: "private",
+            type: "video", caption: "", at: Date(), expires: Date(), removed: false)
+        XCTAssertNil(PulseCommunityController.StoryPublic(story).thumbnail)
+        story.tags = [StoryTag(id: UUID(), name: "Player", image: nil)]
+        story.thumbnail = "private-preview"
+        story.uploadId = UUID()
+        let stored = try BSONEncoder().encode(story)
+        XCTAssertEqual(stored["uploadId"] as? String, story.uploadId?.uuidString)
+        let feed = PulseCommunityController.StoryPublic(story)
+        XCTAssertEqual(feed.tags.first?.id, story.tags?.first?.id)
+        XCTAssertEqual(feed.thumbnail, feed.url + "?thumbnail=1")
+        let archived = PulseCommunityController.StoryPublic(story, access: "owner")
+        XCTAssertEqual(archived.thumbnail, archived.url + "&thumbnail=1")
+    }
+
     func testEligibility() {
         let player = Player(
             sid: "p", image: nil, team_oeid: nil, email: nil, name: "Test", number: "1",
@@ -61,7 +87,9 @@ final class StoryTests: XCTestCase {
             if seconds > 60 {
                 XCTAssertThrowsError(try StoryMedia.normalize(file))
             } else {
-                XCTAssertEqual(try StoryMedia.normalize(file).1, seconds == 0 ? "image" : "video")
+                let result = try StoryMedia.normalize(file)
+                XCTAssertEqual(result.1, seconds == 0 ? "image" : "video")
+                XCTAssertEqual(result.2?.filename, seconds == 0 ? nil : "preview.jpg")
             }
         }
     }
