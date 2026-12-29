@@ -31,6 +31,12 @@ final class HomeFeedTests: XCTestCase {
         try app.databases.use(.mongo(connectionString: "mongodb://127.0.0.1:\(port)/home_feed_\(UUID().uuidString)"), as: .mongo)
         defer { try? (app.db as? MongoDatabaseRepresentable)?.raw.drop().wait(); app.shutdown() }
         HomeFeed.register(publicRoutes: app.grouped("app"), adminRoutes: app.grouped("test-admin"))
+        try await app.test(.PUT, "test-admin/home-feed/schedule", beforeRequest: { request in
+            try request.content.encode(HomeFeed.Schedule(rules: [.init(kind: .newsletter, weekday: 4, hour: 12),
+                                                                .init(kind: .spotlight, weekday: 4, hour: 18)]))
+        }, afterResponse: { XCTAssertEqual($0.status, .ok) })
+        let scheduled = try await HomeFeed.schedule(app.db)
+        XCTAssertEqual(scheduled.rules.map(\.kind), [.newsletter, .spotlight])
         let league = League(state: .wien, teamcount: 2, code: "WPL", name: "Test Liga", visibility: true)
         let other = League(state: .wien, teamcount: 2, code: "WCL", name: "Andere Liga", visibility: true)
         try await league.create(on: app.db)
@@ -92,6 +98,37 @@ final class HomeFeedTests: XCTestCase {
         XCTAssertEqual(first.first { $0.kind == .players }?.items.first?.total, 3)
         XCTAssertEqual(first.first { $0.kind == .players }?.items.first?.gain, 2)
         XCTAssertEqual(first.first { $0.kind == .highlights }?.items.count, 1)
+        let thursday = try XCTUnwrap(calendar.date(byAdding: .hour, value: 90, to: thisWeek))
+        var spotlight = input
+        spotlight.kinds = [.spotlight]
+        _ = try await HomeFeed.generate(spotlight, db: app.db, now: now, scheduledFor: thursday)
+        let picks = try await HomeFeed.store(app.db).collection(HomeFeed.entries)
+            .findOne(["kind": "spotlight"], as: HomeFeed.Post.self).get()
+        XCTAssertEqual(picks?.items.map(\.total), [2, 3])
+        XCTAssertEqual(picks?.date, thursday)
+        let groups = try await HomeFeed.weekendLeagues(week: previousWeek, leagueID: leagueID, analysis: true, db: app.db)
+        XCTAssertEqual(groups.first?.games.count, 2)
+        XCTAssertEqual(groups.first?.history.count, 2)
+        let saturday = try XCTUnwrap(calendar.date(byAdding: .day, value: 5, to: thisWeek))
+        let upcoming = Match(details: .init(gameday: 3, date: saturday), homeTeamId: homeID, awayTeamId: awayID,
+                             homeBlanket: nil, awayBlanket: nil, score: .init(home: 0, away: 0), status: .pending, seasonId: seasonID)
+        try await upcoming.create(on: app.db)
+        let config = CommentaryConfiguration(enabled: true, model: "test", apiKey: "test")
+        let mock = ColumnClient(eventLoop: app.db.eventLoop)
+        do {
+            try await WeeklyColumn.publish(week: thisWeek, now: thursday, db: app.db, client: mock, config: config)
+            XCTFail("Unapproved copy must not be published")
+        } catch let error as Abort { XCTAssertEqual(error.status, .unprocessableEntity) }
+        let rejected = try await NewsItem.query(on: app.db).count()
+        XCTAssertEqual(rejected, 0)
+        let approved = ColumnClient(eventLoop: app.db.eventLoop, approve: true)
+        for _ in 0..<2 {
+            try await WeeklyColumn.publish(week: thisWeek, now: thursday, db: app.db, client: approved, config: config)
+        }
+        let articles = try await NewsItem.query(on: app.db).all()
+        XCTAssertEqual(articles.count, 1)
+        XCTAssertTrue(articles.first?.text?.contains("KI-generiert") == true)
+        try await articles.first?.delete(on: app.db)
         let recapPost = try XCTUnwrap(first.first { $0.kind == .recap })
         let recap = try XCTUnwrap(recapPost.recap)
         XCTAssertEqual(recapPost.date, thisWeek)
@@ -141,5 +178,36 @@ final class HomeFeedTests: XCTestCase {
             _ = try await HomeFeed.generate(.init(from: "2026-09-31"), db: app.db, now: now)
             XCTFail("An invalid date must be rejected")
         } catch let error as Abort { XCTAssertEqual(error.status, .badRequest) }
+    }
+}
+
+final class WeeklyColumnTests: XCTestCase {
+    func testConditionalClimbsCountOnlyStrictOvertakes() {
+        let teams = [13, 12, 11, 10, 8, 7].enumerated().map {
+            WeeklyColumn.Side(name: "T\($0.offset)", points: $0.element, rank: $0.offset + 1, played: 6)
+        }
+        let games = [WeeklyColumn.Duel(home: teams[3], away: teams[1], day: "So"),
+                     WeeklyColumn.Duel(home: teams[2], away: teams[4], day: "Sa")]
+        let jump = WeeklyColumn.climbs(table: teams, matches: games).first { $0.team == "T3" }
+        XCTAssertEqual(jump?.places, 2)
+        XCTAssertEqual(jump?.overtaken, ["T1", "T2"])
+        XCTAssertTrue(WeeklyColumn.climbs(table: teams, matches: games + games).isEmpty)
+    }
+}
+
+private final class ColumnClient: Client, @unchecked Sendable {
+    let eventLoop: EventLoop
+    let approve: Bool
+    init(eventLoop: EventLoop, approve: Bool = false) {
+        self.eventLoop = eventLoop
+        self.approve = approve
+    }
+    func delegating(to eventLoop: EventLoop) -> Client { self }
+    func send(_ request: ClientRequest) -> EventLoopFuture<ClientResponse> {
+        let audit = request.body.map { String(decoding: $0.readableBytesView, as: UTF8.self).contains("schlussredaktion") } ?? false
+        let text = audit ? "{\"approved\":\(approve)}" : #"{"title":"Heim trifft auf Gast","paragraphs":["Am Samstag spielt Heim.","Gast kommt zum Duell."]}"#
+        let response: [String: Any] = ["status": "completed", "output": [["content": [["type": "output_text", "text": text]]]]]
+        let data = try! JSONSerialization.data(withJSONObject: response)
+        return eventLoop.makeSucceededFuture(.init(status: .ok, body: ByteBuffer(data: data)))
     }
 }

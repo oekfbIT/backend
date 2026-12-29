@@ -6,9 +6,11 @@ import Vapor
 enum HomeFeed {
     static let entries = "app_home_feed"
     static let settings = "app_home_feed_settings"
+    // Older instances cannot decode newsletter and spotlight rules during rolling deploys.
+    static let scheduleID = "weekly-v2"
 
     enum Kind: String, Content, CaseIterable {
-        case news, highlights, players, teams, sponsor, preview, report, recap
+        case news, highlights, players, teams, sponsor, preview, report, recap, spotlight, newsletter
     }
 
     struct Item: Content {
@@ -114,8 +116,11 @@ enum HomeFeed {
 
     static let generatedKinds: Set<Kind> = [.highlights, .players, .teams, .recap]
 
+    static let scheduledKinds = generatedKinds.union([.spotlight, .newsletter])
+
     static func register(publicRoutes: RoutesBuilder, adminRoutes: RoutesBuilder) {
         publicRoutes.get("home-feed", "match-report", ":id", use: readMatchReport)
+        publicRoutes.get("home-feed", "weekend", use: weekend)
         publicRoutes.get("home-feed", use: read)
         publicRoutes.get("home-feed", "recap", ":id", use: readRecap)
         let admin = adminRoutes.grouped("home-feed")
@@ -232,6 +237,7 @@ enum HomeFeed {
         var filter: Document = ["date": ["$lte": now] as Document]
         filter["leagueId"] = ["$in": allowedIDs] as Document
         var hiddenKinds: [String] = []
+        if req.query[Bool.self, at: "weekly_widgets"] != true { hiddenKinds.append(Kind.spotlight.rawValue) }
         if !showHighlights { hiddenKinds.append(Kind.highlights.rawValue) }
         if req.query[Bool.self, at: "include_recaps"] != true { hiddenKinds.append(Kind.recap.rawValue) }
         if !hiddenKinds.isEmpty { filter["kind"] = ["$nin": hiddenKinds] as Document }
@@ -302,15 +308,17 @@ enum HomeFeed {
     }
 
     static func schedule(_ db: Database) async throws -> Schedule {
-        try await store(db).collection(settings).findOne(["_id": "weekly"], as: Schedule.self).get() ?? Schedule(rules: [])
+        let collection = try store(db).collection(settings)
+        if let latest = try await collection.findOne(["_id": scheduleID], as: Schedule.self).get() { return latest }
+        return try await collection.findOne(["_id": "weekly"], as: Schedule.self).get() ?? Schedule(rules: [])
     }
 
     @Sendable static func setSchedule(_ req: Request) async throws -> Schedule {
         let schedule = try req.content.decode(Schedule.self)
         guard Set(schedule.rules.map(\.kind)).count == schedule.rules.count,
-              schedule.rules.allSatisfy({ generatedKinds.contains($0.kind) && (1...7).contains($0.weekday) && (0...23).contains($0.hour) })
-        else { throw Abort(.badRequest, reason: "Je Statistik- oder Highlight-Widget ist ein Wochentermin möglich.") }
-        try await store(req.db).update(settings, query: ["_id": "weekly"],
+              schedule.rules.allSatisfy({ scheduledKinds.contains($0.kind) && (1...7).contains($0.weekday) && (0...23).contains($0.hour) })
+        else { throw Abort(.badRequest, reason: "Je Widget ist ein Wochentermin möglich.") }
+        try await store(req.db).update(settings, query: ["_id": scheduleID],
                                        changes: ["$set": try BSONEncoder().encode(schedule)], upsert: true)
         return schedule
     }

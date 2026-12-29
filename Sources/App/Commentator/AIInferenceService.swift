@@ -100,12 +100,27 @@ struct OpenAICommentaryInference: AIInferenceService {
                 "paragraphs": ["type": "array", "items": ["type": "array", "items": ["type": "string", "enum": context.facts.map(\.id)]]]
             ], "required": ["titleIndex", "language", "paragraphs"]
         ]
+        let (text, usage) = try await requestJSON(instructions: CommentaryPromptBuilder.instructions(for: context, configuration: configuration),
+            input: String(decoding: contextData, as: UTF8.self), schema: schema, name: "commentary_selection", configuration: configuration)
+        guard let selection = try? JSONDecoder().decode(CommentarySelection.self, from: Data(text.utf8)) else {
+            throw CommentaryInferenceError(code: "provider_invalid_json", retryable: false)
+        }
+        return .init(selection: CommentaryValidationService.normalize(selection, context: context, configuration: configuration), inputTokens: usage["input_tokens"] as? Int ?? 0,
+            outputTokens: usage["output_tokens"] as? Int ?? 0)
+    }
+
+    func requestJSON(instructions: String, input: String, schema: [String: Any], name: String,
+                     configuration: CommentaryConfiguration) async throws -> (String, [String: Any]) {
+        try configuration.requireInference()
+        guard ["openai", "openai_compatible"].contains(configuration.provider) else {
+            throw CommentaryInferenceError(code: "provider_adapter_not_installed", retryable: false)
+        }
         var body: [String: Any] = [
             "model": configuration.model, "store": false,
-            "instructions": CommentaryPromptBuilder.instructions(for: context, configuration: configuration),
-            "input": String(decoding: contextData, as: UTF8.self),
+            "instructions": instructions,
+            "input": input,
             "max_output_tokens": configuration.maxOutputTokens,
-            "text": ["format": ["type": "json_schema", "name": "commentary_selection", "strict": true, "schema": schema]]
+            "text": ["format": ["type": "json_schema", "name": name, "strict": true, "schema": schema]]
         ]
         if let temperature = configuration.temperature { body["temperature"] = temperature }
         var headers = HTTPHeaders()
@@ -133,12 +148,8 @@ struct OpenAICommentaryInference: AIInferenceService {
             throw CommentaryInferenceError(code: "provider_refusal", retryable: false)
         }
         let text = content.filter { $0["type"] as? String == "output_text" }.compactMap { $0["text"] as? String }.joined()
-        guard let selection = try? JSONDecoder().decode(CommentarySelection.self, from: Data(text.utf8)) else {
-            throw CommentaryInferenceError(code: "provider_invalid_json", retryable: false)
-        }
         let usage = object["usage"] as? [String: Any] ?? [:]
-        return .init(selection: CommentaryValidationService.normalize(selection, context: context, configuration: configuration), inputTokens: usage["input_tokens"] as? Int ?? 0,
-            outputTokens: usage["output_tokens"] as? Int ?? 0)
+        return (text, usage)
     }
 }
 

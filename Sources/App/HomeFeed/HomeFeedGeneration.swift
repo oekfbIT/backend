@@ -70,7 +70,7 @@ extension HomeFeed {
         return ranked.count > saved.count ? ranked : saved
     }
 
-    static func generate(_ input: Backfill, db: Database, now: Date = Date(), notify: Request? = nil) async throws -> BackfillResult {
+    static func generate(_ input: Backfill, db: Database, now: Date = Date(), notify: Request? = nil, scheduledFor: Date? = nil) async throws -> BackfillResult {
         let formatter = formatter()
         let from = try day(input.from)
         let to = try input.to.map(day) ?? calendar.startOfDay(for: now)
@@ -82,7 +82,7 @@ extension HomeFeed {
             throw Abort(.badRequest, reason: "Für einen Spieltag bitte eine Liga auswählen.")
         }
         let kinds = Set(input.kinds ?? Array(generatedKinds))
-        guard !kinds.isEmpty, kinds.isSubset(of: generatedKinds) else { throw Abort(.badRequest) }
+        guard !kinds.isEmpty, kinds.isSubset(of: generatedKinds.union([.spotlight])) else { throw Abort(.badRequest) }
         let leagues = try await League.query(on: db).filter(\.$visibility == true).all()
         let leagueByID = Dictionary(uniqueKeysWithValues: leagues.compactMap { league in league.id.map { ($0, league) } })
         if let league = input.leagueId, leagueByID[league] == nil { throw Abort(.notFound, reason: "Liga nicht gefunden.") }
@@ -120,7 +120,7 @@ extension HomeFeed {
             return available < end ? MatchRow(match: match, date: available) : nil
         }.sorted { ($0.date, $0.match.id?.uuidString ?? "") < ($1.date, $1.match.id?.uuidString ?? "") }
         let matchIDs = rows.compactMap { $0.match.id }
-        let allGoals = !kinds.isDisjoint(with: [.players, .recap]) && !matchIDs.isEmpty
+        let allGoals = !kinds.isDisjoint(with: [.players, .recap, .spotlight]) && !matchIDs.isEmpty
             ? try await MatchEvent.query(on: db).filter(\.$match.$id ~~ matchIDs).filter(\.$type == .goal).all() : []
         let goals = Dictionary(grouping: allGoals, by: { $0.$match.id })
         let scorerByID = try await scorerLookup(allGoals, db: db)
@@ -143,7 +143,8 @@ extension HomeFeed {
                 .sorted { $0.key < $1.key }
             for (week, periodRows) in periods {
                 guard let last = periodRows.last?.date,
-                      let publication = activeCalendar.date(byAdding: .day, value: 7, to: week) else { continue }
+                      let monday = activeCalendar.date(byAdding: .day, value: 7, to: week) else { continue }
+                let publication = scheduledFor ?? monday
                 let weekKey = formatter.string(from: week)
                 let key = input.gameday.map { "round-\($0):" + weekKey } ?? weekKey
                 let start = max(week, from)
@@ -188,6 +189,18 @@ extension HomeFeed {
                         items = rank(current.teams, before: before.teams, gain: gained.teams) { id in
                             teamByID[id].map { Item(id: id, title: $0.teamName, image: $0.logo) }
                         }
+                    case .spotlight:
+                        label = "Im Fokus"
+                        let scorers = rank(gained.players, before: [:], gain: [:], limit: 1, item: playerItem)
+                        let played = periodRows.map(\.match).filter { [.completed, .submitted, .done].contains($0.status) }
+                        let ids = Set(played.flatMap { [$0.$homeTeam.id, $0.$awayTeam.id] })
+                        let top = TeamStatisticsService.table(teams: ids.compactMap { teamByID[$0] }, matches: played).first
+                        var picks = scorers.map { Item(id: $0.id, title: $0.title, image: $0.image, subtitle: "Torjäger der Woche", total: $0.total) }
+                        if let top {
+                            picks.append(Item(id: top.id, title: top.name, image: top.image, subtitle: "Team der Woche",
+                                              total: top.points, difference: top.difference))
+                        }
+                        items = picks
                     case .recap:
                         label = "Spieltag kompakt"
                         let results = periodRows.compactMap { row -> Result? in
@@ -269,6 +282,7 @@ struct HomeFeedWeeklyJob: AsyncScheduledJob {
               let lastDay = calendar.date(byAdding: .day, value: -1, to: current)
         else { return }
         let store = HomeFeed.store(db)
+        var failure: Error?
         for rule in schedule.rules {
             guard let dueDay = calendar.date(byAdding: .day, value: rule.weekday - 1, to: current),
                   let due = calendar.date(bySettingHour: rule.hour, minute: 0, second: 0, of: dueDay), now >= due
@@ -279,15 +293,33 @@ struct HomeFeedWeeklyJob: AsyncScheduledJob {
             let owner = UUID().uuidString
             guard try await store.acquireSlot("home-feed:" + key, owner: owner, now: now, lease: 600) else { continue }
             do {
-                _ = try await HomeFeed.generate(.init(from: from, to: formatter.string(from: lastDay), kinds: [rule.kind]), db: db, now: now,
-                    notify: Request(application: context.application, on: context.application.eventLoopGroup.next()))
+                if rule.kind == .newsletter {
+                    let config = CommentaryConfiguration.load()
+                    let attempts = "attempts:" + key
+                    try await store.update(HomeFeed.settings, query: ["_id": attempts],
+                        changes: ["$setOnInsert": ["count": 0] as Document], upsert: true)
+                    let reserved = try await store.modify(HomeFeed.settings,
+                        query: ["_id": attempts, "count": ["$lt": config.maxAttempts] as Document],
+                        changes: ["$inc": ["count": 1] as Document])
+                    guard reserved != nil else {
+                        try await store.releaseSlot("home-feed:" + key, owner: owner)
+                        continue
+                    }
+                    try await WeeklyColumn.publish(week: current, now: now, db: db, client: context.application.client, config: config)
+                } else {
+                    _ = try await HomeFeed.generate(.init(from: from, to: formatter.string(from: lastDay), kinds: [rule.kind]), db: db, now: now,
+                        notify: Request(application: context.application, on: context.application.eventLoopGroup.next()), scheduledFor: due)
+                }
                 try await store.update(HomeFeed.settings, query: ["_id": key], changes: ["$setOnInsert": ["finishedAt": now]], upsert: true)
             } catch {
                 try? await store.releaseSlot("home-feed:" + key, owner: owner)
-                throw error
+                failure = error
+                context.application.logger.error("Home feed failed: \(key)")
+                continue
             }
             try await store.releaseSlot("home-feed:" + key, owner: owner)
         }
+        if let failure { throw failure }
     }
 }
 
