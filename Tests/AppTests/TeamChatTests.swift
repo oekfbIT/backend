@@ -5,6 +5,16 @@ import MongoKitten
 import XCTVapor
 
 final class TeamChatTests: XCTestCase {
+    func testSharedDestinations() throws {
+        for kind in ["news", "player", "team", "match", "league"] {
+            let data = Data(#"{"id":"12345678-1234-1234-1234-123456789012","text":"Title","share":{"kind":"\#(kind)","id":"abc-123"}}"#.utf8)
+            let input = try JSONDecoder().decode(TeamChat.Send.self, from: data)
+            try XCTUnwrap(input.share).validate()
+        }
+        XCTAssertThrowsError(try TeamChat.Share(kind: .news, id: "../admin", detail: nil, image: nil).validate())
+        XCTAssertThrowsError(try TeamChat.Share(kind: .team, id: "1", detail: nil, image: "file:///local").validate())
+    }
+
     func testPrivateTeamChatPollsAndReadTracking() async throws {
         guard let port = Environment.get("SEASON_TEST_MONGO_PORT") else { throw XCTSkip("Isolated MongoDB required") }
         let app = Application(.testing)

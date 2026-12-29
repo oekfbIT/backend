@@ -2,6 +2,35 @@ import XCTVapor
 @testable import App
 
 final class RegistrationFlowTests: XCTestCase {
+    func testLeagueQuotesIncludeDepositAndGameFees() throws {
+        let fees = FeeSettings(scope: "global", currency: "EUR", version: 1, amounts: FeeSettings.defaults,
+                               updatedAt: Date(), updatedBy: "test", history: [])
+        for (size, total) in [(6, 110000), (7, 102000), (8, 114000), (9, 126000), (10, 102000)] {
+            let league = League(id: UUID(), state: .wien, teamcount: size, code: "TEST", name: "Test", visibility: false)
+            let quote = try AdminController.LeagueQuote(league, fees: fees)
+            XCTAssertEqual(quote.depositMinor, 30000)
+            XCTAssertEqual(quote.totalMinor, total)
+        }
+    }
+
+    func testTopUpBeforeDocumentsDoesNotAllowApproval() async throws {
+        try await withDatabase { app in
+            let reg = TeamRegistration(teamName: "Test", status: .draft, bundesland: .wien, initialPassword: nil,
+                                       assignedLeague: UUID(), teamLogo: nil, paidAmount: -100)
+            try await reg.save(on: app.db)
+            let id = try reg.requireID()
+            let admin = AdminController(path: "admin")
+            app.post("payment", ":id", use: admin.updatePaymentConfirmation)
+            app.post("confirm", ":id", use: admin.confirm)
+            try app.test(.POST, "/payment/\(id)", beforeRequest: { req in
+                try req.content.encode(AdminController.UpdatePaymentRequest(paidAmount: 100, paymentId: UUID()))
+            }, afterResponse: { XCTAssertEqual($0.status, .ok) })
+            let updated = try await TeamRegistration.find(id, on: app.db)
+            XCTAssertEqual(updated?.paidAmount, 0)
+            try app.test(.POST, "/confirm/\(id)") { XCTAssertEqual($0.status, .badRequest) }
+        }
+    }
+
     func testRegistrationActivityPreservesRepeatedMailAttempts() throws {
         let reg = TeamRegistration(teamName: "Test", status: .draft, bundesland: .wien, initialPassword: nil, teamLogo: nil)
         XCTAssertNil(reg.activity)
@@ -213,6 +242,13 @@ extension RegistrationFlowTests {
             app.post("resendPayment", ":id", use: admin.resendRegistrationPayment)
             app.post("payment", ":id", use: admin.updatePaymentConfirmation)
             app.get("assignment", ":id", use: admin.getRegistrationAssignment)
+            try app.test(.GET, "/assignment/\(id)?prices=true") { response in
+                let result = try response.content.decode(AdminController.RegistrationAssignment.self)
+                XCTAssertEqual(result.quotes?.first?.totalMinor, 114000)
+            }
+            try app.test(.POST, "/assign/\(id)/league/\(league.requireID())?totalMinor=100") { response in
+                XCTAssertEqual(response.status, .conflict)
+            }
             app.storage[RegistrationMailTransportKey.self] = { req, method in
                 XCTAssertEqual(method, "sendPaymentMail")
                 return req.eventLoop.makeFailedFuture(Abort(.badGateway))

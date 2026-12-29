@@ -19,6 +19,23 @@ enum TeamChat {
         let image: String?
         var joinedAt: Date?
     }
+    struct Share: Content {
+        enum Kind: String, Codable { case news, match, player, team, league }
+        let kind: Kind
+        let id: String
+        let detail: String?
+        let image: String?
+
+        func validate() throws {
+            guard (1...128).contains(id.utf8.count),
+                  id.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }),
+                  (detail?.utf8.count ?? 0) <= 1024 else { throw Abort(.badRequest) }
+            if let image {
+                guard image.utf8.count <= 2048, let url = URL(string: image),
+                      url.scheme == "https", url.host != nil, url.user == nil else { throw Abort(.badRequest) }
+            }
+        }
+    }
     struct Entry: Content {
         let _id: String; let team: String; let sender: String; let name: String; let image: String?
         let text: String; var options: [String]?; let created: Date
@@ -28,6 +45,7 @@ enum TeamChat {
         var replyTo: String? = nil
         var appointment: Appointment? = nil
         var attendees: [String]? = nil
+        var share: Share? = nil
     }
     struct Presence: Codable { let user: String; let name: String; let readAt: Date?; let typingUntil: Date?; let onlineUntil: Date? }
     struct Vote: Codable { let message: String; let user: String; let option: Int?; let choices: [Int]?
@@ -57,6 +75,7 @@ enum TeamChat {
         let appointment: Appointment?
         let attendees: [Participant]?
         let likedBy: [String]
+        var share: Share? = nil
     }
     struct Snapshot: Content { let me: String; let messages: [MessageView]; let typing: [String]; let unread: Int; let hasOlder: Bool; let online: Int; let teamName: String; let teamLogo: String }
     struct Status: Content { let enabled: Bool; let unread: Int }
@@ -96,7 +115,7 @@ enum TeamChat {
     }
     struct RSVP: Content { let attending: Bool }
     struct AddOption: Content { let text: String }
-    struct Send: Content { let id: UUID; let text: String; let options: [String]?; var attachment: Upload? = nil; var poll: PollSettings? = nil; var replyTo: String? = nil; var appointment: Appointment? = nil }
+    struct Send: Content { let id: UUID; let text: String; let options: [String]?; var attachment: Upload? = nil; var poll: PollSettings? = nil; var replyTo: String? = nil; var appointment: Appointment? = nil; var share: Share? = nil }
     struct Read: Content { let message: String }
     struct Typing: Content { let typing: Bool }
     struct Ballot: Content { let option: Int; var selected: Bool? = nil }
@@ -257,7 +276,7 @@ enum TeamChat {
                 appointment: entry.appointment, attendees: entry.appointment.map { _ in
                     let attending = Set(entry.attendees ?? [])
                     return participants.filter { attending.contains($0.id) }
-                }, likedBy: participants.filter { liked.contains($0.id) }.map(\.name))
+                }, likedBy: participants.filter { liked.contains($0.id) }.map(\.name), share: entry.share)
         }
         return try await Snapshot(me: m.user, messages: rows, typing: active.filter { $0.user != m.user && ($0.typingUntil ?? .distantPast) > Date() }.map { $0.name }, unread: unread(m, req: req), hasOlder: entries.count > 100, online: participants.filter(\.online).count, teamName: team.teamName, teamLogo: team.logo)
     }
@@ -268,6 +287,12 @@ enum TeamChat {
         guard (!text.isEmpty || input.attachment != nil), text.count <= 4000, options.map({ (2...8).contains($0.count) && Set($0).count == $0.count && $0.allSatisfy { (1...120).contains($0.count) } }) ?? true else { throw Abort(.badRequest) }
         let id = "\(m.team.uuidString):\(m.user):\(input.id.uuidString)"
         var entry = Entry(_id: id, team: m.team.uuidString, sender: m.user, name: m.name, image: m.image, text: text, options: options, created: Date())
+        if let share = input.share {
+            guard !text.isEmpty, text.count <= 300, options == nil, input.attachment == nil,
+                  input.appointment == nil, input.poll == nil else { throw Abort(.badRequest) }
+            try share.validate()
+            entry.share = share
+        }
         if let appointment = input.appointment {
             let location = appointment.location?.trimmingCharacters(in: .whitespacesAndNewlines)
             let notes = appointment.notes?.trimmingCharacters(in: .whitespacesAndNewlines)

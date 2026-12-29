@@ -144,12 +144,38 @@ extension AdminController {
         try await requireRegistration(req: req, param: "id")
     }
 
+    // The sheet and the actual assignment use the same fee snapshot and cent rounding.
+    struct LeagueQuote: Content {
+        let id: UUID
+        let name: String
+        let code: String?
+        let teamCount: Int
+        let depositMinor: Int
+        let totalMinor: Int
+
+        init(_ league: League, fees: FeeSettings) throws {
+            id = try league.requireID()
+            name = league.name
+            code = league.code
+            teamCount = max(league.teamcount ?? 0, 1)
+            depositMinor = fees.fee(.registrationDeposit).amountMinor
+            let factor = teamCount <= 6 ? 2.0 : teamCount <= 9 ? 1.5 : 1.0
+            let games = Double(teamCount - 1) * factor
+            guard let price = Int(exactly: (games * Double(fees.fee(.registrationPerGame).amountMinor)).rounded()),
+                  price <= Int.max - depositMinor else {
+                throw Abort(.badRequest, reason: "Ungültige Ligagröße.")
+            }
+            totalMinor = price + depositMinor
+        }
+    }
+
     struct RegistrationAssignment: Content {
         let leagueName: String?
         let teamId: UUID?
         let teamName: String?
         let userId: UUID?
         let loginEmail: String?
+        let quotes: [LeagueQuote]?
     }
 
     func getRegistrationAssignment(req: Request) async throws -> RegistrationAssignment {
@@ -158,8 +184,14 @@ extension AdminController {
         let league = try await League.find(team?.$league.id ?? registration.assignedLeague, on: req.db)
         let userId = team == nil ? registration.user : team?.$user.id
         let user = try await User.find(userId, on: req.db)
+        var quotes: [LeagueQuote]?
+        if req.query[Bool.self, at: "prices"] == true {
+            let fees = try await FeeService.forRequest(req)
+            let leagues = try await League.query(on: req.db).sort(\.$name, .ascending).all()
+            quotes = try leagues.map { try LeagueQuote($0, fees: fees) }
+        }
         return RegistrationAssignment(leagueName: league?.name, teamId: team?.id, teamName: team?.teamName,
-            userId: user?.id, loginEmail: user?.email)
+            userId: user?.id, loginEmail: user?.email, quotes: quotes)
     }
 
     // PATCH /admin/registrations/:id  (multipart/form-data)
@@ -421,7 +453,6 @@ extension AdminController {
     // POST /admin/registrations/assign/:id/league/:leagueid
     func assignLeague(req: Request) async throws -> HTTPStatus {
         let fees = try await FeeService.forRequest(req)
-        let leagueFixAmountPerGame = fees.fee(.registrationPerGame).euros
         let reg = try await requireRegistration(req: req, param: "id")
         guard let leagueID = req.parameters.get("leagueid", as: UUID.self) else {
             throw Abort(.badRequest, reason: "Missing or invalid leagueid.")
@@ -438,17 +469,9 @@ extension AdminController {
         }
         let league = try await requireLeagueByID(leagueID, db: req.db)
 
-        let teamCount = max(league.teamcount ?? 0, 1)
-        let topayAmount: Double
-        switch teamCount {
-        case 0...6:
-            topayAmount = Double((teamCount - 1) * 2) * leagueFixAmountPerGame
-        case 7...9:
-            topayAmount = Double(teamCount - 1) * 1.5 * leagueFixAmountPerGame
-        case 10...:
-            topayAmount = Double(teamCount - 1) * leagueFixAmountPerGame
-        default:
-            topayAmount = 0.0
+        let quote = try LeagueQuote(league, fees: fees)
+        if let expected = req.query[String.self, at: "totalMinor"], Int(expected) != quote.totalMinor {
+            throw Abort(.conflict, reason: "Der Preis hat sich geändert. Bitte die Liga erneut auswählen.")
         }
 
         reg.record("leagueAssigned")
@@ -456,7 +479,7 @@ extension AdminController {
         reg.kaution = fees.fee(.registrationDeposit).euros
         reg.appliedFees = [fees.fee(.registrationDeposit), fees.fee(.registrationPerGame)]
 
-        reg.paidAmount = -(topayAmount + (reg.kaution ?? 0))
+        reg.paidAmount = -Double(quote.totalMinor) / 100
         try await reg.save(on: req.db)
         try await sendRegistrationPayment(reg, req: req)
 
@@ -468,8 +491,10 @@ extension AdminController {
         let reg = try await requireRegistration(req: req, param: "id")
         try RegistrationFlow.requireEditable(reg)
         let paymentRequest = try req.content.decode(UpdatePaymentRequest.self)
-        guard RegistrationFlow.documentsComplete(reg), reg.assignedLeague != nil, paymentRequest.paidAmount.isFinite, paymentRequest.paidAmount != 0 else {
-            throw Abort(.badRequest, reason: "Vollständige Unterlagen, Liga und gültiger Zahlungsbetrag erforderlich.")
+        // An incoming transfer can precede the documents. Deductions and approval still require them.
+        guard reg.assignedLeague != nil, paymentRequest.paidAmount.isFinite, paymentRequest.paidAmount != 0,
+              paymentRequest.paidAmount > 0 || RegistrationFlow.documentsComplete(reg) else {
+            throw Abort(.badRequest, reason: "Liga und gültiger Zahlungsbetrag erforderlich. Abzüge erst nach vollständigen Unterlagen.")
         }
 
         let updated = try await RegistrationFlow.recordPayment(reg, amount: paymentRequest.paidAmount,
