@@ -30,6 +30,7 @@ extension AppController {
 
     private struct FollowDeviceRequest: Content {
         let expoPushToken: String
+        let customSounds: Bool?
     }
 
     func setupFollowRoutes(on route: RoutesBuilder) {
@@ -128,7 +129,7 @@ extension AppController {
             throw Abort(.badRequest, reason: "Invalid Expo push token.")
         }
         try await FollowPushDevice.bind(installation: installation, owner: owner,
-                                        token: input.expoPushToken, session: req.auth.get(Token.self)?.id, on: req.db)
+                                        token: input.expoPushToken, customSounds: input.customSounds == true, session: req.auth.get(Token.self)?.id, on: req.db)
         return .noContent
     }
 

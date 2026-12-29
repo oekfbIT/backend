@@ -13,11 +13,11 @@ final class FollowPushDevice: Model {
     @Field(key: "expo_token") var expoToken: String
     @OptionalField(key: "session_id") var sessionID: UUID?
 
-    static func bind(installation: UUID, owner: String, token: String, session: UUID?, on db: Database) async throws {
+    static func bind(installation: UUID, owner: String, token: String, customSounds: Bool = false, session: UUID?, on db: Database) async throws {
         guard let mongo = db as? MongoDatabaseRepresentable else { throw Abort(.serviceUnavailable) }
         let devices = mongo.raw[schema]
         let changes: Document = ["$set": [
-            "owner": owner, "expo_token": token, "session_id": session?.uuidString as Primitive? ?? Null()
+            "owner": owner, "customSounds": customSounds, "expo_token": token, "session_id": session?.uuidString as Primitive? ?? Null()
         ] as Document]
         do {
             try await MongoCommentaryStore(database: db).update(

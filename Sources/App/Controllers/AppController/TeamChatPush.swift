@@ -4,7 +4,7 @@ import MongoKitten
 
 extension TeamChat {
     static let pushDevices = "team_chat_push_devices"
-    struct PushDeviceInput: Content { let token: String }
+    struct PushDeviceInput: Content { let token: String; let customSounds: Bool? }
     struct PushDevice: Decodable { let token: String; let user: UUID; let session: UUID }
 
     @Sendable static func registerPush(_ req: Request) async throws -> HTTPStatus {
@@ -12,9 +12,10 @@ extension TeamChat {
         guard user.type == .player || user.type == .team, let bearer = req.headers.bearerAuthorization,
               let session = try await Token.query(on: req.db).filter(\.$value == bearer.token).first() else { throw Abort(.forbidden) }
         if user.type == .player { _ = try await PlayerAccounts.owner(req) }
-        let token = try req.content.decode(PushDeviceInput.self).token
+        let input = try req.content.decode(PushDeviceInput.self)
+        let token = input.token
         guard token.count < 150, token.last == "]", token.hasPrefix("ExponentPushToken[") || token.hasPrefix("ExpoPushToken[") else { throw Abort(.badRequest) }
-        try await bind(token, user: user, session: session, req: req)
+        try await bind(token, customSounds: input.customSounds == true, user: user, session: session, req: req)
         return .noContent
     }
 
@@ -24,10 +25,10 @@ extension TeamChat {
         (user.type == .player ? "player:" : "team:") + token
     }
 
-    static func bind(_ token: String, user: User, session: Token, req: Request) async throws {
+    static func bind(_ token: String, customSounds: Bool, user: User, session: Token, req: Request) async throws {
         guard session.isValid, session.$user.id == user.id else { throw Abort(.forbidden) }
         let result = try await store(req).collection(pushDevices).upsert(["$set": [
-            "user": try user.requireID().uuidString, "session": try session.requireID().uuidString, "token": token
+            "user": try user.requireID().uuidString, "session": try session.requireID().uuidString, "token": token, "customSounds": customSounds
         ] as Document], where: ["_id": bindingID(user: user, token: token)]).get()
         try MongoCommentaryStore.check(result)
     }

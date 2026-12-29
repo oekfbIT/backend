@@ -20,6 +20,7 @@ extension AppController {
   ///
   /// NOTE: We still STORE the Expo token in DeviceToken.fcmToken for now.
   struct RegisterDeviceRequest: Content {
+    let customSounds: Bool?
     let guestId: String
     let playerId: UUID?
     let teamId: UUID?
@@ -29,6 +30,7 @@ extension AppController {
     let locale: String?
 
     enum CodingKeys: String, CodingKey {
+      case customSounds
       case guestId
       case playerId
       case teamId
@@ -43,6 +45,7 @@ extension AppController {
     init(from decoder: Decoder) throws {
       let c = try decoder.container(keyedBy: CodingKeys.self)
 
+      customSounds = try c.decodeIfPresent(Bool.self, forKey: .customSounds)
       guestId = try c.decode(String.self, forKey: .guestId)
       playerId = try c.decodeIfPresent(UUID.self, forKey: .playerId)
       teamId = try c.decodeIfPresent(UUID.self, forKey: .teamId)
@@ -65,6 +68,7 @@ extension AppController {
     // Because we implemented init(from:), we must implement Encodable too.
     func encode(to encoder: Encoder) throws {
       var c = encoder.container(keyedBy: CodingKeys.self)
+      try c.encodeIfPresent(customSounds, forKey: .customSounds)
       try c.encode(guestId, forKey: .guestId)
       try c.encodeIfPresent(playerId, forKey: .playerId)
       try c.encodeIfPresent(teamId, forKey: .teamId)
@@ -174,7 +178,7 @@ extension AppController {
     }
 
     if let session = req.auth.get(Token.self) {
-      try await TeamChat.bind(token, user: user, session: session, req: req)
+      try await TeamChat.bind(token, customSounds: dto.customSounds == true, user: user, session: session, req: req)
     }
 
     let existing = try await DeviceToken.query(on: req.db)
@@ -361,7 +365,8 @@ enum ExpoPushService {
     let title: String
     let body: String
     let data: [String: String]
-    let sound: String
+    let sound: String?
+    let channelId: String?
     let priority: String
   }
 
@@ -420,13 +425,21 @@ enum ExpoPushService {
     }
 
     for chunk in valid.chunked(into: chunkSize) {
+      let sounds: [String: PushSound]
+      do {
+        sounds = try await TeamChat.pushSounds(Array(chunk), data: data, req: req)
+      } catch {
+        logger.warning("Sound preference lookup failed, sending silently")
+        sounds = Dictionary(uniqueKeysWithValues: chunk.map { ($0, PushSound.muted) })
+      }
       let payload = chunk.map {
         ExpoMessage(
           to: $0,
           title: title,
           body: body,
-          data: data,
-          sound: "default",
+          data: (sounds[$0] ?? .legacy).payload(data),
+          sound: (sounds[$0] ?? .legacy).file,
+          channelId: sounds[$0]?.channel,
           priority: "high"
         )
       }

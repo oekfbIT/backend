@@ -102,6 +102,8 @@ enum TeamChat {
     struct Ballot: Content { let option: Int; var selected: Bool? = nil }
 
     static func register(_ protected: RoutesBuilder) {
+        protected.get("account", "sounds", use: readSounds)
+        protected.post("account", "sounds", use: saveSounds)
         protected.post("team-chat", "device", use: registerPush)
         let group = protected.grouped("team-chat", ":teamId")
         group.get("status", use: status)
