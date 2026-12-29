@@ -15,6 +15,8 @@ enum AdminAttentionCounts {
             ["status": ["$in": ["pending", "approving"]] as Document], permitted: players)
         async let eligibility = count(Player.schema,
             ["eligibility": PlayerEligibility.Warten.rawValue], permitted: players)
+        // The open count can stay flat when an approval coincides with a new signup.
+        async let registrationTotal = count(TeamRegistration.schema, [:], permitted: user.hasPermission(.ordersRead))
         async let registrations = count(TeamRegistration.schema,
             ["status": ["$in": ["draft", "verified", "paid"]] as Document], permitted: user.hasPermission(.ordersRead))
         async let discipline = count(Strafsenat.schema, ["offen": true], permitted: user.hasPermission(.disciplineManage))
@@ -26,7 +28,7 @@ enum AdminAttentionCounts {
             permitted: user.hasPermission(.communicationsManage))
         return try await [
             "recovery": recovery, "player_pool": playerPool, "eligibility": eligibility,
-            "registrations": registrations, "discipline": discipline, "postponements": postponements,
+            "registration_total": registrationTotal, "registrations": registrations, "discipline": discipline, "postponements": postponements,
             "transfers": transfers, "inbox": inbox,
         ].compactMapValues { $0 }
     }
