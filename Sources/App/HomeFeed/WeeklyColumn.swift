@@ -121,6 +121,7 @@ enum WeeklyColumn {
         let html = copy.paragraphs.map { "<p>" + CommentaryEncoding.html($0) + "</p>" }.joined(separator: "\n")
         let news = NewsItem(id: id, text: html + "<p><em>ÖKFB-Wochenbrief · KI-generiert</em></p>",
                             title: "Wochenbrief · " + copy.title, tag: "allgemein")
+        news.sponsoredBy = try await Sponsor.query(on: db).filter(\.$name == "Coca-Cola").filter(\.$type == .sponsor).first()?.id
         try await news.create(on: db)
     }
 }

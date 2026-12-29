@@ -121,6 +121,8 @@ final class HomeFeedTests: XCTestCase {
         } catch let error as Abort { XCTAssertEqual(error.status, .unprocessableEntity) }
         let rejected = try await NewsItem.query(on: app.db).count()
         XCTAssertEqual(rejected, 0)
+        let brand = Sponsor(name: "Coca-Cola", link: nil, logo: "https://example.com/logo.png", type: .sponsor)
+        try await brand.create(on: app.db)
         let approved = ColumnClient(eventLoop: app.db.eventLoop, approve: true)
         for _ in 0..<2 {
             try await WeeklyColumn.publish(week: thisWeek, now: thursday, db: app.db, client: approved, config: config)
@@ -128,7 +130,21 @@ final class HomeFeedTests: XCTestCase {
         let articles = try await NewsItem.query(on: app.db).all()
         XCTAssertEqual(articles.count, 1)
         XCTAssertTrue(articles.first?.text?.contains("KI-generiert") == true)
-        try await articles.first?.delete(on: app.db)
+        let article = try XCTUnwrap(articles.first)
+        XCTAssertEqual(article.sponsoredBy, try brand.requireID())
+        let articleID = try article.requireID()
+        try await app.test(.GET, "app/home-feed") {
+            let posts = try $0.content.decode(HomeFeed.Page.self).posts
+            XCTAssertEqual(posts.first { $0.kind == .news }?.sponsoredBy, brand.id)
+        }
+        try NewsController(path: "news").boot(routes: app)
+        try await app.test(.PATCH, "news/\(articleID)", beforeRequest: { request in
+            try request.content.encode(["clearSponsor": true])
+        }, afterResponse: {
+            XCTAssertEqual($0.status, .ok)
+            XCTAssertNil(try $0.content.decode(NewsItem.self).sponsoredBy)
+        })
+        try await article.delete(on: app.db)
         let recapPost = try XCTUnwrap(first.first { $0.kind == .recap })
         let recap = try XCTUnwrap(recapPost.recap)
         XCTAssertEqual(recapPost.date, thisWeek)

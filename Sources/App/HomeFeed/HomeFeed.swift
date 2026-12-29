@@ -37,6 +37,7 @@ enum HomeFeed {
         let leagueId: UUID?
         let title: String
         var items: [Item] = []
+        var sponsoredBy: UUID? = nil
         var sponsor: Sponsor? = nil
         var recap: Recap? = nil
     }
@@ -265,7 +266,7 @@ enum HomeFeed {
             guard let id = article.id, let date = article.created, let title = article.title, !title.isEmpty else { return nil }
             let kind: Kind = reportIDs.contains(id) ? .report : .news
             return Post(id: "news:" + id.uuidString, kind: kind, date: date, leagueId: nil,
-                        title: title, items: [.init(id: id, title: title, image: article.image)])
+                        title: title, items: [.init(id: id, title: title, image: article.image)], sponsoredBy: article.sponsoredBy)
         }
         let previewFilter: Document = [
             "context.kind": CommentaryKind.matchPreview.rawValue,

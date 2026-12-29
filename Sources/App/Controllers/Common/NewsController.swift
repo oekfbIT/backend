@@ -45,11 +45,13 @@ final class NewsController: RouteCollection {
         
         let updatedItem = try req.content.decode(NewsItem.self)
         
-        print(updatedItem)
+        let clearSponsor = (try? req.content.get(Bool.self, at: "clearSponsor")) == true
         
         return NewsItem.find(id, on: req.db)
             .unwrap(or: Abort(.notFound))
             .flatMap { existing in
+                if clearSponsor { existing.sponsoredBy = nil }
+                else if let sponsor = updatedItem.sponsoredBy { existing.sponsoredBy = sponsor }
                 // Update only provided fields
                 if let newText = updatedItem.text { existing.text = newText }
                 if let newTitle = updatedItem.title { existing.title = newTitle }

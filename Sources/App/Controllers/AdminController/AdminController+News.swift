@@ -39,6 +39,8 @@ extension AdminController {
     /// - JSON patch (imageURL string)
     /// - multipart/form-data patch (image file upload)
     struct PatchNewsRequest: Content {
+        let sponsoredBy: UUID?
+        let clearSponsor: Bool?
         /// ✅ multipart upload (field name: "image")
         let image: File?
 
@@ -53,6 +55,7 @@ extension AdminController {
     }
     
     struct CreateNewsRequest: Content {
+        let sponsoredBy: UUID?
         let title: String?
         let text: String?
         let tag: String?
@@ -108,6 +111,7 @@ extension AdminController {
             youtube: body.youtube
         )
 
+        item.sponsoredBy = body.sponsoredBy
         try await item.save(on: req.db)
         return item
     }
@@ -124,6 +128,8 @@ extension AdminController {
 
             let patch = try req.content.decode(PatchNewsRequest.self)
 
+            if patch.clearSponsor == true { existing.sponsoredBy = nil }
+            else if let sponsor = patch.sponsoredBy { existing.sponsoredBy = sponsor }
             // Standard JSON fields
             if let v = patch.text { existing.text = v }
             if let v = patch.title { existing.title = v }

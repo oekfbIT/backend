@@ -14,6 +14,7 @@ final class NewsItem: Model, Content, Codable {
     static let defaultImageURL = "https://firebasestorage.googleapis.com/v0/b/oekfbbucket.appspot.com/o/news%2F1C5B09BB-5673-A9B6-BDAD-09AB4B41C136%2Fnews_image.png?alt=media&token=6c7ed09c-c946-425d-8397-d9c264bbc80c"
 
     @ID(custom: FieldKeys.id) var id: UUID?
+    @OptionalField(key: "sponsoredBy") var sponsoredBy: UUID?
     @OptionalField(key: FieldKeys.image) var image: String?
     @OptionalField(key: FieldKeys.text) var text: String?
     @OptionalField(key: FieldKeys.title) var title: String?
@@ -49,6 +50,7 @@ final class NewsItem: Model, Content, Codable {
 extension NewsItem: Mergeable {
     func merge(from other: NewsItem) -> NewsItem {
         var merged = self
+        merged.sponsoredBy = other.sponsoredBy ?? self.sponsoredBy
         merged.image = other.image ?? self.image
         merged.tag = other.tag ?? self.tag
         merged.text = other.text ?? self.text
