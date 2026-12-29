@@ -6,10 +6,12 @@ extension PlayerAccounts {
     struct Club: Content {
         let id: UUID
         let name: String
+        let shortName: String?
         let logo: String
         init(_ team: Team) throws {
             id = try team.requireID()
             name = team.teamName
+            shortName = team.shortName
             logo = team.logo
         }
     }

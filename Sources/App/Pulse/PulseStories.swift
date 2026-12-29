@@ -47,6 +47,7 @@ extension PulseCommunityController {
         let id: String
         let teamId: UUID
         let teamName: String
+        var teamShortName: String?
         let teamLogo: String
         let url: String
         let type: String
@@ -171,8 +172,18 @@ extension PulseCommunityController {
         let store = PulseStore(db: req.db)
         if input.action == "list" {
             guard (input.teamIds?.count ?? 0) <= 80 else { throw Abort(.badRequest) }
-            return try await activeStories(req: req, teamIds: input.teamIds).map { StoryPublic($0) }.encodeResponse(
-                for: req)
+            let stories = try await activeStories(req: req, teamIds: input.teamIds)
+            let ids = Array(Set(stories.map(\.teamId)))
+            let teams = ids.isEmpty ? [] : try await Team.query(on: req.db).filter(\.$id ~~ ids).all()
+            var codes: [UUID: String] = [:]
+            for team in teams {
+                if let id = team.id { codes[id] = team.shortName }
+            }
+            return try await stories.map { story in
+                var item = StoryPublic(story)
+                item.teamShortName = codes[story.teamId]
+                return item
+            }.encodeResponse(for: req)
         }
         if input.action == "report" { return try await report(req, input: input).encodeResponse(for: req) }
         let visitor = try Self.visitorKey(input.visitor ?? "")
