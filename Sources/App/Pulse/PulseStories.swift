@@ -20,6 +20,8 @@ struct PulseStory: Content {
     var playerImage: String? = nil
     var leagueId: UUID? = nil
     var leagueName: String? = nil
+    var uploaderName: String? = nil
+    var uploaderSid: String? = nil
     var publisher: UUID? = nil
     var mediaKey: String? = nil
     var decision: String? = nil
@@ -28,7 +30,7 @@ struct PulseStory: Content {
     enum CodingKeys: String, CodingKey {
         case id = "_id"
         case teamId, teamName, teamLogo, url, type, caption, at, expires, removed, playerId, playerName, playerImage,
-            leagueId, leagueName, publisher, mediaKey, decision, reviewedAt, moderator
+            leagueId, leagueName, uploaderName, uploaderSid, publisher, mediaKey, decision, reviewedAt, moderator
     }
 }
 
@@ -56,10 +58,24 @@ extension PulseCommunityController {
         var playerImage: String? = nil
         var leagueId: UUID? = nil
         var leagueName: String? = nil
-        init(_ story: PulseStory, access: String = "public") {
-            playerId = story.playerId
-            playerName = story.playerName
-            playerImage = story.playerImage
+        var uploaderName: String?
+        var uploaderSid: String?
+        var uploaderId: UUID?
+        var canRemove: Bool?
+        init(_ story: PulseStory, access: String = "public", manager: Bool = false, contributor: UUID? = nil) {
+            if manager || access == "admin" {
+                uploaderName = story.uploaderName ?? story.playerName
+                uploaderSid = story.uploaderSid
+                uploaderId = story.publisher
+            }
+            if access == "owner" {
+                canRemove = manager || (contributor != nil && story.playerId == contributor)
+            }
+            if access == "admin" {
+                playerId = story.playerId
+                playerName = story.playerName
+                playerImage = story.playerImage
+            }
             leagueId = story.leagueId
             leagueName = story.leagueName
             id = story.id
@@ -79,6 +95,7 @@ extension PulseCommunityController {
         let logo: String
     }
     struct OwnStories: Content {
+        let playerId: UUID?
         let team: StoryTeam
         let stories: [StoryPublic]
         let counts: [String: Int]

@@ -203,6 +203,16 @@ final class PulseCommunityTests: XCTestCase {
         try await player.create(on: app.db)
         try await DisciplineService(db: app.db).insertOnce(PlayerAccounts.links, id: player.requireID(), fields: ["userId": account.requireID().uuidString])
         let playerPath = "/app/pulse/player/stories"
+        let permissionPath = "/app/pulse/teams/\(teamId)/story-members"
+        try app.test(.GET, permissionPath, beforeRequest: { $0.headers.bearerAuthorization = .init(token: "owner") }) {
+            XCTAssertEqual(try $0.content.decode([PulseCommunityController.StoryMember].self).first?.enabled, false)
+        }
+        for token in ["stranger", "owner"] {
+            try app.test(.PUT, permissionPath + "/" + player.requireID().uuidString, beforeRequest: { req in
+                req.headers.bearerAuthorization = .init(token: token)
+                try req.content.encode(PulseCommunityController.PermissionChange(enabled: true))
+            }) { XCTAssertEqual($0.status, token == "owner" ? .ok : .forbidden) }
+        }
         for state in [PlayerEligibility.Warten, .Gesperrt, .Abgelehnt, .Spielberechtigt] {
             player.eligibility = state
             try await player.update(on: app.db)
@@ -224,7 +234,27 @@ final class PulseCommunityTests: XCTestCase {
         try app.test(.GET, playerPath, beforeRequest: { $0.headers.bearerAuthorization = .init(token: "player") }) {
             XCTAssertEqual(try $0.content.decode(PulseCommunityController.OwnStories.self).stories.first?.id, archived.id)
         }
-        try app.test(.DELETE, teamPath + "/" + archived.id, beforeRequest: { $0.headers.bearerAuthorization = .init(token: "owner") }) {
+        try app.test(.GET, teamPath, beforeRequest: { $0.headers.bearerAuthorization = .init(token: "owner") }) {
+            XCTAssertEqual(try $0.content.decode(PulseCommunityController.OwnStories.self).stories.first?.id, archived.id)
+        }
+        let shared = PulseStory(id: UUID().uuidString, teamId: teamId, teamName: "Home", teamLogo: "",
+            url: "https://example.test/clip", type: "video", caption: "shared", at: Date(),
+            expires: Date().addingTimeInterval(3600), removed: false, uploaderName: "Team Lead",
+            uploaderSid: "1000", publisher: owner.id)
+        try await store.save(shared, collection: PulseStory.collection, id: shared.id)
+        XCTAssertNil(PulseCommunityController.StoryPublic(shared).uploaderName)
+        try app.test(.GET, playerPath, beforeRequest: { $0.headers.bearerAuthorization = .init(token: "player") }) {
+            let cards = try $0.content.decode(PulseCommunityController.OwnStories.self).stories
+            XCTAssertEqual(cards.count, 2)
+            XCTAssertEqual(cards.first?.canRemove, false)
+            XCTAssertNil(cards.first?.uploaderId)
+        }
+        try app.test(.GET, teamPath, beforeRequest: { $0.headers.bearerAuthorization = .init(token: "owner") }) {
+            let card = try $0.content.decode(PulseCommunityController.OwnStories.self).stories.first
+            XCTAssertEqual(card?.uploaderId, owner.id)
+            XCTAssertEqual(card?.uploaderSid, "1000")
+        }
+        try app.test(.DELETE, playerPath + "/" + shared.id, beforeRequest: { $0.headers.bearerAuthorization = .init(token: "player") }) {
             XCTAssertEqual($0.status, .notFound)
         }
         try app.test(.POST, "/admin/pulse/stories/\(archived.id)/review", beforeRequest: { request in

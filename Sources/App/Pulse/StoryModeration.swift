@@ -39,7 +39,9 @@ extension PulseCommunityController {
     }
 
     func removeOwnStory(req: Request) async throws -> HTTPStatus {
-        var filter = try await author(req).filter
+        let identity = try await author(req)
+        if identity.player != nil { try await requirePublisher(identity, req: req) }
+        var filter = identity.filter
         filter["_id"] = try req.parameters.require("storyId", as: UUID.self).uuidString
         let result = try await PulseStore(db: req.db).collection(PulseStory.collection)
             .findOneAndUpdate(where: filter, to: ["$set": ["removed": true, "withdrawn": true] as Document]).execute()

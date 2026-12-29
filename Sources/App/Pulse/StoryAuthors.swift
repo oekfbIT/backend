@@ -12,8 +12,8 @@ extension PulseCommunityController {
         let logo: String
 
         var filter: Document {
-            if player != nil { return ["playerId": id.uuidString] }
-            return ["teamId": id.uuidString, "playerId": Null()]
+            if player != nil { return ["playerId": id.uuidString, "teamId": team?.id?.uuidString ?? ""] }
+            return ["teamId": id.uuidString]
         }
     }
 
@@ -28,7 +28,7 @@ extension PulseCommunityController {
         let (_, player) = try await PlayerAccounts.owner(req)
         let team = try await Team.find(player.$team.id, on: req.db)
         return try Author(
-            id: player.requireID(), userId: uid, team: team, player: player, name: player.name, logo: player.image ?? ""
+            id: player.requireID(), userId: uid, team: team, player: player, name: team?.teamName ?? player.name, logo: team?.logo ?? ""
         )
     }
 
@@ -42,10 +42,13 @@ extension PulseCommunityController {
             guard try req.auth.require(User.self).verified == true, author.team != nil, Self.canPost(player),
                 try await DisciplinarySuspensions(db: req.db).active(for: [author.id]).isEmpty
             else { throw Abort(.forbidden, reason: "Nur spielberechtigte Spieler dürfen Storys veröffentlichen.") }
+            guard let teamID = author.team?.id, try await PulseStore(db: req.db).collection(StoryPermission.collection)
+                .findOne(["teamId": teamID.uuidString, "playerId": author.id.uuidString, "enabled": true]).get() != nil
+            else { throw Abort(.forbidden, reason: "Die Teamleitung hat Team-Storys für dich nicht freigeschaltet.") }
             try await PlayerDebtWallet(db: req.db).requireClear(author.id)
         }
         if try await PulseStore(db: req.db).collection("pulse_story_restrictions")
-            .findOne(["_id": author.id.uuidString, "until": ["$gt": Date()] as Document]).get() != nil
+            .findOne(["_id": ["$in": [author.id.uuidString, author.team?.id?.uuidString ?? author.id.uuidString]] as Document, "until": ["$gt": Date()] as Document]).get() != nil
         {
             throw Abort(.forbidden, reason: "Für dieses Profil besteht eine Story-Sperre.")
         }
@@ -57,7 +60,12 @@ extension PulseCommunityController {
         do { try await requirePublisher(identity, req: req) } catch let e as Abort where e.status == .forbidden {
             restriction = e.reason
         }
-        var filter = identity.filter
+        let teamId = identity.team?.id
+        if identity.player != nil && (restriction != nil || teamId == nil) {
+            return .init(playerId: identity.id, team: .init(id: teamId ?? identity.id, name: identity.name, logo: identity.logo),
+                         stories: [], counts: [:], restriction: restriction)
+        }
+        var filter: Document = ["teamId": teamId?.uuidString ?? ""]
         filter["removed"] = false
         let store = PulseStore(db: req.db)
         let rows = try await store.collection(PulseStory.collection).find(filter, as: PulseStory.self)
@@ -65,8 +73,8 @@ extension PulseCommunityController {
         let views = try await dailyViews(store, ids: rows.map(\.id))
         let counts = Dictionary(grouping: views, by: \._id.story).mapValues { $0.reduce(0) { $0 + $1.count } }
         return .init(
-            team: .init(id: identity.id, name: identity.name, logo: identity.logo),
-            stories: rows.map { StoryPublic($0, access: "owner") }, counts: counts, restriction: restriction)
+            playerId: identity.player?.id, team: .init(id: teamId ?? identity.id, name: identity.name, logo: identity.logo),
+            stories: rows.map { StoryPublic($0, access: "owner", manager: identity.player == nil, contributor: identity.player?.id) }, counts: counts, restriction: restriction)
     }
 
     func postStory(req: Request) async throws -> StoryPublic {
@@ -76,7 +84,7 @@ extension PulseCommunityController {
         let caption = (input.caption ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard caption.count <= 250 else { throw Abort(.badRequest, reason: "Maximal 250 Zeichen.") }
         let store = PulseStore(db: req.db)
-        let id = identity.id.uuidString
+        guard let id = identity.team?.id?.uuidString else { throw Abort(.forbidden) }
         let lock = try store.collection("pulse_story_locks")
         try await MongoCommentaryStore(database: req.db).update(
             "pulse_story_locks", query: ["_id": id],
@@ -93,7 +101,7 @@ extension PulseCommunityController {
             ).get()
         }
         do {
-            var filter = identity.filter
+            var filter: Document = ["teamId": id]
             filter["removed"] = false
             filter["expires"] = ["$gt": Date()] as Document
             guard try await store.collection(PulseStory.collection).count(filter).get() < 15 else {
@@ -108,15 +116,18 @@ extension PulseCommunityController {
             let url = try await firebase.uploadFile(file: file, to: "team_stories/\(id)/\(storyId)/\(file.filename)")
                 .get()
             let current = try await author(req)
-            guard current.id == identity.id, let team = current.team else { throw Abort(.forbidden) }
+            guard current.id == identity.id, let team = current.team, team.id == identity.team?.id else { throw Abort(.forbidden) }
             try await requirePublisher(current, req: req)
             let league = try await League.find(team.$league.id, on: req.db)
             let now = Date()
+            let user = try req.auth.require(User.self)
             let story = try PulseStory(
                 id: storyId, teamId: team.requireID(), teamName: team.teamName, teamLogo: team.logo,
                 url: url, type: type, caption: caption, at: now, expires: now.addingTimeInterval(86400), removed: false,
                 playerId: current.player?.id, playerName: current.player?.name, playerImage: current.player?.image,
-                leagueId: team.$league.id, leagueName: league?.name, publisher: current.userId,
+                leagueId: team.$league.id, leagueName: league?.name,
+                uploaderName: current.player?.name ?? (user.firstName + " " + user.lastName),
+                uploaderSid: current.player?.sid ?? team.sid, publisher: current.userId,
                 mediaKey: UUID().uuidString)
             try await store.save(story, collection: PulseStory.collection, id: storyId, insertOnly: true)
             await release()
@@ -129,14 +140,13 @@ extension PulseCommunityController {
     }
 
     private func notifyFollowers(_ identity: Author, storyId: String, req: Request) {
-        let player = identity.player != nil
-        let id = identity.id
+        guard let id = identity.team?.id else { return }
         let name = identity.name
         _ = req.eventLoop.makeFutureWithTask {
             do {
                 let tokens = try await MatchPushNotifier.recipientTokens(
-                    matchId: nil, teamIds: player ? [] : [id],
-                    leagueId: nil, playerIds: player ? [id] : [], on: req.db)
+                    matchId: nil, teamIds: [id],
+                    leagueId: nil, playerIds: [], on: req.db)
                 guard !tokens.isEmpty else { return }
                 _ = try await ExpoPushService.send(
                     to: tokens, title: name, body: "Neue Story · Jetzt ansehen",

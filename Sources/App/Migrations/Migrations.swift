@@ -67,6 +67,7 @@ let app_migrations: [Migration] = [
     AdminTransferOverrideMigration(),
     TransferCalendarMigration(),
     PulseCommunityIndexesMigration(),
+    TeamStoryPermissionsMigration(),
     PlayerDepartureMigration(),
     TeamChatIndexes(),
     TeamInventoryIndexes(),

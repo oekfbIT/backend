@@ -54,6 +54,8 @@ struct PulseCommunityController: RouteCollection {
         let signed = routes.grouped(Token.authenticator(), User.guardMiddleware(), ProtectedResponseMiddleware())
         let teams = signed.grouped("app", "pulse", "teams", ":teamId")
         signed.get("app", "pulse", "story-teams", use: storyTeams)
+        teams.get("story-members", use: storyMembers)
+        teams.put("story-members", ":playerId", use: setStoryPermission)
         teams.get("ratings", use: ownRatings)
         teams.put("ratings", ":matchId", use: rate)
         for author in [teams, signed.grouped("app", "pulse", "player")] {
