@@ -20,7 +20,7 @@ enum TeamChat {
         var joinedAt: Date?
     }
     struct Share: Content {
-        enum Kind: String, Codable { case news, match, player, team, league }
+        enum Kind: String, Codable { case news, match, player, team, league, highlight }
         let kind: Kind
         let id: String
         let detail: String?

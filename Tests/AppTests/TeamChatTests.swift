@@ -6,7 +6,7 @@ import XCTVapor
 
 final class TeamChatTests: XCTestCase {
     func testSharedDestinations() throws {
-        for kind in ["news", "player", "team", "match", "league"] {
+        for kind in ["news", "player", "team", "match", "league", "highlight"] {
             let data = Data(#"{"id":"12345678-1234-1234-1234-123456789012","text":"Title","share":{"kind":"\#(kind)","id":"abc-123"}}"#.utf8)
             let input = try JSONDecoder().decode(TeamChat.Send.self, from: data)
             try XCTUnwrap(input.share).validate()
