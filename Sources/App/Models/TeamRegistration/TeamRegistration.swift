@@ -29,6 +29,19 @@ final class TeamRegistration: Model, Content, Mergeable {
     @OptionalField(key: FieldKeys.adminSignedContract) var adminSignedContract: String?
     @OptionalField(key: FieldKeys.teamLogo) var teamLogo: String?
     @OptionalField(key: "documentsRequestedAt") var documentsRequestedAt: Date?
+    struct Activity: Codable {
+        let at: Date
+        let event: String
+        let state: String
+    }
+    @OptionalField(key: "activity") var activity: [Activity]?
+
+    func record(_ event: String, state: String = "done") {
+        var entries = activity ?? []
+        entries.append(Activity(at: Date.viennaNow, event: event, state: state))
+        activity = entries
+    }
+
     @OptionalField(key: "emailDeliveries") var emailDeliveries: [String: String]?
     @OptionalField(key: "appliedFees") var appliedFees: [AppliedFee]?
     @OptionalField(key: FieldKeys.paidAmount) var paidAmount: Double?

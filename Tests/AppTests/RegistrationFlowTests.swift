@@ -2,6 +2,17 @@ import XCTVapor
 @testable import App
 
 final class RegistrationFlowTests: XCTestCase {
+    func testRegistrationActivityPreservesRepeatedMailAttempts() throws {
+        let reg = TeamRegistration(teamName: "Test", status: .draft, bundesland: .wien, initialPassword: nil, teamLogo: nil)
+        XCTAssertNil(reg.activity)
+        reg.record("welcome", state: "failed")
+        reg.record("welcome", state: "sent")
+        reg.record("leagueAssigned")
+        let log = try XCTUnwrap(reg.activity)
+        XCTAssertEqual(log.map { $0.state }, ["failed", "sent", "done"])
+        XCTAssertEqual(log.last?.event, "leagueAssigned")
+    }
+
     func testLifecycleLocksAndDocumentRequirements() throws {
         let registration = TeamRegistration(teamName: "Test", status: .draft, bundesland: .wien, initialPassword: nil, teamLogo: nil)
         XCTAssertNoThrow(try RegistrationFlow.requireEditable(registration))

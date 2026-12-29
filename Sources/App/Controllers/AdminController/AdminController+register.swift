@@ -253,6 +253,7 @@ extension AdminController {
         }
 
         if RegistrationFlow.documentsComplete(reg), reg.status == .draft { reg.status = .verified }
+        reg.record("updated")
         try await reg.save(on: req.db)
         await RegistrationFlow.documentsReceived(reg, req: req)
         return reg
@@ -350,6 +351,7 @@ extension AdminController {
             if let team = existing.first {
                 reg.team = try team.requireID()
                 reg.status = .approved
+                reg.record("teamApproved")
                 try await reg.save(on: req.db)
                 try await sendRegistrationApproval(reg, req: req)
                 return .ok
@@ -383,6 +385,7 @@ extension AdminController {
         }
         reg.team = teamID
         reg.status = .approved
+        reg.record("teamApproved")
         try await reg.save(on: req.db)
         try await sendRegistrationApproval(reg, req: req)
         return .ok
@@ -408,6 +411,7 @@ extension AdminController {
     func reject(req: Request) async throws -> HTTPStatus {
         let reg = try await requireRegistration(req: req, param: "id")
         guard reg.team == nil else { throw Abort(.conflict, reason: "Die Mannschaft wurde bereits angelegt.") }
+        reg.record("teamRejected")
         reg.status = .rejected
         try await reg.save(on: req.db)
         try await RegistrationFlow.notify(reg, event: "rejected", req: req)
@@ -447,6 +451,7 @@ extension AdminController {
             topayAmount = 0.0
         }
 
+        reg.record("leagueAssigned")
         reg.assignedLeague = leagueID
         reg.kaution = fees.fee(.registrationDeposit).euros
         reg.appliedFees = [fees.fee(.registrationDeposit), fees.fee(.registrationPerGame)]

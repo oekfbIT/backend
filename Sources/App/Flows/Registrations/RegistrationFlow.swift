@@ -45,9 +45,11 @@ enum RegistrationFlow {
             var deliveryError: Error?
             do {
                 _ = try await EmailController().sendWelcomeMail(req: req, recipient: registration.primary?.email ?? "", registration: registration).get()
+                registration.record("welcome", state: "sent")
                 registration.isWelcomeEmailSent = true
                 try await registration.save(on: req.db)
             } catch {
+                registration.record("welcome", state: "failed")
                 registration.isWelcomeEmailSent = false
                 try await registration.save(on: req.db)
                 req.logger.error("Registration welcome email delivery failed: \(error)")
@@ -91,11 +93,13 @@ enum RegistrationFlow {
         do {
             try await send()
         } catch {
+            registration.record(event, state: "failed")
             deliveries[event] = "failed"
             registration.emailDeliveries = deliveries
             try await registration.save(on: req.db)
             throw error
         }
+        registration.record(event, state: "sent")
         deliveries[event] = "sent"
         registration.emailDeliveries = deliveries
         if event == "approved" { registration.isLoginDataSent = true }
@@ -119,9 +123,10 @@ extension RegistrationFlow {
         let key = try BSONEncoder().encodePrimitive(id)!
         let receipt = "paymentReceipts.\(paymentID.uuidString.lowercased())"
         let collection = mongo.raw[TeamRegistration.schema]
+        let entry = try BSONEncoder().encode(TeamRegistration.Activity(at: Date.viennaNow, event: "paymentBooked", state: "done"))
         let reply = try await collection.findOneAndUpdate(where: ["_id": key, "team": Null(), receipt: Null(),
             "status": ["$in": ["draft", "verified", "paid"]] as Document],
-            to: ["$inc": ["paidAmount": amount] as Document, "$set": [receipt: amount] as Document]).execute().get()
+            to: ["$push": ["activity": entry] as Document, "$inc": ["paidAmount": amount] as Document, "$set": [receipt: amount] as Document]).execute().get()
         guard reply.ok == 1 else { throw reply }
         if reply.value == nil {
             guard let stored = try await collection.findOne(["_id": key]).get(),

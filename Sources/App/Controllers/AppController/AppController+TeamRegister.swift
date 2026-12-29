@@ -437,6 +437,7 @@ extension AppController {
             try RegistrationFlow.validateContact(registration.primary)
             try RegistrationFlow.validateContact(registration.secondary)
             if RegistrationFlow.documentsComplete(registration), registration.status == .draft { registration.status = .verified }
+            registration.record("updated")
             try await registration.save(on: req.db)
             await RegistrationFlow.documentsReceived(registration, req: req)
             return registration.asApplicationDetail()
@@ -475,6 +476,7 @@ extension AppController {
         try RegistrationFlow.validateContact(registration.primary)
         try RegistrationFlow.validateContact(registration.secondary)
         if RegistrationFlow.documentsComplete(registration), registration.status == .draft { registration.status = .verified }
+        registration.record("updated")
         try await registration.save(on: req.db)
         await RegistrationFlow.documentsReceived(registration, req: req)
         return registration.asApplicationDetail()
