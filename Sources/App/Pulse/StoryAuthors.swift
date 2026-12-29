@@ -190,12 +190,14 @@ extension PulseCommunityController {
         let name = identity.name
         _ = req.eventLoop.makeFutureWithTask {
             do {
-                let tokens = try await MatchPushNotifier.recipientTokens(
+                let followers = try await MatchPushNotifier.followerIDs(
                     matchId: nil, teamIds: [id],
                     leagueId: nil, playerIds: [], on: req.db)
+                let tokens = try await NotificationStream.recipients([], followers: followers, title: name, body: "Neue Story · Jetzt ansehen",
+                    data: ["type": "story", "path": "/story/\(storyId)"], req: req)
                 guard !tokens.isEmpty else { return }
                 _ = try await ExpoPushService.send(
-                    to: tokens, title: name, body: "Neue Story · Jetzt ansehen",
+                    to: Array(tokens), title: name, body: "Neue Story · Jetzt ansehen",
                     data: ["type": "story", "path": "/story/\(storyId)"], req: req)
             } catch { req.logger.warning("Story-Benachrichtigung fehlgeschlagen: \(error)") }
         }

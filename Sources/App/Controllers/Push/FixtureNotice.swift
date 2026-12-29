@@ -44,6 +44,9 @@ struct FixtureNotice {
         do {
             guard let ref = try await Referee.find(referee, on: req.db),
                   let user = try await ref.$user.get(on: req.db), user.type == .referee else { return }
+            _ = await NotificationStream.record([NotificationStream.account(try user.requireID())], title: title,
+                body: "\(match.details.gameday). Spieltag · \(EmailController().formatDate(match.details.date))",
+                data: ["type": "match.assignment", "path": "/match/\(id)"], req: req)
             await AccountNotice.email(user.email, title: title,
                 body: "\(title) · \(match.details.gameday). Spieltag · \(EmailController().formatDate(match.details.date))",
                 action: "https://oekfb.eu/#/match/\(id)", req: req)
@@ -59,10 +62,10 @@ struct FixtureNotice {
         let time = match.details.date.map { EmailController().formatDate($0) } ?? "Termin offen"
         let body = "\(fixture) · \(time)"
         let lineup = (match.homeBlanket?.players ?? []).map(\.id) + (match.awayBlanket?.players ?? []).map(\.id)
-        var recipients = Set<String>()
+        var followers = Set<String>()
         do {
             let league = try await match.$season.get(on: req.db)?.$league.id
-            recipients.formUnion(try await MatchPushNotifier.recipientTokens(matchId: id, teamIds: teams,
+            followers.formUnion(try await MatchPushNotifier.followerIDs(matchId: id, teamIds: teams,
                 leagueId: league, playerIds: lineup, on: req.db))
         } catch { req.logger.warning("Fixture follow lookup failed") }
         var owners = Set([home?.$user.id, away?.$user.id].compactMap { $0 })
@@ -73,7 +76,9 @@ struct FixtureNotice {
                 owners.formUnion(try await PlayerAccounts.rosterAccounts(current, on: req.db).values)
             } catch { req.logger.warning("Fixture lineup lookup failed") }
         }
-        do { recipients.formUnion(try await AccountNotice.tokens(owners, req: req)) }
+        var recipients = Set<String>()
+        do { recipients = try await NotificationStream.recipients(owners, followers: followers, title: title, body: body,
+            data: ["type": "follow.match.updated", "matchId": id.uuidString, "path": "/match/\(id)"], req: req) }
         catch { req.logger.warning("Fixture device lookup failed") }
         await AccountNotice.push(recipients, title: title, body: body,
             data: ["type": "follow.match.updated", "matchId": id.uuidString, "path": "/match/\(id)"], req: req)

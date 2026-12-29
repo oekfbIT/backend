@@ -22,7 +22,7 @@ enum ConversationPush {
             } catch { req.logger.warning("Could not resolve office recipients") }
         }
         do {
-            let targets = try await AccountNotice.tokens(owners, req: req)
+            let targets = try await NotificationStream.recipients(owners, title: title, body: "Im Posteingang gibt es eine neue Nachricht.", data: data, req: req)
             await AccountNotice.push(targets, title: title, body: "Im Posteingang gibt es eine neue Nachricht.", data: data, req: req)
         } catch { req.logger.warning("Could not load conversation devices") }
     }

@@ -111,18 +111,20 @@ enum MatchPushNotifier {
         let leagueId: UUID?
         if let seasonId { leagueId = try await Season.find(seasonId, on: req.db)?.$league.id }
         else { leagueId = nil }
-        let tokens = try await recipientTokens(
+        let followers = try await followerIDs(
           matchId: matchFollowIsEligible ? matchId : nil, teamIds: [homeId, awayId],
           leagueId: leagueId, playerIds: playerIds, on: req.db
         )
-        guard !tokens.isEmpty else { return }
+        guard !followers.isEmpty else { return }
         var body = preview.body
         if let homeName, let awayName, !homeName.isEmpty, !awayName.isEmpty {
           let fixture = "\(homeName) – \(awayName)"
           body = body.isEmpty ? fixture : "\(fixture) · \(body)"
         }
+        let tokens = try await NotificationStream.recipients([], followers: followers, title: preview.title, body: body, data: payload, req: req)
+        guard !tokens.isEmpty else { return }
         let result = try await ExpoPushService.send(
-          to: tokens, title: preview.title, body: body, data: payload, req: req
+          to: Array(tokens), title: preview.title, body: body, data: payload, req: req
         )
         if result.failedCount > 0 {
           req.logger.warning("[push] Expo rejected \(result.failedCount) match notification tickets")
@@ -285,6 +287,13 @@ enum MatchPushNotifier {
   static func recipientTokens(
     matchId: UUID?, teamIds: [UUID], leagueId: UUID?, playerIds: [UUID], on db: Database
   ) async throws -> [String] {
+    let owners = try await followerIDs(matchId: matchId, teamIds: teamIds, leagueId: leagueId, playerIds: playerIds, on: db)
+    return try await deviceTokens(Array(owners), on: db)
+  }
+
+  static func followerIDs(
+    matchId: UUID?, teamIds: [UUID], leagueId: UUID?, playerIds: [UUID], on db: Database
+  ) async throws -> Set<String> {
     var targets: [(FollowTargetType, [UUID])] = [(.team, teamIds)]
     if let matchId { targets.append((.match, [matchId])) }
     if let leagueId { targets.append((.league, [leagueId])) }
@@ -298,7 +307,10 @@ enum MatchPushNotifier {
         }
       }
       .all()
-    let owners = Array(Set(follows.map(\.guestId)))
+    return Set(follows.map(\.guestId))
+  }
+
+  static func deviceTokens(_ owners: [String], on db: Database) async throws -> [String] {
     guard !owners.isEmpty else { return [] }
     let devices = try await FollowPushDevice.query(on: db).filter(\.$owner ~~ owners).all()
     let sessionIds = Array(Set(devices.compactMap(\.sessionID)))

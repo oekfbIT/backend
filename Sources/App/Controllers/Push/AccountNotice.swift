@@ -71,7 +71,7 @@ enum AccountNotice {
         data["type"] = type
         data["path"] = path
         do {
-            let recipients = try await tokens([id], req: req)
+            let recipients = try await NotificationStream.recipients([id], title: title, body: body, data: data, req: req)
             await push(recipients, title: title, body: body, data: data, req: req)
         } catch { req.logger.warning("Notification device lookup failed") }
         if mail {

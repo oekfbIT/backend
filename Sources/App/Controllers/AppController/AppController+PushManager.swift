@@ -152,6 +152,9 @@ extension AppController {
         let data = dto.newsId.map { PushDataBuilder.newsOpen(newsId: $0.uuidString) }
             ?? PushDataBuilder.broadcast(path: "/(tabs)")
         let path = data["path"]
+        let recipients = targetType == "broadcast"
+            ? try await NotificationStream.broadcast(tokens, title: dto.title, body: dto.body, data: data, req: req)
+            : tokens
 
         let log = PushNotificationLog(
             title: dto.title,
@@ -161,13 +164,15 @@ extension AppController {
             newsId: dto.newsId,
             path: path,
             status: "pending",
-            recipientCount: tokens.count
+            recipientCount: recipients.count
         )
         try await log.save(on: req.db)
 
         do {
-            let delivery = try await ExpoPushService.send(
-                to: tokens,
+            let delivery = recipients.isEmpty
+                ? ExpoPushService.SendResult(requestedCount: 0, acceptedCount: 0, failedCount: 0, tickets: [])
+                : try await ExpoPushService.send(
+                to: recipients,
                 title: dto.title,
                 body: dto.body,
                 data: data,

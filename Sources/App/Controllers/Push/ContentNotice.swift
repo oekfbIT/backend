@@ -53,12 +53,14 @@ enum ContentNotice {
             for team in teams {
                 if let user = await AccountNotice.team(team, req: req)?.id { owners.insert(user) }
             }
-            var tokens = try await AccountNotice.tokens(owners, req: req)
-            tokens.formUnion(try await MatchPushNotifier.recipientTokens(matchId: id, teamIds: teams,
-                leagueId: league, playerIds: [], on: req.db))
+            let followers = try await MatchPushNotifier.followerIDs(matchId: id, teamIds: teams,
+                leagueId: league, playerIds: [], on: req.db)
             let batch = clips.contains { $0.type == "goal" } ? "goals" : "shots"
-            guard !tokens.isEmpty, try await claim("highlights:\(recording):\(id):\(batch)", req: req) else { return }
+            guard !owners.isEmpty || !followers.isEmpty, try await claim("highlights:\(recording):\(id):\(batch)", req: req) else { return }
             let fixture = [match.homeBlanket?.name, match.awayBlanket?.name].compactMap { $0 }.joined(separator: " – ")
+            let tokens = try await NotificationStream.recipients(owners, followers: followers, title: "Neue Highlights",
+                body: fixture.isEmpty ? "Neue Spiel-Highlights sind verfügbar." : "\(fixture) · Neue Highlights sind verfügbar.",
+                data: ["type": "match.highlights", "matchId": id.uuidString, "path": "/match/\(id)?tab=highlights"], req: req)
             await AccountNotice.push(tokens, title: "Neue Highlights", body: fixture.isEmpty ? "Neue Spiel-Highlights sind verfügbar." : "\(fixture) · Neue Highlights sind verfügbar.",
                 data: ["type": "match.highlights", "matchId": id.uuidString, "path": "/match/\(id)?tab=highlights"], req: req)
         } catch { req.logger.warning("Highlight notification failed: \(error)") }
@@ -92,8 +94,9 @@ enum ContentNotice {
                 if !sides.isEmpty { group.filter(\.$id ~~ sides) }
             }.all()
             let ids = teams.compactMap(\.id)
-            var tokens = Set(try await MatchPushNotifier.recipientTokens(matchId: match?.id,
-                teamIds: match == nil ? ids : sides, leagueId: league, playerIds: [], on: req.db))
+            var owners = Set<UUID>()
+            let followers = try await MatchPushNotifier.followerIDs(matchId: match?.id,
+                teamIds: match == nil ? ids : sides, leagueId: league, playerIds: [], on: req.db)
             if !ids.isEmpty {
                 let roster = try await Player.query(on: req.db).filter(\.$team.$id ~~ ids)
                     .filter(\.$frozenHistoryTargetID == nil).all()
@@ -103,8 +106,9 @@ enum ContentNotice {
                     group.group(.and) { $0.filter(\.$type == .player).filter(\.$id ~~ players) }
                     group.group(.and) { $0.filter(\.$type == .team).filter(\.$id ~~ managers) }
                 }.all(\.$id)
-                tokens.formUnion(try await AccountNotice.tokens(Set(users.compactMap { $0 }), req: req))
+                owners.formUnion(users.compactMap { $0 })
             }
+            let tokens = try await NotificationStream.recipients(owners, followers: followers, title: title, body: body, data: data, req: req)
             await AccountNotice.push(tokens, title: title, body: body, data: data, req: req)
         } catch { req.logger.warning("Publication notification failed: \(error)") }
     }

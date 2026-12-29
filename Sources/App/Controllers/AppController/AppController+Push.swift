@@ -269,16 +269,17 @@ extension AppController {
         throw Abort(.badRequest, reason: "Invalid player UUID in targetId.")
       }
       guard let owner = await AccountNotice.player(uuid, req: req)?.id else { throw Abort(.notFound) }
-      tokens = Array(try await AccountNotice.tokens([owner], req: req))
+      tokens = Array(try await NotificationStream.recipients([owner], title: body.title, body: body.body, data: body.data ?? [:], req: req))
 
     case .team:
       guard let uuid = UUID(uuidString: body.targetId) else {
         throw Abort(.badRequest, reason: "Invalid team UUID in targetId.")
       }
       guard let owner = await AccountNotice.team(uuid, req: req)?.id else { throw Abort(.notFound) }
-      tokens = Array(try await AccountNotice.tokens([owner], req: req))
+      tokens = Array(try await NotificationStream.recipients([owner], title: body.title, body: body.body, data: body.data ?? [:], req: req))
     }
 
+    guard !tokens.isEmpty else { return .ok }
     try await ExpoPushService.send(
       to: tokens,
       title: body.title,
@@ -342,6 +343,8 @@ extension AppController {
       data.merge(PushDataBuilder.broadcast(path: body.path)) { _, canonical in canonical }
     }
 
+    tokens = try await NotificationStream.broadcast(tokens, title: body.title, body: body.body, data: data, req: req)
+    guard !tokens.isEmpty else { return .ok }
     try await ExpoPushService.send(
       to: tokens,
       title: body.title,

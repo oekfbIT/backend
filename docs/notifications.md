@@ -43,3 +43,12 @@ The Expo app suppresses native foreground banners and sound. Its top card shows 
 - Publish both backend and mobile changes. No template reimport or new database migration is needed. Keep SMTP, Expo project credentials and the existing email action secret configured. See [email actions](email-action-links.md).
 
 Most new delivery attempts are best effort after persistence. Failed notifications do not undo a decision or payment. Existing recovery and payment jobs keep their own retry policies. The live Expo service, mail client, network connectivity, permissions and account session determine final delivery.
+
+## Mobile notification stream
+
+Deploy the backend before the Expo update. MongoDB creates `notification_stream` on first write. Each authenticated account and each guest follow credential has its own record. The app combines the current team, player, admin, referee and follow records in reverse chronological order using event IDs to remove duplicates. The server keeps 100 recent events per record. The player feed also includes up to 100 existing player inbox messages. Earlier Expo deliveries have no per-user history to import.
+
+- `GET /app/follow/notifications` uses a bearer token or the existing guest follow credential. The optional query `view=badge` returns unread IDs and `view=preferences` returns muted categories.
+- `POST /app/follow/notifications` accepts a `seen` Unix timestamp in seconds or a `muted` array. The read cursor only moves forward. Opening the stream marks the loaded events seen without changing conversation read receipts.
+- The master push switch controls `all`. Individual choices are `messages`, `matches`, `team`, `finance`, `discipline` and `news`. Settings apply to currently connected sources. Account changes also affect other devices using that account.
+- Private events and follow events are recorded independently of push permission. Public broadcasts map the selected devices to their live account bindings. Raw token sends and test pushes are delivery diagnostics outside the stream. Local kickoff reminders keep their own per-match switches. Email delivery is unchanged.

@@ -1,7 +1,31 @@
+import MongoKitten
 import XCTest
 @testable import App
 
 final class NotificationTests: XCTestCase {
+    func testStoredNotificationPreservesRouteAndPreferences() throws {
+        let item = NotificationStream.Entry(id: "a", at: 123.5, title: "Test", body: "Body",
+                                            data: ["matchId": "123", "type": "follow.match.updated"])
+        let document: Document = ["items": [try BSONEncoder().encode(item)], "muted": ["matches"], "seen": 123.0]
+        let state = try BSONDecoder().decode(NotificationStream.State.self, from: document)
+        XCTAssertEqual(state.items?.first?.data["matchId"], "123")
+        XCTAssertEqual(state.muted, ["matches"])
+        XCTAssertEqual(state.seen, 123)
+    }
+
+    func testStreamCategories() {
+        for (category, types) in [
+            "messages": ["team-chat.message", "conversation.message", "fixture.issue"],
+            "matches": ["follow.match.updated", "match.assignment", "match.highlights", "postpone.request.created"],
+            "team": ["transfer.request", "recruiting.application", "player.eligibility", "squad.updated"],
+            "discipline": ["player.discipline", "discipline.case"],
+            "finance": ["finance.updated", "player.payment"],
+            "news": ["news.open", "story", "broadcast"]
+        ] {
+            for type in types { XCTAssertEqual(NotificationStream.category(type), category, type) }
+        }
+    }
+
     func testHighlightTagsUseStableEventAndMatchSide() {
         let home = UUID(), away = UUID(), player = UUID(), recording = UUID()
         let match = Match(id: UUID(), details: MatchDetails(gameday: 1), homeTeamId: home, awayTeamId: away,

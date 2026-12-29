@@ -45,8 +45,7 @@ extension TeamChat {
         guard !recipients.isEmpty else { return }
         let ids = recipients.map(\.id) + [member.user]
         let devices = try await store(req).collection(pushDevices).find(["user": ["$in": ids] as Document], as: PushDevice.self).allResults().get()
-        guard !devices.isEmpty else { return }
-        let sessions = try await Token.query(on: req.db).filter(\.$id ~~ Array(Set(devices.map(\.session)))).all()
+        let sessions = devices.isEmpty ? [] : try await Token.query(on: req.db).filter(\.$id ~~ Array(Set(devices.map(\.session)))).all()
         let valid = Dictionary(uniqueKeysWithValues: sessions.filter(\.isValid).compactMap { session in session.id.map { ($0, session.$user.id) } })
         let active = devices.filter { valid[$0.session] == $0.user }
         var notified = Set(active.filter { $0.user.uuidString == member.user }.map(\.token))
@@ -58,11 +57,13 @@ extension TeamChat {
         ] {
             for management in [false, true] {
                 let users = Set(group.filter { $0.management == management }.map(\.id))
-                let tokens = active.filter { users.contains($0.user.uuidString) && notified.insert($0.token).inserted }.map(\.token)
+                let data = ["type": "team-chat.message", "path": "/team-chat/\(member.team)?player=\(!management)",
+                            "teamId": member.team.uuidString, "player": management ? "false" : "true"]
+                let allowed = await NotificationStream.record(Set(users.map { "account:" + $0 }),
+                    title: "Teamchat", body: body, data: data, req: req)
+                let tokens = active.filter { allowed.contains(NotificationStream.account($0.user)) && notified.insert($0.token).inserted }.map(\.token)
                 guard !tokens.isEmpty else { continue }
-                _ = try await ExpoPushService.send(to: tokens, title: "Teamchat", body: body, data: [
-                    "type": "team-chat.message", "path": "/team-chat/\(member.team)?player=\(!management)", "teamId": member.team.uuidString, "player": management ? "false" : "true"
-                ], req: req)
+                _ = try await ExpoPushService.send(to: tokens, title: "Teamchat", body: body, data: data, req: req)
             }
         }
     }

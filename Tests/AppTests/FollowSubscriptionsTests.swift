@@ -15,6 +15,54 @@ final class FollowSubscriptionsTests: XCTestCase {
         let isActive = true
     }
 
+    func testNotificationStreamIsolationAndMute() async throws {
+        guard let port = Environment.get("FOLLOW_TEST_MONGO_PORT").flatMap(UInt16.init) else {
+            throw XCTSkip("Requires isolated MongoDB through FOLLOW_TEST_MONGO_PORT.")
+        }
+        let app = Application(.testing)
+        let dbName = "stream_" + UUID().uuidString
+        try app.databases.use(.mongo(connectionString: "mongodb://127.0.0.1:\(port)/\(dbName)"), as: .mongo)
+        let database = try XCTUnwrap(app.db as? MongoDatabaseRepresentable).raw
+        defer { try? database.drop().wait(); app.shutdown() }
+        app.middleware.use(ErrorMiddleware.default(environment: .testing))
+        AppController(path: "app").setupFollowRoutes(on: app.grouped("app"))
+        let path = "app/follow/notifications"
+        let guest = UUID().uuidString
+        let headers: HTTPHeaders = ["X-Follow-Guest": guest]
+        let owner = "guest:" + guest
+        let other = "guest:" + UUID().uuidString
+        let req = Request(application: app, on: app.eventLoopGroup.next())
+        let response = try await app.sendRequest(.POST, path, headers: headers) {
+            try $0.content.encode(NotificationStream.Change(muted: ["matches"], seen: nil))
+        }
+        XCTAssertEqual(response.status, .noContent)
+        let allowed = await NotificationStream.record([owner, other], title: "Game", body: "Goal",
+            data: ["type": "follow.match.updated"], req: req)
+        XCTAssertEqual(allowed, [other])
+        let news = await NotificationStream.record([owner], title: "News", body: "Story", data: ["type": "story"], req: req)
+        XCTAssertEqual(news, [owner])
+        let feed = try await app.sendRequest(.GET, path, headers: headers)
+        let state = try feed.content.decode(NotificationStream.State.self)
+        XCTAssertEqual(state.items?.map(\.title), ["Game", "News"])
+        let badge = try await app.sendRequest(.GET, path + "?view=badge", headers: headers)
+        let summary = try badge.content.decode(NotificationStream.State.self)
+        XCTAssertEqual(summary.unread, state.items?.map(\.id))
+        XCTAssertNil(summary.items)
+        let second = try await NotificationStream.load(other, req)
+        XCTAssertEqual(second.items?.count, 1)
+        XCTAssertEqual(second.items?.first?.id, state.items?.first?.id)
+        for cursor in [100.0, 50.0] {
+            _ = try await app.sendRequest(.POST, path, headers: headers) {
+                try $0.content.encode(NotificationStream.Change(muted: nil, seen: cursor))
+            }
+        }
+        let read = try await NotificationStream.load(owner, req)
+        XCTAssertEqual(read.seen, 100)
+        XCTAssertEqual(read.muted, ["matches"])
+        let invalid = try await app.sendRequest(.GET, path, headers: ["Authorization": "Bearer expired", "X-Follow-Guest": guest])
+        XCTAssertEqual(invalid.status, .unauthorized)
+    }
+
     func testOwnershipExpiryAndRecipientDeduplication() async throws {
         guard let port = Environment.get("FOLLOW_TEST_MONGO_PORT").flatMap(UInt16.init) else {
             throw XCTSkip("Requires isolated MongoDB through FOLLOW_TEST_MONGO_PORT.")

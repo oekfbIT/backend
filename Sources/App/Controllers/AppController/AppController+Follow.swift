@@ -35,6 +35,12 @@ extension AppController {
 
     func setupFollowRoutes(on route: RoutesBuilder) {
         let follow = route.grouped("follow").grouped(Token.authenticator(), ProtectedResponseMiddleware())
+        follow.get("notifications") { req async throws -> NotificationStream.State in
+            try await NotificationStream.load(self.followOwner(req), req)
+        }
+        follow.post("notifications") { req async throws -> HTTPStatus in
+            try await NotificationStream.update(self.followOwner(req), req)
+        }
         follow.get("sounds") { req async throws -> TeamChat.SoundPreference in
             let owner = try self.followOwner(req)
             guard owner.hasPrefix("guest:") else { throw Abort(.forbidden) }
