@@ -181,7 +181,12 @@ enum TeamStatisticsService {
         let rows: EventLoopFuture<[TableItem]> = seasons.all(\.$id).and(teamsF).flatMap { ids, teams in
             guard !ids.isEmpty else { return db.eventLoop.makeSucceededFuture(table(teams: teams, matches: [])) }
             return Match.query(on: db).filter(\.$season.$id ~~ ids).all()
-                .map { table(teams: teams, matches: $0) }
+                .map { matches in
+                    guard primaryOnly, ids.count == 1,
+                          let day = matches.filter({ countsAsResult($0) }).map({ $0.details.gameday }).max()
+                    else { return table(teams: teams, matches: matches) }
+                    return matchdayTable(teams: teams, matches: matches, day: day)
+                }
         }
         return rows.and(League.find(leagueID, on: db)).map { items, league in
             items.map { item in
