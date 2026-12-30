@@ -26,6 +26,11 @@ enum TeamChat {
         let detail: String?
         let image: String?
 
+        func messageID(for member: Member) -> String {
+            let item = UUID(uuidString: id)?.uuidString ?? id
+            return "\(TeamChat.key(member)):share:\(kind.rawValue):\(item)"
+        }
+
         func validate() throws {
             guard (1...128).contains(id.utf8.count),
                   id.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }),
@@ -78,7 +83,7 @@ enum TeamChat {
         var share: Share? = nil
     }
     struct Snapshot: Content { let me: String; let messages: [MessageView]; let typing: [String]; let unread: Int; let hasOlder: Bool; let online: Int; let teamName: String; let teamLogo: String }
-    struct Status: Content { let enabled: Bool; let unread: Int }
+    struct Status: Content { let enabled: Bool; let unread: Int; var sent: Bool? = nil; var destination: String? = nil }
     struct Media: Content { let id: String; let name: String; let type: String; let size: Int }
     struct Upload: Content { let name: String; let type: String; let base64: String }
     struct Participant: Content { let id: String; let name: String; let image: String?; let online: Bool; let management: Bool }
@@ -227,8 +232,22 @@ enum TeamChat {
         query["created"] = ["$gt": last] as Document
         return try await store.collection(messages).count(query).get()
     }
+    // Include messages posted before shares had deterministic IDs.
+    static func alreadyShared(_ share: Share, by m: Member, req: Request) async throws -> Bool {
+        let ids = UUID(uuidString: share.id).map { [$0.uuidString, $0.uuidString.lowercased()] } ?? [share.id]
+        let filter: Document = ["team": m.team.uuidString, "sender": m.user,
+            "share.kind": share.kind.rawValue, "share.id": ["$in": ids] as Document]
+        return try await store(req).collection(messages).findOne(filter).get() != nil
+    }
     @Sendable static func status(_ req: Request) async throws -> Status {
         let m = try await member(req, requireEnabled: false)
+        if enabled, let kind = req.query[String.self, at: "kind"].flatMap(Share.Kind.init(rawValue:)),
+           let id = req.query[String.self, at: "item"] {
+            let share = Share(kind: kind, id: id, detail: nil, image: nil)
+            try share.validate()
+            return try await Status(enabled: true, unread: unread(m, req: req),
+                                    sent: alreadyShared(share, by: m, req: req), destination: key(m))
+        }
         return try await Status(enabled: enabled, unread: enabled ? unread(m, req: req) : 0)
     }
     @Sendable static func snapshot(_ req: Request) async throws -> Snapshot {
@@ -286,12 +305,13 @@ enum TeamChat {
         let text = input.text.trimmingCharacters(in: .whitespacesAndNewlines)
         let options = input.options?.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
         guard (!text.isEmpty || input.attachment != nil), text.count <= 4000, options.map({ (2...8).contains($0.count) && Set($0).count == $0.count && $0.allSatisfy { (1...120).contains($0.count) } }) ?? true else { throw Abort(.badRequest) }
-        let id = "\(m.team.uuidString):\(m.user):\(input.id.uuidString)"
+        let id = input.share?.messageID(for: m) ?? "\(m.team.uuidString):\(m.user):\(input.id.uuidString)"
         var entry = Entry(_id: id, team: m.team.uuidString, sender: m.user, name: m.name, image: m.image, text: text, options: options, created: Date())
         if let share = input.share {
             guard !text.isEmpty, text.count <= 300, options == nil, input.attachment == nil,
                   input.appointment == nil, input.poll == nil else { throw Abort(.badRequest) }
             try share.validate()
+            if try await alreadyShared(share, by: m, req: req) { return .noContent }
             entry.share = share
         }
         if let appointment = input.appointment {

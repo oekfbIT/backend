@@ -5,6 +5,17 @@ import MongoKitten
 import XCTVapor
 
 final class TeamChatTests: XCTestCase {
+    func testShareIdentity() {
+        let sender = TeamChat.Member(team: UUID(), user: "a", name: "A", image: nil)
+        let item = UUID().uuidString
+        let share = TeamChat.Share(kind: .match, id: item, detail: nil, image: nil)
+        let key = share.messageID(for: sender)
+        XCTAssertEqual(key, TeamChat.Share(kind: .match, id: item.lowercased(), detail: "Final", image: nil).messageID(for: sender))
+        XCTAssertNotEqual(key, TeamChat.Share(kind: .highlight, id: item, detail: nil, image: nil).messageID(for: sender))
+        XCTAssertNotEqual(key, share.messageID(for: .init(team: sender.team, user: "b", name: "B", image: nil)))
+        XCTAssertNotEqual(key, share.messageID(for: .init(team: UUID(), user: sender.user, name: "A", image: nil)))
+    }
+
     func testSharedDestinations() throws {
         for kind in ["news", "player", "team", "match", "league", "highlight"] {
             let data = Data(#"{"id":"12345678-1234-1234-1234-123456789012","text":"Title","share":{"kind":"\#(kind)","id":"abc-123"}}"#.utf8)
@@ -213,6 +224,17 @@ final class TeamChatTests: XCTestCase {
         req.auth.login(manager)
         let departedView = try await TeamChat.snapshot(req)
         XCTAssertEqual(departedView.typing, [])
+
+        let shared = TeamChat.Share(kind: .team, id: teamID.uuidString, detail: nil, image: nil)
+        for _ in 0..<2 {
+            try req.content.encode(TeamChat.Send(id: UUID(), text: "Team", options: nil, share: shared))
+            _ = try await TeamChat.send(req)
+        }
+        let shares = try await TeamChat.snapshot(req).messages.filter { $0.share?.id == shared.id }
+        XCTAssertEqual(shares.count, 1)
+        req.url.query = "kind=team&item=" + shared.id
+        let sentStatus = try await TeamChat.status(req)
+        XCTAssertEqual(sentStatus.sent, true)
         setenv("TEAM_CHAT_ENABLED", "false", 1)
         do { _ = try await TeamChat.snapshot(req); XCTFail("Disabled chat must reject access") }
         catch let abort as Abort { XCTAssertEqual(abort.status, .serviceUnavailable) }
