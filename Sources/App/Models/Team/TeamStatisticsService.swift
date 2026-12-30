@@ -178,10 +178,18 @@ enum TeamStatisticsService {
         var seasons = Season.query(on: db).filter(\.$league.$id == leagueID)
         if primaryOnly { seasons = seasons.filter(\.$primary == true) }
         let teamsF = Team.query(on: db).filter(\.$league.$id == leagueID).all()
-        return seasons.all(\.$id).and(teamsF).flatMap { ids, teams in
+        let rows: EventLoopFuture<[TableItem]> = seasons.all(\.$id).and(teamsF).flatMap { ids, teams in
             guard !ids.isEmpty else { return db.eventLoop.makeSucceededFuture(table(teams: teams, matches: [])) }
             return Match.query(on: db).filter(\.$season.$id ~~ ids).all()
                 .map { table(teams: teams, matches: $0) }
+        }
+        return rows.and(League.find(leagueID, on: db)).map { items, league in
+            items.map { item in
+                var row = item
+                row.promotionPlaces = league?.promotionPlaces ?? 3
+                row.relegationPlaces = league?.relegationPlaces ?? 2
+                return row
+            }
         }
     }
 }

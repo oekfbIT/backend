@@ -447,6 +447,8 @@ struct TableItem: Codable, Content {
     var against: Int
     var difference: Int
     var form: [FormItem]
+    var promotionPlaces: Int? = nil
+    var relegationPlaces: Int? = nil
     var rankChange: Int? = nil
 }
 

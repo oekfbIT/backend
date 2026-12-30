@@ -71,7 +71,8 @@ let app_migrations: [Migration] = [
     PlayerDepartureMigration(),
     TeamChatIndexes(),
     TeamInventoryIndexes(),
-    SeasonBreakMigration()
+    SeasonBreakMigration(),
+    LeaguePlacesMigration()
 ]
 
 struct UserMigration { }

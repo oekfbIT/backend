@@ -382,7 +382,7 @@ final class SeasonRulesTests: XCTestCase {
         try app.databases.use(.mongo(connectionString: "mongodb://127.0.0.1:\(port)/oekfb_recruiting_\(UUID())"), as: .mongo)
         defer { try? (app.db as? MongoDatabaseRepresentable)?.raw.drop().wait(); app.shutdown() }
         let oldRollout = Environment.get("PLAYER_SELF_SERVICE_TRANSFERS_ENABLED")
-        setenv("PLAYER_SELF_SERVICE_TRANSFERS_ENABLED", "true", 1)
+        setenv("PLAYER_SELF_SERVICE_TRANSFERS_ENABLED", "false", 1)
         defer {
             if let oldRollout { setenv("PLAYER_SELF_SERVICE_TRANSFERS_ENABLED", oldRollout, 1) }
             else { unsetenv("PLAYER_SELF_SERVICE_TRANSFERS_ENABLED") }
@@ -392,6 +392,7 @@ final class SeasonRulesTests: XCTestCase {
             .create(on: app.db)
         let origin = makeTeam(leagueID: league, name: "Old Team")
         let team = makeTeam(leagueID: league, name: "Recruiting Team")
+        team.coverimg = "https://example.org/team.jpg"
         let manager = User(id: UUID(), userID: "manager", type: .team, firstName: "Team", lastName: "Manager", email: "manager@example.com", passwordHash: "hash")
         team.$user.id = manager.id
         try await origin.create(on: app.db)
@@ -423,13 +424,18 @@ final class SeasonRulesTests: XCTestCase {
         req.auth.login(account)
         let market = try await Recruiting.market(req)
         XCTAssertFalse(market.transferOpen)
+        XCTAssertFalse(market.applicationsEnabled)
         XCTAssertFalse(market.transferable)
         XCTAssertEqual(market.clubs.count, 6)
+        XCTAssertEqual(market.clubs.first { $0.id == teamID.uuidString }?.coverimg, team.coverimg)
+        XCTAssertTrue(market.clubs.filter { otherIDs.contains(UUID(uuidString: $0.id)!) }.allSatisfy { $0.coverimg == team.coverimg })
         XCTAssertEqual(market.clubs.filter(\.profile.open).map(\.id), [teamID.uuidString])
         try req.content.encode(Recruiting.Apply(note: "Ich möchte mitspielen."))
         do { _ = try await Recruiting.apply(req); XCTFail("Closed window must block new applications") }
         catch let abort as Abort { XCTAssertEqual(abort.status, .forbidden) }
         try await SeasonTransfers.setOpen(true, on: app.db)
+        let openMarket = try await Recruiting.market(req)
+        XCTAssertTrue(openMarket.applicationsEnabled)
         _ = try await Recruiting.apply(req)
         _ = try await Recruiting.apply(req)
         for otherID in otherIDs {
@@ -459,6 +465,7 @@ final class SeasonRulesTests: XCTestCase {
         let inbox = try await Recruiting.settings(req)
         XCTAssertEqual(inbox.applications.count, 1)
         XCTAssertFalse(inbox.transferOpen)
+        XCTAssertFalse(inbox.transfersEnabled)
         req.parameters.set("id", to: try XCTUnwrap(inbox.applications.first?.id))
         do { _ = try await Recruiting.accept(req); XCTFail("Closed window must block acceptance") }
         catch let abort as Abort { XCTAssertEqual(abort.status, .forbidden) }
@@ -466,6 +473,8 @@ final class SeasonRulesTests: XCTestCase {
         XCTAssertEqual(unchanged?.$team.id, origin.id)
 
         try await SeasonTransfers.setOpen(true, on: app.db)
+        let openInbox = try await Recruiting.settings(req)
+        XCTAssertTrue(openInbox.transfersEnabled)
         _ = try await Recruiting.accept(req)
         _ = try await Recruiting.accept(req)
         let moved = try await Player.find(playerID, on: app.db)

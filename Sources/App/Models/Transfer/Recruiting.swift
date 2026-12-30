@@ -16,6 +16,7 @@ enum Recruiting {
         let id: String
         let name: String
         let logo: String
+        let coverimg: String
         let profile: Profile
         let leagueID: UUID?
         let leagueName: String?
@@ -93,8 +94,9 @@ enum Recruiting {
         let id = try team.requireID().uuidString
         let rows = try await DisciplineService(db: req.db).collection(applications).find(["team": id], as: Application.self)
             .sort(["created": -1]).limit(100).allResults().get()
-        return try await Settings(profile: profile(id, on: req.db), transferOpen: SeasonTransfers.isOpen(on: req.db),
-            transfersEnabled: PlayerTransferRollout.enabled, applications: rows.map {
+        let open = try await SeasonTransfers.isOpen(on: req.db)
+        return try await Settings(profile: profile(id, on: req.db), transferOpen: open,
+            transfersEnabled: open, applications: rows.map {
                 ApplicationView(id: $0._id, player: $0.player, playerName: $0.playerName, playerImage: $0.playerImage,
                                 note: $0.note, created: $0.created, status: $0.status)
             })
@@ -121,10 +123,21 @@ enum Recruiting {
         let candidates = try await store.collection(profiles).find().allResults().get()
         let teams = try await Team.query(on: req.db).with(\.$league).sort(\.$teamName).all()
         let byID = Dictionary(uniqueKeysWithValues: candidates.compactMap { row in (row["_id"] as? String).map { ($0, row) } })
+        // Match resolvedCoverImage without querying once per market entry.
+        var ownerPhotos: [UUID: (id: String, url: String)] = [:]
+        for team in teams {
+            guard let owner = team.$user.id, let id = team.id?.uuidString,
+                  let photo = team.coverimg?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !photo.isEmpty else { continue }
+            if let current = ownerPhotos[owner], current.id <= id { continue }
+            ownerPhotos[owner] = (id, photo)
+        }
         let clubs = try teams.map { team -> Club in
             let id = try team.requireID().uuidString
             let profile = try byID[id].map { try BSONDecoder().decode(Profile.self, from: $0) } ?? Profile(open: false)
-            return Club(id: id, name: team.teamName, logo: team.logo, profile: profile,
+            let photo = team.coverimg?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let cover = photo.isEmpty ? team.$user.id.flatMap { ownerPhotos[$0]?.url } ?? "" : photo
+            return Club(id: id, name: team.teamName, logo: team.logo, coverimg: cover, profile: profile,
                         leagueID: team.$league.id, leagueName: team.league?.name)
         }
         let history = try await store.collection(applications).find(["player": try player.requireID().uuidString], as: Application.self)
@@ -136,12 +149,11 @@ enum Recruiting {
         let open = try await SeasonTransfers.isOpen(on: req.db)
         let transferable = open ? try await SeasonTransfers.profileStatus(for: player, windowOpen: true, on: req.db).transferable : false
         return Market(clubs: clubs, applications: records,
-                      applicationsEnabled: PlayerTransferRollout.enabled && transferable,
+                      applicationsEnabled: transferable,
                       transferable: transferable, transferOpen: open, currentTeam: player.$team.id?.uuidString)
     }
 
     @Sendable static func apply(_ req: Request) async throws -> HTTPStatus {
-        try PlayerTransferRollout.requireEnabled()
         let (_, owner) = try await PlayerAccounts.owner(req)
         let playerID = try owner.requireID()
         let target = try req.parameters.require("teamId", as: UUID.self)
@@ -214,7 +226,6 @@ enum Recruiting {
     }
 
     @Sendable static func accept(_ req: Request) async throws -> HTTPStatus {
-        try PlayerTransferRollout.requireEnabled()
         let teamID = try req.parameters.require("teamId", as: UUID.self)
         let team = try await ApplicationAccess.requireTeam(teamID, req: req)
         let id = try req.parameters.require("id")

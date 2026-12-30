@@ -43,6 +43,47 @@ enum LeagueCategory: String, Codable {
     case challenger
 }
 
+// Provisional homepage defaults, overridden in Pulse for each league.
+struct LeaguePlacesMigration: Migration {
+    func prepare(on database: Database) -> EventLoopFuture<Void> {
+        database.schema(League.schema)
+            .field("promotion_places", .int)
+            .field("relegation_places", .int)
+            .update()
+            .flatMap {
+                League.query(on: database)
+                    .filter(\.$promotionPlaces == nil)
+                    .set(\.$promotionPlaces, to: 3)
+                    .update()
+            }
+            .flatMap {
+                League.query(on: database)
+                    .filter(\.$relegationPlaces == nil)
+                    .set(\.$relegationPlaces, to: 2)
+                    .update()
+            }
+    }
+
+    func revert(on database: Database) -> EventLoopFuture<Void> {
+        database.schema(League.schema)
+            .deleteField("promotion_places")
+            .deleteField("relegation_places")
+            .update()
+    }
+}
+
+extension League {
+    func configurePlaces(up: Int?, down: Int?, size: Int) throws {
+        let u = up ?? promotionPlaces ?? 3
+        let d = down ?? relegationPlaces ?? 2
+        guard u >= 0, d >= 0, u <= size, d <= size - u else {
+            throw Abort(.badRequest, reason: "Auf- und Abstiegsplätze müssen in die Liga passen und dürfen sich nicht überschneiden.")
+        }
+        promotionPlaces = u
+        relegationPlaces = d
+    }
+}
+
 // MARK: - League Model Extension
 
 extension League {
@@ -66,6 +107,9 @@ final class League: Model, Content, Codable {
 
     @ID(custom: FieldKeys.id) var id: UUID?
     @OptionalField(key: FieldKeys.state) var state: Bundesland?
+
+    @OptionalField(key: "promotion_places") var promotionPlaces: Int?
+    @OptionalField(key: "relegation_places") var relegationPlaces: Int?
 
     @OptionalField(key: FieldKeys.code) var code: String?
     @OptionalField(key: FieldKeys.logo) var logo: String?

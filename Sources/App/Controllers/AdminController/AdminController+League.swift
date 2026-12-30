@@ -66,6 +66,8 @@ extension AdminController {
         let state: Bundesland
         let logo: String?
         let category: LeagueCategory?
+        let promotionPlaces: Int?
+        let relegationPlaces: Int?
     }
 
     /// Patch-style updates: send only what you want to change.
@@ -79,6 +81,8 @@ extension AdminController {
         let teamcount: Int?
         let visibility: Bool?
         let category: LeagueCategory?
+        let promotionPlaces: Int?
+        let relegationPlaces: Int?
         let name: String?
     }
 
@@ -160,6 +164,7 @@ extension AdminController {
             category: body.category ?? .major
         )
 
+        try league.configurePlaces(up: body.promotionPlaces, down: body.relegationPlaces, size: league.teamcount ?? 14)
         // Keep nameLower consistent
         league.nameLower = trimmedName.lowercased()
 
@@ -187,6 +192,12 @@ extension AdminController {
         if let teamcount = patch.teamcount { league.teamcount = teamcount }
         if let visibility = patch.visibility { league.visibility = visibility }
         if let category = patch.category { league.category = category }
+
+        if patch.promotionPlaces != nil || patch.relegationPlaces != nil {
+            let count = try await league.$teams.query(on: req.db).count()
+            try league.configurePlaces(up: patch.promotionPlaces, down: patch.relegationPlaces,
+                                       size: count > 0 ? count : (league.teamcount ?? 14))
+        }
 
         if let name = patch.name {
             let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
