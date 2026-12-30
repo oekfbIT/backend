@@ -61,11 +61,11 @@ enum AccountCenter {
             ])
             return .created
         }
-        if player {
-            center.patch("password") { req async throws -> HTTPStatus in
-                _ = try await PlayerAccounts.owner(req)
-                return try await AppController(path: "app").updateAccountPassword(req: req)
-            }
+        center.post("code") { req async throws -> HTTPStatus in
+            try await AccountOTP.handle(req, player: player, confirm: false)
+        }
+        center.post("confirm") { req async throws -> HTTPStatus in
+            try await AccountOTP.handle(req, player: player, confirm: true)
         }
     }
 

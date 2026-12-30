@@ -370,6 +370,7 @@ enum PlayerAccounts {
             document = nil
         }
         let (link, player, tokenDigest) = try await pending(req, token: input.token)
+        guard !link.change else { throw invalid }
         if !link.change { try await requireUniqueLogin(player, reviewed: link.reviewedRecovery == true, on: req.db) }
         try await available(link.address, req: req)
         let user: User
@@ -445,11 +446,11 @@ enum PlayerAccounts {
 
     @Sendable
     static func update(_ req: Request) async throws -> HTTPStatus {
-        let (user, player) = try await owner(req)
+        let (user, _) = try await owner(req)
         let input = try req.content.decode(Contact.self)
         let email = try address(input.email)
         user.tel = try phone(input.phone)
-        if email != user.email { try await send(req, player: player, email: email, change: true) }
+        guard email == user.email else { throw Abort(.forbidden, reason: "Bestätigungscode erforderlich.") }
         try await user.update(on: req.db)
         return .noContent
     }
