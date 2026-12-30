@@ -82,6 +82,21 @@ def fit_font(draw, text, width, name, size, minimum=24):
     return font(name, size)
 
 
+def draw_label(draw, position, text, width, face, size, minimum=24, **style):
+    text = ' '.join(text.split())
+    fitted = fit_font(draw, text, width, face, size, minimum)
+    if draw.textlength(text, font=fitted) > width:
+        low, high = 0, len(text)
+        while low < high:
+            mid = (low + high + 1) // 2
+            if draw.textlength(text[:mid] + '…', font=fitted) <= width:
+                low = mid
+            else:
+                high = mid - 1
+        text = text[:low].rstrip() + '…'
+    draw.text(position, text, font=fitted, **style)
+
+
 def contain(canvas, image, box):
     if image is None:
         return
@@ -100,7 +115,7 @@ def crest(canvas, image, team, cx):
         initials = ''.join(word[0] for word in team.split() if word)[:3].upper() or '–'
         draw.text((cx, y + size // 2), initials, font=fit_font(draw, initials, 105, 'Bold', 46), fill='#111114', anchor='mm')
     team = team.upper()
-    draw.text((cx, 437), team, font=fit_font(draw, team, 295, 'Bold', 38, 21), fill=WHITE, anchor='mm', stroke_width=2, stroke_fill='#171719')
+    draw_label(draw, (cx, 437), team, 295, 'Bold', 38, 21, fill=WHITE, anchor='mm', stroke_width=2, stroke_fill='#171719')
 
 
 def name_lines(draw, name, width):
@@ -188,13 +203,13 @@ def overlay(meta, images, score, changed):
         draw.rectangle((75, 1267, 85, 1320), fill=RED)
         draw.text((101, 1294), f'{minute}′', font=font('Bold', 56), fill=WHITE, anchor='lm')
     event = ('EIGENTOR' if german else 'OWN GOAL') if meta.get('ownGoal') else ('TOR!' if german else 'GOAL!')
-    draw.text((70, 1394), event, font=fit_font(draw, event, name_width, 'Black', 162, 85), fill=RED, anchor='lm')
+    draw_label(draw, (70, 1394), event, name_width, 'Black', 162, 85, fill=RED, anchor='lm')
     lines = name_lines(draw, meta.get('playerName') or '', name_width)
     for i, line in enumerate(lines):
-        draw.text((77, 1510 + i * 70), line, font=fit_font(draw, line, name_width, 'Display-ExtraBold', 68, 34), fill=WHITE, anchor='lm')
+        draw_label(draw, (77, 1510 + i * 70), line, name_width, 'Display-ExtraBold', 68, 34, fill=WHITE, anchor='lm')
     team = meta.get('teamName') or ''
     if team:
-        draw.text((79, 1510 + max(len(lines), 1) * 70 + 12), team, font=fit_font(draw, team, name_width, 'Regular', 32), fill=MUTED, anchor='lm')
+        draw_label(draw, (79, 1510 + max(len(lines), 1) * 70 + 12), team, name_width, 'Regular', 32, fill=MUTED, anchor='lm')
     return canvas
 
 

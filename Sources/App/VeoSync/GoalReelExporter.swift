@@ -294,7 +294,7 @@ extension VeoSyncController {
             }
         }
         guard let match = try await Match.query(on: req.db).filter(\.$id == job.matchID).with(\.$homeTeam).with(\.$awayTeam).first() else { throw Abort(.notFound) }
-        let options = GoalReelRequest(layout: .wide, language: "de", asynchronous: true, cropPosition: 50)
+        let options = GoalReelRequest(layout: .fill, language: "de", asynchronous: true, cropPosition: 50)
         let clips = try await MatchClip.query(on: req.db).filter(\.$matchID == job.matchID).filter(\.$type == "goal").sort(\.$eventSecond).all()
         var goals: [GoalReelMetadata] = []
         for clip in clips {
