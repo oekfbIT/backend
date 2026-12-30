@@ -36,6 +36,7 @@ extension TeamChat {
         let homeLineup: [FixturePlayer]
         let awayLineup: [FixturePlayer]
         let fixtureSuspendedPlayerIds: [UUID]
+        let viewerId: UUID?
         let joined: Bool
         let canJoin: Bool
         let restriction: String?
@@ -94,18 +95,20 @@ extension TeamChat {
         let jersey = [oppositeDress, ownDress, defaultDress]
             .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
             .first { !$0.isEmpty }
+        var viewerID: UUID?
         var joined = false
         var restriction: String?
         let isPlayer = try req.auth.require(User.self).type == .player
         if isPlayer {
             let player = try await PlayerAccounts.teamPlayer(req, teamID: m.team)
             let playerID = try player.requireID()
+            viewerID = playerID
             let lineup = isHome ? homeLineup : awayLineup
             joined = lineup.contains { $0.id == playerID }
-            if !joined {
-                if try await !selfManagedLineup(m.team, req: req) {
-                    restriction = "Die Mannschaftsleitung verwaltet die Aufstellung."
-                } else if lineup.count >= 12 {
+            if try await !selfManagedLineup(m.team, req: req) {
+                restriction = "Die Mannschaftsleitung verwaltet die Aufstellung."
+            } else if !joined {
+                if lineup.count >= 12 {
                     restriction = "Die Aufstellung ist voll."
                 } else {
                     do { try await PlayerAccounts.validateEntry(player, match: match, date: date, db: req.db) }
@@ -121,7 +124,12 @@ extension TeamChat {
             homeLineup: profiles.resolved(homeLineup, suspended: blocked).map(FixturePlayer.init),
             awayLineup: profiles.resolved(awayLineup, suspended: blocked).map(FixturePlayer.init),
             fixtureSuspendedPlayerIds: suspended,
-            joined: joined, canJoin: isPlayer && !joined && restriction == nil, restriction: restriction))
+            viewerId: viewerID, joined: joined, canJoin: isPlayer && !joined && restriction == nil, restriction: restriction))
+    }
+
+    @Sendable static func leaveNextMatch(_ req: Request) async throws -> HTTPStatus {
+        _ = try await member(req, requireEnabled: false, competition: true)
+        return try await PlayerAccounts.edit(req, number: nil)
     }
 
     @Sendable static func joinNextMatch(_ req: Request) async throws -> HTTPStatus {

@@ -133,6 +133,7 @@ enum TeamChat {
         group.get("appointments", use: joinedAppointments)
         group.get("appointments", ":message", use: appointmentDetails)
         group.get("next-match", use: nextMatch)
+        group.delete("next-match", ":id", "join", use: leaveNextMatch)
         group.post("next-match", ":id", "join", use: joinNextMatch)
         group.get("lineup-settings", use: lineupSettings)
         group.put("lineup-settings", use: updateLineupSettings)

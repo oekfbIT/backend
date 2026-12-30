@@ -168,6 +168,7 @@ extension AppController {
             assigned.post("yellowCard", use: addYellowCard)
             assigned.post("yellowRedCard", use: addYellowRedCard)
 
+            assigned.post("lineup", "swap", use: swapLineupPlayers)
             assigned.post("homeBlankett", "addPlayer", use: addPlayerToHomeBlankett)
             assigned.post("awayBlankett", "addPlayer", use: addPlayerToAwayBlankett)
 
@@ -421,6 +422,11 @@ extension AppController {
         guard let match = try await Match.find(matchId, on: req.db) else {
             throw Abort(.notFound, reason: "Match with ID \(matchId) not found.")
         }
+        if try req.auth.require(User.self).type == .team {
+            try ApplicationAccess.authorize(team: try await match.$homeTeam.get(on: req.db), req: req)
+            guard match.status == .pending else { throw Abort(.conflict) }
+        }
+
 
         guard match.status == .pending else {
             throw Abort(.conflict, reason: "Players can only be added to the lineup while the match is pending.")
@@ -498,6 +504,11 @@ extension AppController {
         guard let match = try await Match.find(matchId, on: req.db) else {
             throw Abort(.notFound, reason: "Match with ID \(matchId) not found.")
         }
+        if try req.auth.require(User.self).type == .team {
+            try ApplicationAccess.authorize(team: try await match.$awayTeam.get(on: req.db), req: req)
+            guard match.status == .pending else { throw Abort(.conflict) }
+        }
+
 
         guard match.status == .pending else {
             throw Abort(.conflict, reason: "Players can only be added to the lineup while the match is pending.")
@@ -570,6 +581,11 @@ extension AppController {
         guard let match = try await Match.find(matchId, on: req.db) else {
             throw Abort(.notFound, reason: "Match not found")
         }
+        if try req.auth.require(User.self).type == .team {
+            try ApplicationAccess.authorize(team: try await match.$homeTeam.get(on: req.db), req: req)
+            guard match.status == .pending else { throw Abort(.conflict) }
+        }
+
 
         guard let homeBlanket = match.homeBlanket else {
             throw Abort(.badRequest, reason: "Home blanket not found")
@@ -598,6 +614,11 @@ extension AppController {
         guard let match = try await Match.find(matchId, on: req.db) else {
             throw Abort(.notFound, reason: "Match not found")
         }
+        if try req.auth.require(User.self).type == .team {
+            try ApplicationAccess.authorize(team: try await match.$awayTeam.get(on: req.db), req: req)
+            guard match.status == .pending else { throw Abort(.conflict) }
+        }
+
 
         guard let awayBlanket = match.awayBlanket else {
             throw Abort(.badRequest, reason: "Away blanket not found")
@@ -611,6 +632,33 @@ extension AppController {
         try await saveLineupSide(match.awayBlanket, field: "awayBlanket", match: match, original: original, store: store)
         try await StatsCacheManager.invalidatePlayerStats(for: [playerId], on: req.db).get()
         return .ok
+    }
+
+    func swapLineupPlayers(req: Request) async throws -> HTTPStatus {
+        struct Swap: Content {
+            let home: Bool
+            let first: UUID
+            let second: UUID
+        }
+        let user = try req.auth.require(User.self)
+        guard user.type == .team else { throw Abort(.forbidden) }
+        let input = try req.content.decode(Swap.self)
+        let id = try req.parameters.require("matchID", as: UUID.self)
+        let store = DisciplineService(db: req.db)
+        guard let original = try await store.collection(Match.schema).findOne(["_id": id.uuidString]).get(),
+              let match = try await Match.find(id, on: req.db) else { throw Abort(.notFound) }
+        let team = try await (input.home ? match.$homeTeam : match.$awayTeam).get(on: req.db)
+        try ApplicationAccess.authorize(team: team, req: req)
+        guard match.status == .pending,
+              var sheet = input.home ? match.homeBlanket : match.awayBlanket,
+              let a = sheet.players.firstIndex(where: { $0.id == input.first }),
+              let b = sheet.players.firstIndex(where: { $0.id == input.second }), a != b else {
+            throw Abort(.conflict, reason: "Aufstellung geändert. Bitte aktualisieren.")
+        }
+        sheet.players.swapAt(a, b)
+        try await saveLineupSide(sheet, field: input.home ? "homeBlanket" : "awayBlanket",
+                                 match: match, original: original, store: store)
+        return .noContent
     }
 
     private func saveLineupSide(_ lineup: Blankett?, field: String, match: Match, original: Document, store: DisciplineService) async throws {
