@@ -271,7 +271,9 @@ public func configure(_ app: Application) throws {
     app.queues.schedule(TeamTopUpRecoveryJob()).minutely().at(15)
     app.asyncCommands.use(HomeFeedBackfillCommand(), as: "home-feed-backfill")
     app.queues.schedule(HomeFeedWeeklyJob()).hourly().at(0)
-    try app.queues.startScheduledJobs()
+    if Environment.get("OEKFB_SCREENSHOT_MODE") != "1" {
+        try app.queues.startScheduledJobs()
+    }
     
     app.routes.defaultMaxBodySize = "100mb"
     // Register routes
