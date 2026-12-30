@@ -689,6 +689,7 @@ private extension AdminController {
             assign: side
         )
         event.$match.id = matchId
+        event.recordedHalf = match.status == .second ? 2 : (match.status == .first ? 1 : nil)
         try await event.create(on: req.db)
 
         MatchPushNotifier.fire(event, match: match, req: req)

@@ -492,6 +492,7 @@ final class MatchController: RouteCollection {
                             )
                         }
                         event.$match.id = mid
+                        event.recordedHalf = match.status == .second ? 2 : (match.status == .first ? 1 : nil)
 
                         return event.create(on: req.db)
                             .flatMap {

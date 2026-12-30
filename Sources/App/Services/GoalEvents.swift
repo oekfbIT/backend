@@ -212,6 +212,7 @@ enum GoalEvents {
     }
 
     static func invalidate(_ match: Match, req: Request) async {
+        if let id = match.id { await LiveTicker.enqueue(id, on: req.db) }
         do { try await StatsCacheManager.invalidateStats(for: match, on: req.db).get() }
         catch { req.logger.warning("Could not invalidate match stats after event change: \(error)") }
     }

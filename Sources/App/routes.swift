@@ -90,6 +90,7 @@ func routes(_ app: Application) throws {
             }
             return Response(status: .noContent)
         }
+    app.get("app", "live-ticker", ":id") { req async throws in try await LiveTicker.read(req: req) }
     HomeFeed.register(publicRoutes: app.grouped("app"),
                       adminRoutes: adminOnly.grouped("admin").grouped(PermissionMiddleware(.contentManage)))
     AppMaintenance.register(

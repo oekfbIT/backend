@@ -23,6 +23,7 @@ final class MatchEvent: Model, Content, Codable {
     @OptionalParent(key: FieldKeys.playerId) var player: Player?
 
     // A minute alone cannot distinguish stoppage time from the second half.
+    @Timestamp(key: "tickerRecordedAt", on: .create) var tickerRecordedAt: Date?
     @OptionalField(key: "recordedHalf") var recordedHalf: Int?
     var halfNumber: Int { recordedHalf ?? (minute >= 25 ? 2 : 1) }
 

@@ -48,6 +48,11 @@ public func configure(_ app: Application) throws {
     app.logger.info("Connecting to MongoDB")
     
     try app.databases.use(.mongo(connectionString: mongoConnectionString), as: .mongo)
+    // A targeted archive import must not start unrelated jobs or migrate other collections.
+    if app.environment.arguments.dropFirst().first == "ticker-backfill" {
+        app.asyncCommands.use(TickerBackfill(), as: "ticker-backfill")
+        return
+    }
     app.databases.middleware.use(PlayerLineupMiddleware(), on: .mongo)
     app.databases.middleware.use(TeamLeagueMiddleware(), on: .mongo)
     app.databases.middleware.use(TeamBalanceWriteMiddleware(), on: .mongo)
@@ -74,6 +79,8 @@ public func configure(_ app: Application) throws {
     app_migrations.forEach { app.migrations.add($0) }
     try app.autoMigrate().wait()
     configureCommentary(app)
+    app.databases.middleware.use(TickerChanges(), on: .mongo)
+    app.lifecycle.use(TickerWorker())
     
     // Configure multiple allowed origins
     let allowedOrigins: [String] = [

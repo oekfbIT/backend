@@ -45,6 +45,7 @@ let app_migrations: [Migration] = [
     SeasonDateRangeMigration(),
     StatsQueryIndexesMigration(),
     CommentaryIndexesMigration(),
+    TickerIndexes(),
     CommentarySeasonIndexesMigration(),
     PreviewFeedbackIndexesMigration(),
     PrimaryLeagueOverviewIndexesMigration(),
