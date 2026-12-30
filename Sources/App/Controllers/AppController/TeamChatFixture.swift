@@ -14,12 +14,14 @@ extension TeamChat {
         let name: String
         let number: Int
         let image: String?
+        let eligibility: PlayerEligibility?
 
         init(_ player: PlayerOverview) {
             id = player.id
             name = player.name
             number = player.number
             image = player.image
+            eligibility = player.eligibility
         }
     }
 
@@ -111,10 +113,14 @@ extension TeamChat {
                 }
             }
         }
+        let suspended = try await DisciplinarySuspensions(db: req.db).playersBlocked(for: id)
+        let blocked = Set(suspended)
+        let profiles = try await LineupProfiles.load(homeLineup + awayLineup, on: req.db).get()
         return try NextMatch(fixture: ChatFixture(id: id, home: PlayerAccounts.Club(home), away: PlayerAccounts.Club(away),
             date: date, location: match.details.location, stadium: match.details.stadium, jersey: jersey,
-            homeLineup: homeLineup.map(FixturePlayer.init), awayLineup: awayLineup.map(FixturePlayer.init),
-            fixtureSuspendedPlayerIds: try await DisciplinarySuspensions(db: req.db).playersBlocked(for: id),
+            homeLineup: profiles.resolved(homeLineup, suspended: blocked).map(FixturePlayer.init),
+            awayLineup: profiles.resolved(awayLineup, suspended: blocked).map(FixturePlayer.init),
+            fixtureSuspendedPlayerIds: suspended,
             joined: joined, canJoin: isPlayer && !joined && restriction == nil, restriction: restriction))
     }
 

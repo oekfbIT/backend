@@ -61,6 +61,16 @@ struct Blankett: Codable {
         self.altCoach = altCoach
     }
     
+    // A client can submit a complete lineup copied from a hydrated match response.
+    func forStorage() -> Blankett {
+        var copy = self
+        for index in copy.players.indices {
+            copy.players[index].image = nil
+            copy.players[index].eligibility = nil
+        }
+        return copy
+    }
+
     func toMini() -> MiniBlankett {
         return MiniBlankett(id: nil, logo: self.logo, name: self.name)
     }
@@ -274,12 +284,12 @@ extension Match: Mergeable {
         merged.postponerequest = other.postponerequest ?? self.postponerequest
         
         if let homeBlanket = other.homeBlanket {
-            merged.homeBlanket = homeBlanket
+            merged.homeBlanket = homeBlanket.forStorage()
             print("HOME BLANKET UPDATED")
         }
 
         if let awayBlanket = other.awayBlanket {
-            merged.awayBlanket = awayBlanket
+            merged.awayBlanket = awayBlanket.forStorage()
             print("AWAY BLANKET UPDATED")
         }
 

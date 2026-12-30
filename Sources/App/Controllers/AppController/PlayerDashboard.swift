@@ -172,7 +172,7 @@ extension PlayerAccounts {
             else {
                 guard sheet.players.count < 12 else { throw Abort(.conflict, reason: "Die Aufstellung ist voll.") }
                 sheet.players.append(.init(id: id, sid: player.sid, name: player.name, number: number,
-                    image: player.image, yellowCard: 0, redYellowCard: 0, redCard: 0))
+                    image: nil, yellowCard: 0, redYellowCard: 0, redCard: 0))
             }
         } else {
             guard !joinOnly, let index else { throw conflict }

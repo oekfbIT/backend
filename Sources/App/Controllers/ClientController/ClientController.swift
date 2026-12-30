@@ -325,6 +325,7 @@ final class ClientController: RouteCollection {
             .with(\.$awayTeam)
             .first()
             .unwrap(or: Abort(.notFound, reason: "Match not found"))
+            .flatMap { LineupProfiles.refresh($0, on: req.db) }
             .flatMap { match in
                 match.$season.load(on: req.db).and(match.$referee.load(on: req.db)).flatMap { _, _ in
                     match.$events.query(on: req.db)

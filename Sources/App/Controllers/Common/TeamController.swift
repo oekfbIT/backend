@@ -142,6 +142,7 @@ final class TeamController: RouteCollection {
                 group.filter(\.$awayTeam.$id == teamID)
             }
             .all()
+            .flatMap { LineupProfiles.refresh($0, on: req.db) }
     }
 
     // Function to get a team with all its players

@@ -187,7 +187,7 @@ extension AdminController {
         let match = try await requireMatch(req: req, param: "id")
         // load events so admin UI can show timeline immediately
         try await match.$events.load(on: req.db)
-        return match
+        return try await LineupProfiles.refresh(match, on: req.db).get()
     }
 
     // MARK: PATCH /admin/matches/:id
@@ -409,7 +409,7 @@ extension AdminController {
                     sid: player.sid,
                     name: player.name,
                     number: body.number,
-                    image: player.image,
+                    image: nil,
                     yellowCard: 0,
                     redYellowCard: 0,
                     redCard: 0
@@ -472,7 +472,7 @@ extension AdminController {
                     sid: player.sid,
                     name: player.name,
                     number: body.number,
-                    image: player.image,
+                    image: nil,
                     yellowCard: 0,
                     redYellowCard: 0,
                     redCard: 0

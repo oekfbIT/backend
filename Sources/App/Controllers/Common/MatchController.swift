@@ -537,6 +537,7 @@ final class MatchController: RouteCollection {
             .with(\.$events)
             .first()
             .unwrap(or: Abort(.notFound))
+            .flatMap { LineupProfiles.refresh($0, on: req.db) }
     }
 
     func addPlayerToHomeBlankett(req: Request) throws -> EventLoopFuture<HTTPStatus> {
@@ -603,7 +604,7 @@ final class MatchController: RouteCollection {
                                 sid: player.sid,
                                 name: player.name,
                                 number: playerRequest.number,
-                                image: player.image,
+                                image: nil,
                                 yellowCard: 0,
                                 redYellowCard: 0,
                                 redCard: 0
@@ -688,7 +689,7 @@ final class MatchController: RouteCollection {
                                 sid: player.sid,
                                 name: player.name,
                                 number: playerRequest.number,
-                                image: player.image,
+                                image: nil,
                                 yellowCard: 0,
                                 redYellowCard: 0,
                                 redCard: 0

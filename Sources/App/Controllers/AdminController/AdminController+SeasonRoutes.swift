@@ -388,11 +388,12 @@ extension AdminController {
             throw Abort(.badRequest, reason: "gameday must be >= 0.")
         }
 
-        return try await Match.query(on: req.db)
+        let matches = try await Match.query(on: req.db)
             .filter(\.$season.$id == seasonId)
             .filter(Match.FieldKeys.gameday, .equal, body.gameday)
             .sort(Match.FieldKeys.date, .ascending)
             .all()
+        return try await LineupProfiles.refresh(matches, on: req.db).get()
     }
 
     func patchSeason(req: Request) async throws -> Season {

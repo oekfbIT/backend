@@ -262,6 +262,7 @@ final class HomepageController: RouteCollection {
             .with(\.$awayTeam)
             .with(\.$events)
             .all()
+            .flatMap { LineupProfiles.refresh($0, on: req.db) }
             .map { matches in
                 matches.map { match in
                     PublicMatch(
@@ -294,6 +295,7 @@ final class HomepageController: RouteCollection {
             .with(\.$awayTeam)
             .with(\.$events)
             .all()
+            .flatMap { LineupProfiles.refresh($0, on: req.db) }
             .map { matches in
                 matches.map { match in
                     PublicMatch(
@@ -390,6 +392,7 @@ final class HomepageController: RouteCollection {
         }
         return Match.find(matchID, on: req.db)
             .unwrap(or: Abort(.notFound, reason: "Match not found"))
+            .flatMap { LineupProfiles.refresh($0, on: req.db) }
             .flatMap { match in
                 match.$season.load(on: req.db).and(match.$referee.load(on: req.db)).flatMap { _, _ in
                     match.$events.query(on: req.db)
