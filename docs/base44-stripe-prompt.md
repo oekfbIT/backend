@@ -6,7 +6,7 @@ Build a responsive, German-language finance page for the ÖKFB team portal. Show
 
 - Stripe is currently in **sandbox**. Show “Testmodus – keine echte Abbuchung” while the backend reports `stripe_mode: "sandbox"` and `livemode: false`. For this sandbox build, keep top-up creation disabled if the API unexpectedly reports live mode. Stripe mode is selected by the backend.
 - Make the API base URL configurable. Use the designated ÖKFB sandbox backend. The documented ÖKFB API host is `https://api.oekfb.eu`. Confirm the configured host reports sandbox mode before testing.
-- Reuse the signed-in user's ÖKFB session. If the page needs its own ÖKFB login, send HTTPS `POST /app/auth/login?role=team` with HTTP Basic authentication using email and password. The response contains `token`, `user`, and `teams`. Select a team from this list using `teams[].id`, the team UUID.
+- Reuse the signed-in user's ÖKFB session. If the page needs its own ÖKFB login, send HTTPS `POST /app/auth/login/v2/team` with HTTP Basic authentication using email and password. The response contains `token`, `user`, and `teams`. Select a team from this list using `teams[].id`, the team UUID.
 - Send `Authorization: Bearer <ÖKFB token>` on authenticated calls and `Content-Type: application/json` on JSON requests. Team users can access their own teams and ÖKFB admins can access any team. Use the user's own token for every team request. Keep credentials and tokens out of URLs and logs.
 
 ## Endpoint inventory
@@ -24,7 +24,7 @@ Paths are relative to the configured ÖKFB API base URL. JSON fields use snake_c
 | GET | `/payments/checkout/return` | Public | Built-in informational page for Stripe redirects. For this integration, configure the backend to redirect to the Base44 return page described below. |
 | POST | `/payments/stripe/webhook` | Stripe signature | Stripe calls this endpoint directly. ÖKFB verifies Stripe events, credits the balance, records the receipt, and handles email. |
 | GET | `/app/team/{teamID}/balance` | ÖKFB bearer token | Returns the current balance as a JSON number in euros. Balances can be negative. |
-| POST | `/app/auth/login?role=team` | HTTP Basic | Optional session entry point for this page. Returns the ÖKFB token and the user's teams. |
+| POST | `/app/auth/login/v2/team` | HTTP Basic | Optional session entry point for this page. Returns the ÖKFB token and the user's teams. |
 
 ## Create and resume a top-up
 

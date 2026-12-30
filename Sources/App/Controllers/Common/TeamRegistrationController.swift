@@ -38,6 +38,10 @@ final class TeamRegistrationController: RouteCollection {
 
     // MARK: - Register
     func register(req: Request) async throws -> HTTPStatus {
+        try await submit(req: req, pulse: false)
+    }
+
+    func submit(req: Request, pulse: Bool) async throws -> HTTPStatus {
         let input = try req.content.decode(TeamRegistrationRequest.self)
         guard input.acceptedAGB, !input.teamName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw Abort(.badRequest, reason: "Mannschaftsname und Zustimmung zu den AGB sind erforderlich.")
@@ -62,6 +66,7 @@ final class TeamRegistrationController: RouteCollection {
             teamName: name, status: .draft, bundesland: input.bundesland,
             initialPassword: String.randomString(length: 20), refereerLink: input.referCode,
             teamLogo: nil, isWelcomeEmailSent: false, isLoginDataSent: false)
+        registration.pulseRegistration = pulse
         try await registration.save(on: req.db)
         // Keep the request if SMTP fails; the admin overview exposes delivery and retry.
         _ = try? await RegistrationFlow.sendWelcome(req: req, registration: registration).get()

@@ -164,17 +164,19 @@ extension RegistrationFlow {
     static func prepareStatusLink(_ registration: TeamRegistration, req: Request) async throws -> String {
         let id = try registration.requireID()
         let token = try EmailActionLink.token(kind: "registration", id: id)
-        let link = "\(try homepageURL())/#/registration/\(id)?token=\(token)"
+        let link = "\(try homepageURL(pulse: registration.pulseRegistration == true))/#/registration/\(id)?token=\(token)"
         registration.documentsRequestedAt = Date.viennaNow
         try await registration.save(on: req.db)
         return link
     }
 
-    static func homepageURL() throws -> String {
-        let raw = Environment.get("REGISTRATION_WEB_BASE_URL") ?? "https://www.oekfb.eu"
+    static func homepageURL(pulse: Bool = false) throws -> String {
+        let key = pulse ? "REGISTRATION_WEB_BASE_URL" : "LEGACY_REGISTRATION_WEB_BASE_URL"
+        let fallback = pulse ? "https://pitch-pulse-pro-little.base44.app" : "https://www.oekfb.eu"
+        let raw = Environment.get(key) ?? fallback
         guard let url = URL(string: raw), url.host != nil,
               url.scheme == "https" || (url.scheme == "http" && ["localhost", "127.0.0.1"].contains(url.host ?? "")) else {
-            throw Abort(.serviceUnavailable, reason: "REGISTRATION_WEB_BASE_URL ist ungültig.")
+            throw Abort(.serviceUnavailable, reason: "\(key) ist ungültig.")
         }
         return raw.hasSuffix("/") ? String(raw.dropLast()) : raw
     }

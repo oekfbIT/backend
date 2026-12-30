@@ -496,3 +496,66 @@ extension RegistrationFlowTests {
         XCTAssertEqual(payment.paymentId, id)
     }
 }
+
+extension RegistrationFlowTests {
+    func testRegistrationRoutesKeepTheirEmailDestination() async throws {
+        let settings = ["EMAIL_ACTION_SECRET": String(repeating: "test", count: 16),
+                        "LEGACY_REGISTRATION_WEB_BASE_URL": "https://legacy.example.test",
+                        "REGISTRATION_WEB_BASE_URL": "https://pulse.example.test"]
+        let previous = settings.keys.map { ($0, Environment.get($0)) }
+        for (key, value) in settings { setenv(key, value, 1) }
+        defer {
+            for (key, value) in previous {
+                if let value { setenv(key, value, 1) } else { unsetenv(key) }
+            }
+        }
+        try await withDatabase { app in
+            try app.register(collection: HomepageController(path: "client"))
+            let contact = ContactPerson(first: "A", last: "B", phone: "123", email: "a@example.test", identification: nil)
+            for (suffix, name) in [("", "legacy"), ("/v2", "pulse")] {
+                let input = TeamRegistrationRequest(primaryContact: contact, secondaryContact: contact, teamName: name,
+                    verein: nil, bundesland: .wien, type: .privat, acceptedAGB: true, referCode: "", initialPassword: "")
+                try app.test(.POST, "/client/homepage/register" + suffix, beforeRequest: { try $0.content.encode(input) },
+                             afterResponse: { XCTAssertEqual($0.status, .ok) })
+                let saved = try await TeamRegistration.query(on: app.db).filter(\.$teamName == name).first()
+                let registration = try XCTUnwrap(saved)
+                let req = Request(application: app, on: app.eventLoopGroup.next())
+                let link = try await RegistrationFlow.prepareStatusLink(registration, req: req)
+                XCTAssertTrue(link.hasPrefix("https://\(name).example.test/#/registration/"))
+            }
+            XCTAssertEqual(try RegistrationFlow.homepageURL(), "https://legacy.example.test")
+        }
+    }
+}
+
+extension RegistrationFlowTests {
+    func testLegacyAndVersionedLogin() async throws {
+        try await withDatabase { app in
+            app.passwords.use(.bcrypt)
+            app.middleware.use(ErrorMiddleware.default(environment: .testing))
+            try AppController(path: "app").setupAuthRoutes(on: app.grouped("app"))
+            AdminController(path: "admin").setupAuthRoutes(on: app.grouped("admin"))
+            let hash = try Bcrypt.hash("test-password", cost: 4)
+            for type: UserType in [.team, .player, .referee, .admin] {
+                let email = "\(type.rawValue)@example.test"
+                let user = User(userID: type.rawValue, type: type, firstName: "Test", lastName: "Login",
+                                email: email, passwordHash: hash)
+                try await user.save(on: app.db)
+                var auth = HTTPHeaders()
+                auth.basicAuthorization = .init(username: email, password: "test-password")
+                for path in ["app/auth/login", "app/auth/login?role=\(type.rawValue)", "app/auth/login/v2/\(type.rawValue)"] {
+                    try await app.test(.POST, path, headers: auth) {
+                        if type == .admin { XCTAssertEqual($0.status, .forbidden) }
+                        else { XCTAssertEqual(try $0.content.decode(AppSession.self).user.type, type) }
+                    }
+                }
+                try await app.test(.POST, "admin/auth/login", headers: auth) {
+                    XCTAssertEqual($0.status, type == .admin ? .ok : .forbidden)
+                }
+                try await app.test(.POST, "app/auth/login/v2/unknown?role=\(type.rawValue)", headers: auth) {
+                    XCTAssertEqual($0.status, .forbidden)
+                }
+            }
+        }
+    }
+}

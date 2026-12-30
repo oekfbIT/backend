@@ -99,20 +99,33 @@ extension AppController {
         // POST /app/auth/login
         let loginRoute = auth.grouped(User.authenticator())
         loginRoute.post("login", use: appLogin)
+        loginRoute.post("login", "v2", ":role", use: roleLogin)
 
         // POST /app/auth/reset-password
         // TODO: implement password reset (lookup by email, generate new password or token, send via EmailController)
         auth.post("reset-password", use: resetPassword)
     }
 
-    /// Mirrors `UserController.login` but under `/app/auth/login`.
-    static func permitsLogin(_ account: UserType, role: String) -> Bool {
-        [.team, .referee, .player].contains(account) && account.rawValue == role
+    static func permitsLogin(_ account: UserType, role: String?) -> Bool {
+        [.team, .referee, .player].contains(account) && (role == nil || account.rawValue == role)
     }
 
+    // Older clients omit role. Keep enforcing it for clients already sending it.
     func appLogin(req: Request) throws -> EventLoopFuture<AppSession> {
+        let role = try req.query.decode(LoginQuery.self).role
+        return try issueSession(req: req, role: role)
+    }
+
+    private struct LoginQuery: Decodable { let role: String? }
+
+    // Pulse uses a mandatory path component so a missing role cannot fall back to legacy login.
+    func roleLogin(req: Request) throws -> EventLoopFuture<AppSession> {
+        guard let role = req.parameters.get("role") else { throw Abort(.badRequest) }
+        return try issueSession(req: req, role: role)
+    }
+
+    private func issueSession(req: Request, role: String?) throws -> EventLoopFuture<AppSession> {
         let user = try req.auth.require(User.self)
-        let role = try req.query.get(String.self, at: "role")
         guard Self.permitsLogin(user.type, role: role) else {
             throw Abort(.forbidden, reason: "Account type does not match this login.")
         }

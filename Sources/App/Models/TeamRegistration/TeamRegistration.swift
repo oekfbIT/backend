@@ -28,6 +28,7 @@ final class TeamRegistration: Model, Content, Mergeable {
     @OptionalField(key: FieldKeys.customerSignedContract) var customerSignedContract: String?
     @OptionalField(key: FieldKeys.adminSignedContract) var adminSignedContract: String?
     @OptionalField(key: FieldKeys.teamLogo) var teamLogo: String?
+    @OptionalField(key: "pulseRegistration") var pulseRegistration: Bool?
     @OptionalField(key: "documentsRequestedAt") var documentsRequestedAt: Date?
     struct Activity: Codable {
         let at: Date

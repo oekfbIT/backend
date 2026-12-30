@@ -7,6 +7,7 @@ import XCTVapor
 final class PlayerAccountTests: XCTestCase {
     func testAppLoginRoleMatrix() {
         for account: UserType in [.team, .referee, .player, .admin, .manager] {
+            XCTAssertEqual(AppController.permitsLogin(account, role: nil), [.team, .referee, .player].contains(account))
             for role in ["team", "referee", "player", "admin", "manager", "", "unknown"] {
                 let allowed = account.rawValue == role && account != .admin && account != .manager
                 XCTAssertEqual(AppController.permitsLogin(account, role: role), allowed, "\(account) / \(role)")

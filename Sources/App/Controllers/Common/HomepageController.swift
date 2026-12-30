@@ -34,6 +34,9 @@ final class HomepageController: RouteCollection {
         route.get(":id","homepage", "yellowCardLeaderBoard", use: getYellowCardLeaderBoard)
 
         route.post("homepage", "register", use: register)
+        route.post("homepage", "register", "v2") { req async throws -> HTTPStatus in
+            try await TeamRegistrationController(path: "registrations").submit(req: req, pulse: true)
+        }
     }
 
     // MARK: - Homepage Data
