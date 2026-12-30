@@ -13,11 +13,13 @@ import Fluent
 extension AppController {
 
     struct UpdateAccountEmailRequest: Content {
+        let currentPassword: String?
         let email: String
     }
 
     func setupAccountRoutes(on route: RoutesBuilder) {
         let account = route.grouped("account")
+        AccountCenter.register(account, player: false)
         account.get(use: getAccount)
         account.get("teams", use: managedTeams)
         account.patch("email", use: updateAccountEmail)
@@ -32,7 +34,7 @@ extension AppController {
     func updateAccountPassword(req: Request) async throws -> HTTPStatus {
         let user = try req.auth.require(User.self)
         let change = try req.content.decode(AccountPasswordChange.self)
-        guard change.newPassword.count >= 8, change.newPassword.utf8.count <= 72,
+        guard change.newPassword.count >= (user.type == .player ? 10 : 8), change.newPassword.utf8.count <= 72,
               change.newPassword != change.currentPassword else { throw Abort(.badRequest) }
         guard try await req.password.async.verify(change.currentPassword, created: user.passwordHash)
         else { throw Abort(.forbidden) }
@@ -55,6 +57,14 @@ extension AppController {
 
     func updateAccountEmail(req: Request) async throws -> User.Public {
         let payload = try req.content.decode(UpdateAccountEmailRequest.self)
+        let actor = try req.auth.require(User.self)
+        if actor.type == .team {
+            _ = try PlayerAccounts.address(payload.email)
+            guard let password = payload.currentPassword,
+                  try await req.password.async.verify(password, created: actor.passwordHash) else {
+                throw Abort(.forbidden, reason: "Das aktuelle Passwort ist falsch.")
+            }
+        }
         let email = payload.email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard email.contains("@"), email.count <= 254 else {
             throw Abort(.badRequest, reason: "A valid email address is required.")

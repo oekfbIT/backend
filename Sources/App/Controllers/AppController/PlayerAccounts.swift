@@ -22,6 +22,7 @@ enum PlayerAccounts {
         open.on(.POST, "redeem-invitation", body: .collect(maxSize: "2kb"), use: redeemInvitationCode)
         open.on(.POST, "activate", body: .collect(maxSize: "11mb"), use: activate)
         let account = protected.grouped("player-account")
+        AccountCenter.register(account, player: true)
         account.get(":id", "invite", use: invitationStatus)
         account.post(":id", "invite", use: invite)
         account.get("me", use: profile)
