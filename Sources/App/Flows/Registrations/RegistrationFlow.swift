@@ -178,6 +178,14 @@ extension RegistrationFlow {
               url.scheme == "https" || (url.scheme == "http" && ["localhost", "127.0.0.1"].contains(url.host ?? "")) else {
             throw Abort(.serviceUnavailable, reason: "\(key) ist ungültig.")
         }
+        // A copied Pulse setting must never redirect legacy email tokens.
+        if !pulse {
+            let origins = ["https://www.oekfb.eu", "https://oekfb.eu"]
+            let origin = raw.hasSuffix("/") ? String(raw.dropLast()) : raw
+            if origins.contains(origin) { return origin }
+            guard ["localhost", "127.0.0.1"].contains(url.host), url.user == nil,
+                  url.password == nil, url.query == nil, url.fragment == nil else { return fallback }
+        }
         return raw.hasSuffix("/") ? String(raw.dropLast()) : raw
     }
 }

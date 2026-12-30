@@ -500,7 +500,7 @@ extension RegistrationFlowTests {
 extension RegistrationFlowTests {
     func testRegistrationRoutesKeepTheirEmailDestination() async throws {
         let settings = ["EMAIL_ACTION_SECRET": String(repeating: "test", count: 16),
-                        "LEGACY_REGISTRATION_WEB_BASE_URL": "https://legacy.example.test",
+                        "LEGACY_REGISTRATION_WEB_BASE_URL": "https://www.oekfb.eu",
                         "REGISTRATION_WEB_BASE_URL": "https://pulse.example.test"]
         let previous = settings.keys.map { ($0, Environment.get($0)) }
         for (key, value) in settings { setenv(key, value, 1) }
@@ -521,9 +521,12 @@ extension RegistrationFlowTests {
                 let registration = try XCTUnwrap(saved)
                 let req = Request(application: app, on: app.eventLoopGroup.next())
                 let link = try await RegistrationFlow.prepareStatusLink(registration, req: req)
-                XCTAssertTrue(link.hasPrefix("https://\(name).example.test/#/registration/"))
+                let host = suffix.isEmpty ? "www.oekfb.eu" : "pulse.example.test"
+                XCTAssertTrue(link.hasPrefix("https://\(host)/#/registration/"))
             }
-            XCTAssertEqual(try RegistrationFlow.homepageURL(), "https://legacy.example.test")
+            setenv("LEGACY_REGISTRATION_WEB_BASE_URL", "https://pulse.example.test", 1)
+            XCTAssertEqual(try RegistrationFlow.homepageURL(), "https://www.oekfb.eu")
+            XCTAssertEqual(try RegistrationFlow.homepageURL(pulse: true), "https://pulse.example.test")
         }
     }
 }

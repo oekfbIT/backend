@@ -18,7 +18,7 @@ environment for registration and email tests. A separate URL does not isolate da
 
 ## Website registration
 
-- POST `/client/homepage/register` uses `LEGACY_REGISTRATION_WEB_BASE_URL` (default https://www.oekfb.eu). Existing records without a version and legacy account verification also use this host.
+- POST `/client/homepage/register` uses `LEGACY_REGISTRATION_WEB_BASE_URL` (default https://www.oekfb.eu). Only https://www.oekfb.eu, https://oekfb.eu and local development hosts are accepted for legacy links. Other HTTPS destinations fall back to https://www.oekfb.eu. Existing records without a version and legacy account verification also use this host.
 - POST `/client/homepage/register/v2` uses `REGISTRATION_WEB_BASE_URL` (Pulse). Both routes accept the existing registration payload.
 - The server remembers the original route for document links, payment notices, approvals and resends. A repeated submission with the same team, state and primary email does not change the original destination. Use distinct test registrations.
 - Existing emails keep their original URLs. Review affected records and resend through the admin portal after deployment where appropriate.
